@@ -16,6 +16,10 @@ const wait = async predicate => {
     w.fetch=(url,options)=>{requests.push({url:String(url),options});return fetch(new URL(url,base),options);};
     const timer=w.setTimeout.bind(w);
     w.setTimeout=(fn,ms,...args)=>timer(fn,ms===10000?50:ms,...args);
+    const pageScripts = ['watch','status','epg','subscriptions','recordings','summaries','bookmarks','channels','sources','system'];
+    for (const name of pageScripts) {
+      w.eval(fs.readFileSync(`iptv_pilot/web/static/pages/${name}.js`,'utf8'));
+    }
     w.eval(fs.readFileSync('iptv_pilot/web/static/app.js','utf8').split('window.addEventListener("hashchange", renderRoute);')[0]
       + ';Object.assign(window,{renderRoute,openSubscriptionForm});');
     await w.renderRoute();
@@ -31,7 +35,7 @@ const wait = async predicate => {
     await wait(()=>w.document.querySelector('#recording-body')?.textContent.includes('[needle]'));
     assert.equal(w.document.querySelectorAll('#recording-body tr').length,1);
     for (const [route,selector] of [['subscriptions','[data-edit-sub]'],['channels','.admin-check'],
-      ['sources','[data-source-toggle]'],['bookmarks','[data-remove-bookmark]'],['summaries','[data-summary-detail]'],['system','.push-event-table tbody tr']]) {
+      ['sources','[data-source-toggle]'],['bookmarks','[data-remove-bookmark]'],['summaries','[data-summary-detail]'],['status','.push-event-table tbody tr']]) {
       w.location.hash='#/'+route;await w.renderRoute();
       assert.ok(w.document.querySelector(selector),`${route} did not render`);
       assert.ok(w.document.querySelector('#library-filter'),`${route} has no paging controls`);
