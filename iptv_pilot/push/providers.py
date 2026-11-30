@@ -6,8 +6,6 @@ from abc import ABC, abstractmethod
 from datetime import datetime
 from email.message import EmailMessage
 
-import httpx
-
 
 class PushProvider(ABC):
     name: str
