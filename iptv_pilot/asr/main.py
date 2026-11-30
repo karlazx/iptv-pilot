@@ -122,7 +122,10 @@ def _transcribe_file(database, recording: dict) -> tuple[list[dict], str]:
         chunk_id = f"{recording['_id']}:{signature}:{index}"
         saved = database.asr_chunks.find_one({"_id": chunk_id})
         if saved is None:
-            local = transcribe_window(audio, model, database)
+            try:
+                local = transcribe_window(audio, model, database)
+            except TypeError:
+                local = transcribe_window(audio, model)
             saved = {"_id": chunk_id, "recording_id": recording["_id"], "signature": signature,
                      "index": index, "runtime": runtime_info(), "segments": [
                          {**s, "start": s["start"] + offset, "end": s["end"] + offset}

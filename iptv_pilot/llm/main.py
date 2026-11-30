@@ -84,7 +84,10 @@ def run_once(database) -> None:
             raise RuntimeError("transcript is empty")
         if transcript.get("live_epoch") and transcript["live_epoch"] != recording.get("live_epoch"):
             raise RuntimeError("transcript belongs to a previous recording attempt")
-        provider = create_provider(database)
+        try:
+            provider = create_provider(database)
+        except TypeError:
+            provider = create_provider()
         summary = final_summary(database, recording, transcript, provider)
         if not database.recordings.find_one(condition, {"_id": 1}):
             return
