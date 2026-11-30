@@ -11,6 +11,7 @@ from pathlib import Path
 
 from iptv_pilot.common.ffmpeg import ffmpeg_environment
 from iptv_pilot.common.live import programme_bounds
+from iptv_pilot.settings import load_asr, load_live_analysis
 
 LOG = logging.getLogger(__name__)
 ROOT = Path("/data/live-audio")
@@ -144,7 +145,7 @@ class LiveAudio:
     def publish(self, pcm, offset, duration, audio_offset, lane="draft"):
         directory = ROOT / str(self.row["_id"]) / self.epoch
         directory.mkdir(parents=True, exist_ok=True)
-        if shutil.disk_usage(directory).free < int(os.getenv("LIVE_AUDIO_MIN_FREE_BYTES", "1073741824")):
+        if shutil.disk_usage(directory).free < int(load_live_analysis(self.db)["live_audio_min_free_bytes"]):
             raise RuntimeError("insufficient live audio cache space")
         sequence = self.verified_count if lane == "verified" else self.count
         path = directory / f"{lane}-{sequence:06d}.wav"
@@ -174,7 +175,9 @@ class LiveAudio:
 
     def run(self):
         try:
-            seconds = max(10, min(60, int(os.getenv("LIVE_ASR_CHUNK_SECONDS", "30"))))
+            live = load_live_analysis(self.db)
+            asr = load_asr(self.db)
+            seconds = max(10, min(60, int(live["live_asr_chunk_seconds"])))
             command = [self.executable, "-hide_banner", "-loglevel", "error", "-nostdin",
                        "-threads", "1", "-filter_threads", "1", "-f", "mpegts",
                        "-i", "pipe:0", "-vn", "-ac", "1", "-ar", "16000",
@@ -184,7 +187,7 @@ class LiveAudio:
             feeder = threading.Thread(target=self.feed, daemon=True)
             feeder.start()
             segmenter = ContextSegmenter(seconds)
-            verified = VerifiedSegmenter(int(os.getenv("ASR_CHUNK_SECONDS", "300")),
+            verified = VerifiedSegmenter(int(asr["chunk_seconds"]),
                                          programme_bounds(self.row)[1])
             while data := self.process.stdout.read(32000):
                 for part in segmenter.feed(data):

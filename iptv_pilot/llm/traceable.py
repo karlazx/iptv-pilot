@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import os
 from datetime import UTC, datetime
 
 
@@ -53,8 +52,11 @@ def grounded(provider, segments, notes=None):
 
 
 def cached_note(database, recording, segments, provider):
+    from iptv_pilot.settings import load_llm
+
     segments = identify(segments)
-    configuration = [[(s["id"], s["text"]) for s in segments], os.getenv("LLM_PROVIDER", "mock"), os.getenv("LLM_MODEL", ""), "evidence-v1"]
+    llm = load_llm(database)
+    configuration = [[(s["id"], s["text"]) for s in segments], llm["provider"], llm["model"], "evidence-v1"]
     # Keep existing cache identities when the optional setting is not used.
     if effort := getattr(provider, "reasoning_effort", None):
         configuration.append({"reasoning_effort": effort})
@@ -87,8 +89,10 @@ def groups(segments, budget):
 
 
 def final_summary(database, recording, transcript, provider):
+    from iptv_pilot.settings import load_llm
+
     segments = identify(transcript.get("segments") or [{"start": 0, "end": recording.get("duration_sec", 0), "text": transcript["full_text"]}])
-    budget = max(2000, int(os.getenv("LLM_MAX_INPUT_CHARS", "60000")))
+    budget = max(2000, int(load_llm(database)["max_input_chars"]))
     notes = [cached_note(database, recording, group, provider) for group in groups(segments, budget//2)]
     known = {s["id"]: s for s in segments}
 

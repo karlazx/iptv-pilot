@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import os
 import threading
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -10,6 +9,7 @@ from pymongo import ReturnDocument
 
 from iptv_pilot.common.db import configure_logging, connect_database, run_forever
 from iptv_pilot.llm.providers import create_provider
+from iptv_pilot.settings import load_live_analysis, load_llm
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +23,8 @@ def run_once(database) -> None:
     from iptv_pilot.llm.live import final_summary, preview_once
 
     repair(database)
-
+    llm = load_llm(database)
+    live = load_live_analysis(database)
     # Recover a crash between terminal publication and making the push job ready.
     for saved in database.summaries.find({"ready_for_push": False, "outdated": {"$ne": True}}).limit(10):
         if database.recordings.find_one({"_id": saved["recording_id"], "summary_state": "done",
@@ -37,7 +38,7 @@ def run_once(database) -> None:
             {"next_summary_attempt_at": {"$lte": now}},
         ]
     }
-    stale_before = now - timedelta(seconds=int(os.getenv("LLM_STALE_SECONDS", "300")))
+    stale_before = now - timedelta(seconds=int(llm["stale_seconds"]))
     recording = database.recordings.find_one_and_update(
         {
             "llm_enabled": {"$ne": False},
@@ -58,8 +59,8 @@ def run_once(database) -> None:
         return_document=ReturnDocument.AFTER,
     )
     if not recording:
-        if os.getenv("LIVE_ASR_ENABLED", "0") == "1":
-            preview_once(database, create_provider)
+        if live["live_asr_enabled"]:
+            preview_once(database, lambda: create_provider(database))
         return
     condition = {"_id": recording["_id"], "summary_state": "finalizing", "summary_claim": recording["summary_claim"]}
     database.recordings.update_one({**condition, "status": {"$ne": "recording"}},
@@ -83,7 +84,8 @@ def run_once(database) -> None:
             raise RuntimeError("transcript is empty")
         if transcript.get("live_epoch") and transcript["live_epoch"] != recording.get("live_epoch"):
             raise RuntimeError("transcript belongs to a previous recording attempt")
-        summary = final_summary(database, recording, transcript, create_provider())
+        provider = create_provider(database)
+        summary = final_summary(database, recording, transcript, provider)
         if not database.recordings.find_one(condition, {"_id": 1}):
             return
         document = {
@@ -99,8 +101,8 @@ def run_once(database) -> None:
             "outdated": False,
             # Older push workers understand this flag, so rollback stays safe.
             "push_processed": True,
-            "llm_provider": os.getenv("LLM_PROVIDER", "mock"),
-            "llm_model": os.getenv("LLM_MODEL", ""),
+            "llm_provider": llm["provider"],
+            "llm_model": llm["model"],
             "created_at": datetime.now(UTC),
             "generation": recording["summary_generation"], "ready_for_push": False,
         }
@@ -137,7 +139,7 @@ def run_once(database) -> None:
         logger.info("summary complete recording_id=%s", recording["_id"])
     except Exception as exc:
         retry_count = int(recording.get("summary_retry_count", 0)) + 1
-        maximum = int(os.getenv("LLM_MAX_RETRIES", "2"))
+        maximum = int(llm["max_retries"])
         update = {
             "summary_retry_count": retry_count,
             "summary_error": str(exc)[:2000],
@@ -160,7 +162,7 @@ def run_once(database) -> None:
 def main() -> None:
     configure_logging()
     database = connect_database()
-    run_forever(lambda: run_once(database), float(os.getenv("LLM_POLL_SECONDS", "10")))
+    run_forever(lambda: run_once(database), lambda: float(load_llm(database)["poll_seconds"]))
 
 
 if __name__ == "__main__":

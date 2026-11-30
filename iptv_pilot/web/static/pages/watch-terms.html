@@ -1,0 +1,16 @@
+<div class="page-intro">
+  <p>规则可使用规范词与别名匹配转写原文。</p>
+  <div class="button-row"><a class="button secondary" href="#/system">返回设置</a></div>
+</div>
+<section class="panel">
+  <div class="panel-header"><h2>专名词表</h2><button class="button small" id="watch-new-term" type="button">新增词条</button></div>
+  <div class="panel-body detail-stack" data-field="terms"></div>
+</section>
+<template data-template="watch-term">
+  <div class="meta-row">
+    <strong data-col="name"></strong>
+    <span data-col="channel"></span>
+    <span data-col="aliases"></span>
+    <button class="button small secondary" data-watch-term type="button">编辑</button>
+  </div>
+</template>

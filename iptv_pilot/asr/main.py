@@ -19,6 +19,7 @@ from iptv_pilot.common.embedding import embed_text
 from iptv_pilot.common.media_refs import MediaReader
 from iptv_pilot.common.runtime import is_draining
 from iptv_pilot.llm.traceable import identify
+from iptv_pilot.settings import load_asr, load_embedding, load_live_analysis
 
 logger = logging.getLogger(__name__)
 
@@ -27,8 +28,8 @@ class ClaimLost(RuntimeError):
     pass
 
 
-def stale_query(now: datetime) -> dict:
-    cutoff = now - timedelta(seconds=int(os.getenv("ASR_STALE_SECONDS", "600")))
+def stale_query(now: datetime, database=None) -> dict:
+    cutoff = now - timedelta(seconds=int(load_asr(database)["stale_seconds"]))
     return {"$or": [
         {"asr_heartbeat_at": {"$lte": cutoff}},
         {"asr_heartbeat_at": None, "asr_started_at": {"$lte": cutoff}},
@@ -37,10 +38,10 @@ def stale_query(now: datetime) -> dict:
 
 def claim_job(database):
     now = datetime.now(UTC)
-    budget = max(1, int(os.getenv("ASR_MAX_RETRIES", "2")) + 1)
+    budget = max(1, int(load_asr(database)["max_retries"]) + 1)
     # OOM/SIGKILL bypasses Python handlers: consume budget on claim.
     database.recordings.update_many(
-        {"status": "asr_processing", "asr_attempt_count": {"$gte": budget}, **stale_query(now)},
+        {"status": "asr_processing", "asr_attempt_count": {"$gte": budget}, **stale_query(now, database)},
         {"$set": {"status": "asr_failed", "error": "ASR worker exited; attempt budget exhausted"}},
     )
     if is_draining(database, "asr"):
@@ -55,7 +56,7 @@ def claim_job(database):
                 {"status": "completed", "$or": [
                     {"next_asr_attempt_at": None}, {"next_asr_attempt_at": {"$lte": now}},
                 ]},
-                {"status": "asr_processing", **stale_query(now)},
+                {"status": "asr_processing", **stale_query(now, database)},
             ]},
         ]},
         [{"$set": {"status": "asr_processing", "asr_started_at": now,
@@ -76,8 +77,8 @@ def owned_update(database, recording: dict, values: dict) -> None:
         raise ClaimLost("ASR claim was replaced")
 
 
-def transcribe_window(audio, model_name: str) -> list[dict]:
-    return get_session(model_name).transcribe(audio)
+def transcribe_window(audio, model_name: str, database=None) -> list[dict]:
+    return get_session(model_name, database).transcribe(audio)
 
 
 def transcribe_recording(database, recording: dict) -> tuple[list[dict], str]:
@@ -97,7 +98,8 @@ def transcribe_recording(database, recording: dict) -> tuple[list[dict], str]:
 
 
 def _transcribe_file(database, recording: dict) -> tuple[list[dict], str]:
-    backend = os.getenv("ASR_BACKEND", "mock")
+    asr = load_asr(database)
+    backend = asr["backend"]
     if backend == "mock":
         text = f"ASR mock transcript for {os.path.basename(recording['file_path'])}"
         return [{"start": 0.0, "end": 1.0, "text": text}], text
@@ -105,11 +107,11 @@ def _transcribe_file(database, recording: dict) -> tuple[list[dict], str]:
         raise RuntimeError(f"unsupported ASR_BACKEND={backend}")
     path = Path(recording["file_path"])
     stat = path.stat()
-    seconds = max(30, min(600, int(os.getenv("ASR_CHUNK_SECONDS", "300"))))
-    model = recording.get("asr_model") or os.getenv("ASR_MODEL", "small")
+    seconds = max(30, min(600, int(asr["chunk_seconds"])))
+    model = recording.get("asr_model") or asr["model"]
     signature = hashlib.sha256(repr((str(path), stat.st_size, stat.st_mtime_ns, seconds,
-                                    configuration(model))).encode()).hexdigest()
-    deadline = time.monotonic() + max(60, int(os.getenv("ASR_JOB_TIMEOUT_SECONDS", "14400")))
+                                    configuration(model, database))).encode()).hexdigest()
+    deadline = time.monotonic() + max(60, int(asr["job_timeout_seconds"]))
     segments = []
     runtimes = []
     for index, (offset, audio) in enumerate(audio_windows(str(path), seconds)):
@@ -120,7 +122,7 @@ def _transcribe_file(database, recording: dict) -> tuple[list[dict], str]:
         chunk_id = f"{recording['_id']}:{signature}:{index}"
         saved = database.asr_chunks.find_one({"_id": chunk_id})
         if saved is None:
-            local = transcribe_window(audio, model)
+            local = transcribe_window(audio, model, database)
             saved = {"_id": chunk_id, "recording_id": recording["_id"], "signature": signature,
                      "index": index, "runtime": runtime_info(), "segments": [
                          {**s, "start": s["start"] + offset, "end": s["end"] + offset}
@@ -137,7 +139,7 @@ def _transcribe_file(database, recording: dict) -> tuple[list[dict], str]:
                      "asr_progress_at": datetime.now(UTC)})
         del audio
         gc.collect()
-        if os.getenv("LIVE_ASR_ENABLED", "0") == "1":
+        if load_live_analysis(database)["live_asr_enabled"]:
             from iptv_pilot.asr.live import run_once as live_once
 
             for _ in range(2):
@@ -168,11 +170,11 @@ def process_recording(database, recording: dict) -> None:
         document = {"recording_id": recording["_id"], "channel_id": recording["channel_id"],
                     "program_title": recording["program_title"], "start_time": recording["start_time"],
                     "segments": segments, "full_text": full_text,
-                    "embedding_model": os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3"),
+                    "embedding_model": load_embedding(database)["model"],
                     "created_at": datetime.now(UTC), "asr_attempt_count": recording["asr_attempt_count"]}
         document["asr_runtime"] = recording.get("asr_runtime", {})
         document["asr_runtimes"] = recording.get("asr_runtimes", [])
-        vector = embed_text(full_text)
+        vector = embed_text(full_text, database)
         if vector:
             document["embedding"] = vector
         owned_update(database, recording, {"asr_progress_at": datetime.now(UTC)})
@@ -188,7 +190,7 @@ def process_recording(database, recording: dict) -> None:
     except ClaimLost:
         logger.warning("ASR claim lost recording_id=%s", recording["_id"])
     except Exception as exc:
-        budget = max(1, int(os.getenv("ASR_MAX_RETRIES", "2")) + 1)
+        budget = max(1, int(load_asr(database)["max_retries"]) + 1)
         database.recordings.update_one(owner(recording), {"$set": {
             "error": str(exc)[:2000], "asr_retry_count": recording["asr_attempt_count"],
             "status": "completed" if recording["asr_attempt_count"] < budget else "asr_failed",
@@ -202,19 +204,29 @@ def process_recording(database, recording: dict) -> None:
 
 
 def run_once(database) -> None:
-    if os.getenv("LIVE_ASR_ENABLED", "0") == "1":
+    from iptv_pilot.settings.catalog import apply_outbound_proxy
+    from iptv_pilot.watch import enabled as watch_enabled
+
+    apply_outbound_proxy(database)
+    live_work = False
+    if load_live_analysis(database)["live_asr_enabled"]:
         from iptv_pilot.asr.live import run_once as live_once
 
         # A bounded live burst then a cooperative historical job avoids starvation.
         for _ in range(4):
             if not live_once(database):
                 break
+            live_work = True
     else:
         database.recordings.update_many({"status": "completed", "live_state": {"$in": ["streaming", "sealed"]}},
                                        {"$set": {"live_state": "fallback", "asr_state": "waiting"}})
     recording = claim_job(database)
     if recording:
         process_recording(database, recording)
+    elif not live_work and watch_enabled():
+        from iptv_pilot.watch.asr import run_once as watch_once
+
+        watch_once(database)
 
 
 def main() -> None:
@@ -225,7 +237,12 @@ def main() -> None:
     from iptv_pilot.asr.live import setup
 
     setup(database)
-    interval = 1 if os.getenv("LIVE_ASR_ENABLED", "0") == "1" else float(os.getenv("ASR_POLL_SECONDS", "10"))
+
+    def interval():
+        if load_live_analysis(database)["live_asr_enabled"]:
+            return 1.0
+        return float(load_asr(database)["poll_seconds"])
+
     run_forever(lambda: run_once(database), interval)
 
 

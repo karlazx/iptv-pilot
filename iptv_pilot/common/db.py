@@ -39,11 +39,12 @@ def connect_database(retries: int = 60, delay: float = 2.0) -> Database[Any]:
     raise RuntimeError("could not connect to MongoDB") from last_error
 
 
-def run_forever(job: Callable[[], None], interval_seconds: float) -> None:
+def run_forever(job: Callable[[], None], interval_seconds: float | Callable[[], float]) -> None:
     while True:
         try:
             job()
         except Exception:
             logger.exception("worker iteration failed")
-        time.sleep(interval_seconds)
+        delay = interval_seconds() if callable(interval_seconds) else interval_seconds
+        time.sleep(float(delay))
 

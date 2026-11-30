@@ -1,0 +1,70 @@
+# Linux bootstrap for the watch integration tests. Use a dedicated Compose project.
+services:
+  mongodb:
+    image: mongodb/mongodb-community-server:8.2.0-ubi9
+    command: ["mongod", "--replSet", "watchtest", "--bind_ip_all", "--wiredTigerCacheSizeGB", "0.25"]
+    cpus: 0.75
+    mem_limit: 768m
+    volumes:
+      - watch-test-db:/data/db
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          mongosh --quiet --eval '
+          const h = db.hello();
+          if (h.isWritablePrimary && h.setName === "watchtest") quit(0);
+          if (!h.setName) try {
+            rs.initiate({_id: "watchtest", members: [{_id: 0, host: "mongodb:27017"}]});
+          } catch (_) {}
+          quit(1);'
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  tests:
+    build:
+      context: ..
+      args:
+        INSTALL_FFMPEG: "1"
+    cpus: 1.0
+    mem_limit: 768m
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    environment:
+      TEST_MONGODB_URI: mongodb://mongodb:27017/?replicaSet=watchtest
+    volumes:
+      - .:/watch-tests:ro
+    command:
+      - sh
+      - -ec
+      - >-
+        python -m pip install pytest==8.4.2 ruff==0.12.12 &&
+        ruff check --select E4,E7,E9,F,I
+        iptv_pilot/watch iptv_pilot/asr/inference.py iptv_pilot/asr/main.py
+        iptv_pilot/background/main.py iptv_pilot/web/live.py iptv_pilot/web/main.py
+        iptv_pilot/common/chinese.py iptv_pilot/common/transcript.py
+        /watch-tests/test_watch.py /watch-tests/test_phase2_analysis.py /watch-tests/watch_backend_probe.py &&
+        python -m pytest -q -p no:cacheprovider
+        /watch-tests/test_watch.py /watch-tests/test_live_analysis.py
+        /watch-tests/test_asr_inference.py /watch-tests/test_web_media.py /watch-tests/test_phase2_analysis.py
+
+  frontend:
+    profiles: ["frontend"]
+    image: node:24.13.0-bookworm-slim
+    cpus: 1.0
+    mem_limit: 512m
+    volumes:
+      - ..:/source:ro
+    command:
+      - sh
+      - -ec
+      - >-
+        mkdir /tmp/watch-ui && cd /tmp/watch-ui &&
+        cp -r /source/package*.json /source/tests /source/iptv_pilot . &&
+        npm ci --ignore-scripts --no-audit --no-fund &&
+        node tests/frontend/watch.cjs
+
+volumes:
+  watch-test-db:

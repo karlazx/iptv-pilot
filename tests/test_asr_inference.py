@@ -154,3 +154,42 @@ def test_segment_crossing_removed_silence_restores_each_endpoint():
         {"start": 37, "end": 40, "text": "tail"},
     ]
 
+
+def test_openvino_missing_timestamps_uses_window_span_without_cpu_fallback(monkeypatch):
+    import sys
+
+    import numpy as np
+
+    class FakeMapping:
+        def __init__(self, speech, rate):
+            self.speech = speech
+
+        def get_original_time(self, t, index=None):
+            return t + 5.0
+
+    class FakeModel:
+        def get_generation_config(self):
+            return SimpleNamespace()
+
+        def generate(self, compact, config):
+            return SimpleNamespace(chunks=[], words=[], texts=["  合唱片段  "])
+
+    monkeypatch.setitem(sys.modules, "faster_whisper.vad", SimpleNamespace(
+        SpeechTimestampsMap=FakeMapping,
+        VadOptions=lambda: object(),
+        get_speech_timestamps=lambda audio, opts: [{"start": 0, "end": len(audio)}],
+    ))
+    session = object.__new__(inference.Session)
+    session.engine = "openvino"
+    session.device = "GPU"
+    session.model = FakeModel()
+    session.fallback_reason = None
+    session._settings = {"language": ""}
+    audio = np.zeros(16000 * 4, dtype=np.float32)
+
+    segments = session.transcribe(audio, words=False)
+    assert segments == [{"start": 5.0, "end": 9.0, "text": "合唱片段"}]
+    assert session.device == "GPU"
+    assert session.fallback_reason is None
+
+

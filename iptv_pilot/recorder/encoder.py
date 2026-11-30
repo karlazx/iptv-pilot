@@ -30,6 +30,7 @@ from iptv_pilot.common.db import configure_logging, connect_database
 from iptv_pilot.common.ffmpeg import ffmpeg_environment
 from iptv_pilot.common.media_refs import MediaReader, reap_originals
 from iptv_pilot.recorder.encoding import load_settings
+from iptv_pilot.settings import load_recording_runtime
 
 logger = logging.getLogger(__name__)
 WORKER_ID = f"{socket.gethostname()}:{os.getpid()}"
@@ -44,19 +45,16 @@ def _env_int(name: str, default: int, minimum: int = 1, maximum: int | None = No
     return min(maximum, value) if maximum is not None else value
 
 
-def encode_concurrency() -> int:
-    return _env_int("RECORDING_ENCODE_CONCURRENCY", 1, 1, 4)
+def encode_concurrency(database=None) -> int:
+    return int(load_recording_runtime(database)["encode_concurrency"])
 
 
-def lease_seconds() -> int:
-    return _env_int("RECORDING_ENCODE_LEASE_SECONDS", 3600, 120)
+def lease_seconds(database=None) -> int:
+    return int(load_recording_runtime(database)["encode_lease_seconds"])
 
 
-def encode_poll_seconds() -> float:
-    try:
-        return max(5.0, float(os.getenv("RECORDING_ENCODE_POLL_SECONDS", "15")))
-    except ValueError:
-        return 15.0
+def encode_poll_seconds(database=None) -> float:
+    return float(load_recording_runtime(database)["encode_poll_seconds"])
 
 
 def _ffmpeg_executable() -> str:
@@ -152,7 +150,7 @@ def claim_job(database):
     if is_draining(database, "encoder"):
         return None
     now = datetime.now(UTC)
-    stale_before = now - timedelta(seconds=lease_seconds())
+    stale_before = now - timedelta(seconds=lease_seconds(database))
     claim_id = uuid.uuid4().hex
     job = database.recordings.find_one_and_update(
         {
@@ -200,7 +198,7 @@ def output_path_for(source: Path) -> Path:
 
 def _fail(database, recording: dict, claim_id: str | None, error: str) -> None:
     retry_count = int(recording.get("encode_retry_count", 0)) + 1
-    maximum = _env_int("RECORDING_ENCODE_MAX_RETRIES", 2, 0)
+    maximum = int(load_recording_runtime(database)["encode_max_retries"])
     update = {
         "encode_retry_count": retry_count,
         "encode_error": error[:2000],
@@ -293,7 +291,7 @@ def _encode_recording(database, recording: dict, settings: dict) -> None:
     # Re-encoding drops trailing partial frames, and the container duration is
     # rounded to whole seconds, so a healthy output can be a few percent short.
     # A truncated or failed transcode loses far more than this.
-    if expected and actual and actual < expected * duration_tolerance():
+    if expected and actual and actual < expected * duration_tolerance(database):
         temporary.unlink(missing_ok=True)
         _fail(
             database,
@@ -399,13 +397,9 @@ def reclaim_orphans(database, apply: bool = True) -> int:
     return reclaimed
 
 
-def duration_tolerance() -> float:
+def duration_tolerance(database=None) -> float:
     """Fraction of the source duration a valid transcode must retain."""
-    try:
-        value = float(os.getenv("RECORDING_ENCODE_MIN_DURATION_RATIO", "0.95"))
-    except ValueError:
-        value = 0.95
-    return min(1.0, max(0.5, value))
+    return float(load_recording_runtime(database)["encode_min_duration_ratio"])
 
 
 def encode_heartbeat_seconds() -> int:
@@ -449,9 +443,9 @@ def run_once(database) -> bool:
 def main() -> None:
     configure_logging()
     database = connect_database()
-    concurrency = encode_concurrency()
+    concurrency = encode_concurrency(database)
     logger.info("encoder starting worker=%s concurrency=%s", WORKER_ID, concurrency)
-    if os.getenv("RECORDING_ENCODE_BACKLOG", "true").lower() in {"1", "true", "yes"}:
+    if load_recording_runtime(database)["encode_backlog"]:
         queued = requeue_pending(database)
         if queued:
             logger.info("encoder queued recordings count=%s", queued)
@@ -469,7 +463,7 @@ def main() -> None:
                 futures = {future for future in futures if not future.done()}
                 settings = load_settings(database)
                 if not settings.get("enabled"):
-                    stop.wait(encode_poll_seconds())
+                    stop.wait(encode_poll_seconds(database))
                     continue
                 while len(futures) < concurrency:
                     job = claim_job(database)
@@ -478,7 +472,7 @@ def main() -> None:
                     futures.add(pool.submit(encode_recording, database, job, settings))
             except Exception:
                 logger.exception("encoder iteration failed")
-            stop.wait(encode_poll_seconds())
+            stop.wait(encode_poll_seconds(database))
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ import os
 from datetime import timedelta
 
 from iptv_pilot.scheduler.rules import occurrences, resolve_windows
+from iptv_pilot.settings import load_recording_runtime
 
 
 def build_plan(database, now, horizon):
@@ -13,8 +14,9 @@ def build_plan(database, now, horizon):
     enabled = set(database.channels.distinct("channel_id", {"enabled": True, "disabled": {"$ne": True},
                                                            "m3u_url": {"$exists": True}}))
     planned, due = {}, set()
-    pre = int(os.getenv("RECORDING_PRE_ROLL_SECONDS", "60"))
-    post = int(os.getenv("RECORDING_POST_ROLL_SECONDS", "180"))
+    runtime = load_recording_runtime(database)
+    pre = int(runtime["pre_roll_seconds"])
+    post = int(runtime["post_roll_seconds"])
 
     def add(subscription, programme, enqueue):
         if programme["channel_id"] not in enabled:

@@ -5,6 +5,8 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
+from iptv_pilot.settings import load_recording_runtime
+
 
 def report_source(database, recording, success, duration=0):
     source_id = recording.get("source_id")
@@ -39,9 +41,10 @@ def save_partial(database, recording, path, started, method="interrupted"):
     from iptv_pilot.recorder.main import probe_media_duration
 
     path = Path(path)
+    runtime = load_recording_runtime(database)
     if not path.resolve().is_relative_to(Path(os.getenv("RECORDINGS_ROOT", "/data/recordings")).resolve()):
         raise ValueError("partial recording is outside recordings root")
-    if not path.is_file() or path.stat().st_size < int(os.getenv("RECORDING_PARTIAL_MIN_BYTES", "262144")):
+    if not path.is_file() or path.stat().st_size < int(runtime["partial_min_bytes"]):
         return None
     saved = path.with_name(path.stem+".saved-"+uuid.uuid4().hex[:12]+".ts")
     if method == "worker_lost":
@@ -56,12 +59,12 @@ def save_partial(database, recording, path, started, method="interrupted"):
                 output.write(data)
                 remaining -= len(data)
         duration = probe_media_duration(saved)
-        if duration is None or duration < float(os.getenv("RECORDING_PARTIAL_MIN_SECONDS", "5")):
+        if duration is None or duration < float(runtime["partial_min_seconds"]):
             saved.unlink(missing_ok=True)
             return None
     else:
         duration = probe_media_duration(path)
-        if duration is None or duration < float(os.getenv("RECORDING_PARTIAL_MIN_SECONDS", "5")):
+        if duration is None or duration < float(runtime["partial_min_seconds"]):
             return None
         path.replace(saved)
     part = part_metadata(recording, saved, started, duration, method)

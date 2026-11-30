@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import json
-import os
 from abc import ABC, abstractmethod
 
 from openai import OpenAI
+
+from iptv_pilot.settings import load_llm
 
 SYSTEM_PROMPT = """你是电视节目摘要助手。仅根据给定转录生成简体中文 JSON，不添加转录中没有的事实。
 输出必须是对象：summary_text 为 80-150 字；key_points 为 3-5 条字符串；entities 为实体字符串数组；follow_up 为跟进建议字符串。"""
@@ -17,16 +18,17 @@ class LLMProvider(ABC):
 
 
 class OpenAICompatibleProvider(LLMProvider):
-    def __init__(self, api_key: str, base_url: str | None, model: str):
+    def __init__(self, api_key: str, base_url: str | None, model: str, *, reasoning_effort: str | None = None, timeout: float = 90):
         if not api_key:
             raise RuntimeError("LLM API key is empty")
-        self.reasoning_effort = os.getenv("LLM_REASONING_EFFORT", "").strip().lower() or None
-        if self.reasoning_effort not in {None, "none", "minimal", "low", "medium", "high", "xhigh", "max"}:
+        effort = (reasoning_effort or "").strip().lower() or None
+        if effort not in {None, "none", "minimal", "low", "medium", "high", "xhigh", "max"}:
             raise ValueError("LLM_REASONING_EFFORT must be empty, none, minimal, low, medium, high, xhigh or max")
+        self.reasoning_effort = effort
         self.client = OpenAI(
             api_key=api_key,
             base_url=base_url or None,
-            timeout=float(os.getenv("LLM_TIMEOUT_SECONDS", "90")),
+            timeout=float(timeout),
             max_retries=2,
         )
         self.model = model
@@ -91,23 +93,30 @@ def validate_summary(value: dict) -> None:
         raise ValueError("follow_up must be a string")
 
 
-def create_provider() -> LLMProvider:
-    provider = os.getenv("LLM_PROVIDER", "mock").lower()
-    model = os.getenv("LLM_MODEL", "doubao-seed-1-6-250615")
+def create_provider(database=None) -> LLMProvider:
+    from iptv_pilot.settings.catalog import apply_outbound_proxy
+
+    apply_outbound_proxy(database)
+    config = load_llm(database)
+    provider = config["provider"]
+    model = config["model"]
+    effort = config["reasoning_effort"] or None
+    timeout = config["timeout_seconds"]
     if provider == "mock":
         return MockProvider()
     if provider == "ark":
         return OpenAICompatibleProvider(
-            os.getenv("ARK_API_KEY", ""),
-            os.getenv("ARK_BASE_URL", "https://ark.cn-beijing.volces.com/api/v3"),
-            model,
+            config["ark_api_key"], config["ark_base_url"], model,
+            reasoning_effort=effort, timeout=timeout,
         )
     if provider == "openai":
         return OpenAICompatibleProvider(
-            os.getenv("OPENAI_API_KEY", ""), os.getenv("OPENAI_BASE_URL"), model
+            config["openai_api_key"], config["openai_base_url"] or None, model,
+            reasoning_effort=effort, timeout=timeout,
         )
     if provider == "custom":
         return OpenAICompatibleProvider(
-            os.getenv("LLM_API_KEY", ""), os.getenv("LLM_BASE_URL"), model
+            config["api_key"], config["base_url"] or None, model,
+            reasoning_effort=effort, timeout=timeout,
         )
     raise RuntimeError(f"unsupported LLM_PROVIDER={provider}")

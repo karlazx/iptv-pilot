@@ -1,0 +1,42 @@
+<div class="page-intro">
+  <p>浏览频道节目单，或搜索未来节目。节目上的“持续订阅”会创建长期关键词规则，并非只录当前一期。</p>
+</div>
+<div class="toolbar">
+  <label class="field"><span>日期</span><input class="input" type="date" id="epg-date"></label>
+  <label class="field grow"><span>搜索节目</span><input class="input" id="epg-search" placeholder="输入节目名称，例如：新闻联播"></label>
+  <button class="button secondary" id="epg-search-button" type="button">搜索</button>
+</div>
+<div class="split-layout">
+  <section class="panel">
+    <div class="panel-header"><h2>频道</h2><span class="badge" data-field="channel-count">0 个</span></div>
+    <div class="channel-list" id="channel-list">
+      <button class="channel-item" data-all-channels type="button">
+        <span class="channel-logo">全</span><span class="channel-copy"><strong>全部频道</strong><small>搜索时不限制频道</small></span>
+      </button>
+    </div>
+  </section>
+  <section class="panel">
+    <div class="panel-header">
+      <h2 id="epg-panel-title">全部频道</h2>
+      <div class="button-row">
+        <button class="button small" id="watch-selected-channel" type="button" hidden>▶ 观看直播</button>
+        <span class="badge info" id="epg-count">加载中</span>
+      </div>
+    </div>
+    <div class="panel-body timeline" id="epg-results"></div>
+  </section>
+</div>
+<template data-template="channel-label"><div class="channel-group-label" data-col="label"></div></template>
+<template data-template="channel-item">
+  <button class="channel-item" data-channel type="button">
+    <span class="channel-logo" data-col="logo"></span>
+    <span class="channel-copy"><strong data-col="name"></strong><small data-col="source"></small></span>
+  </button>
+</template>
+<template data-template="program-row">
+  <article class="program-row">
+    <div class="program-time" data-col="time"></div>
+    <div class="program-main"><strong data-col="title"></strong><p data-col="detail"></p></div>
+    <div class="program-actions"><button class="button small secondary" data-subscribe-program type="button">持续订阅</button></div>
+  </article>
+</template>

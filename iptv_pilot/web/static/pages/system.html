@@ -1,0 +1,77 @@
+<div class="page-intro"><p>业务参数在本页保存。运行状态、处理队列和推送记录在「运行状态」页。多数项下一轮任务生效；并发、转码和 .env 里的路径端口仍要重建对应容器。</p></div>
+<section class="notice effect-note">
+  <strong>保存后何时生效</strong>
+  <p>页面保存写入数据库，之后优先于容器里的同名环境变量。路径、端口、镜像、数据库连接和 WATCH_ENABLED 仍只在 .env，改完要重建对应容器。</p>
+  <p>摘要、EPG、推送、出站代理、源流探测、调度间隔：当前这一轮结束后按新值执行，不用重启。</p>
+  <p>录制窗口、重试、切源和时长判定：下一档录制读取。录制并发在 recorder 启动时决定线程数，改完要重建 recorder。</p>
+  <p>转写的模型、backend、device：下一轮转写重新加载。加载失败或显卡会话卡住时，再重建 asr。模型目录仍只在 .env。</p>
+  <p>转码队列参数已经可以保存，但当前 encoder 仍是旧镜像，要更新 encoder 并重建后才会被读取。</p>
+  <p>播放缓存、直播 Token 和代理超时：下一次播放请求生效，已经打开的播放器不变。直播规范化只影响之后新开的路。</p>
+</section>
+<div class="detail-stack">
+  <section class="panel" id="watch-settings-links" hidden>
+    <div class="panel-header"><h2>实时内容关注</h2>
+      <div class="button-row"><a class="button small secondary" href="#/watch-terms">管理专名词表</a><a class="button small secondary" href="#/watch-storage">存储与状态</a></div>
+    </div>
+  </section>
+  <section class="panel" id="transcript-panel" hidden>
+    <div class="panel-header"><h2>转写显示</h2></div>
+    <div class="panel-body">
+      <form id="transcript-display-form" class="form-grid">
+        <label class="field"><span>显示字形</span><select class="select" name="script">
+          <option value="simplified">简体中文</option>
+          <option value="original">原文</option>
+        </select></label>
+        <div class="button-row wide"><button class="button" type="submit">保存显示设置</button></div>
+        <p class="form-hint wide">录制转写与字幕导出使用同一设置。</p>
+      </form>
+    </div>
+  </section>
+  <section class="panel">
+    <div class="panel-header"><h2>直播缓冲档位</h2><span class="badge" id="buffer-profile-badge"></span></div>
+    <div class="panel-body compact">
+      <label class="field compact"><span>播放缓冲模式</span><select class="select" id="buffer-profile-select"></select></label>
+      <p class="meta-row" style="margin-top:6px">低延迟≈低缓冲更实时、流畅≈大缓冲更稳定；切换后新打开的直播立即生效。</p>
+    </div>
+  </section>
+  <section class="panel">
+    <div class="panel-header"><h2>推送配置</h2><span class="badge" id="push-provider-badge"></span></div>
+    <div class="panel-body">
+      <form id="push-form" class="form-grid">
+        <label class="field"><span>推送渠道</span><select class="select" name="provider"><option value="none">关闭</option><option value="email">邮箱</option></select></label>
+        <label class="field"><span>收件邮箱</span><input class="input" name="recipient" type="email" placeholder="name@example.com"></label>
+        <label class="field"><span>SMTP 主机</span><input class="input" name="host" placeholder="smtp.example.com"></label>
+        <label class="field"><span>端口</span><input class="input" name="port" type="number" min="1" max="65535" value="465"></label>
+        <label class="field"><span>账号</span><input class="input" name="username" autocomplete="off"></label>
+        <label class="field"><span>密码 / 授权码</span><input class="input" name="password" type="password" autocomplete="new-password"></label>
+        <label class="field"><span>发件人</span><input class="input" name="sender" placeholder="留空则使用账号"></label>
+        <label class="field"><span>加密</span><select class="select" name="use_ssl"><option value="true">SSL / 465</option><option value="false">STARTTLS</option></select></label>
+        <div class="button-row wide"><button class="button" type="submit">保存推送配置</button><button class="button secondary" type="button" id="push-test">发送测试邮件</button></div>
+        <p class="form-hint wide">保存后推送服务即时生效，无需重启容器。修改的配置优先于 .env。</p>
+      </form>
+    </div>
+  </section>
+  <section class="panel">
+    <div class="panel-header"><h2>录制压缩</h2><span class="badge" id="encoding-badge"></span></div>
+    <div class="panel-body">
+      <form id="encoding-form" class="form-grid">
+        <label class="field"><span>转码</span><select class="select" name="enabled"><option value="true">开启（录制后转 MP4）</option><option value="false">关闭（保留原始 TS）</option></select></label>
+        <label class="field"><span>分辨率</span><select class="select" name="height"><option value="0">保持原分辨率</option><option value="1080">1080p</option><option value="720">720p（推荐）</option><option value="540">540p</option><option value="480">480p</option></select></label>
+        <label class="field"><span>画质 CRF</span><input class="input" name="crf" type="number" min="18" max="34"><small class="form-hint">数值越小画质越好、体积越大；推荐 26。</small></label>
+        <label class="field"><span>编码速度</span><select class="select" name="preset"><option>ultrafast</option><option>veryfast</option><option>faster</option><option>fast</option><option>medium</option><option>slow</option></select></label>
+        <label class="field"><span>原文件</span><select class="select" name="keep_original"><option value="false">转码后删除 TS</option><option value="true">保留 TS</option></select></label>
+        <div class="button-row wide"><button class="button" type="submit">保存压缩配置</button></div>
+        <p class="form-hint wide">录制仍以原画质保存为 TS，避免源不稳定导致丢流；转码在后台进行，完成后替换为 MP4。压缩在有 ASR 的录像完成摘要后进行。</p>
+      </form>
+    </div>
+  </section>
+  <div id="managed-panels"></div>
+  <section class="panel">
+    <div class="panel-header"><h2>API 访问令牌</h2></div>
+    <div class="panel-body">
+      <p class="meta-row">仅在 NAS 开启 WEB_API_TOKEN 后填写，保存在本次浏览器会话中。</p>
+      <label class="field"><span>Bearer Token</span><input class="input" id="api-token" type="password" autocomplete="off"></label>
+      <div class="button-row" style="margin-top:12px"><button class="button small" id="save-token" type="button">保存</button><button class="button small secondary" id="clear-token" type="button">清除</button></div>
+    </div>
+  </section>
+</div>

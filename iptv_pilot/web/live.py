@@ -46,6 +46,12 @@ class LiveTokenSigner:
         return f"{encoded}.{encoded_signature}"
 
     def verify(self, token: str) -> str:
+        url = self.verify_payload(token)
+        if urlparse(url).scheme not in {"http", "https"}:
+            raise LiveProxyError("直播访问令牌无效或已过期")
+        return url
+
+    def verify_payload(self, token: str) -> str:
         try:
             encoded, encoded_signature = token.split(".", 1)
             expected = hmac.new(self.secret, encoded.encode(), hashlib.sha256).digest()
@@ -56,8 +62,6 @@ class LiveTokenSigner:
             expires_text, url = payload.split("\n", 1)
             if int(expires_text) < int(time.time()):
                 raise ValueError("expired")
-            if urlparse(url).scheme not in {"http", "https"}:
-                raise ValueError("unsupported scheme")
             return url
         except Exception as exc:
             raise LiveProxyError("直播访问令牌无效或已过期") from exc

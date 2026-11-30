@@ -4,13 +4,23 @@ import logging
 import os
 import signal
 import threading
+from datetime import UTC, datetime
 from pathlib import Path
 
 from iptv_pilot import __version__
 from iptv_pilot.common.db import configure_logging, connect_database
 from iptv_pilot.common.runtime import is_draining
+from iptv_pilot.settings import (
+    load_epg,
+    load_llm,
+    load_push_runtime,
+    load_recording_runtime,
+    load_stream_quality,
+)
+from iptv_pilot.watch import enabled as watch_enabled
 
 LOG = logging.getLogger(__name__)
+WATCH_JOBS = {"watch", "watch-delivery", "watch-evidence"}
 
 
 def jobs(database):
@@ -41,22 +51,59 @@ def jobs(database):
     def seconds(key, default, minimum=5):
         return max(minimum, float(os.getenv(key, default)))
 
-    return {
-        "scheduler": (lambda: schedule_once(database), seconds("SCHEDULER_INTERVAL_SECONDS", "60")),
-        "epg-engine": (lambda: ingest_once(database), seconds("EPG_REFRESH_MINUTES", "30", 1) * 60),
-        "stream-quality": (lambda: quality(int(os.getenv("STREAM_QUALITY_SAMPLE_COUNT", "2")),
-                            float(os.getenv("STREAM_QUALITY_TIMEOUT_SECONDS", "20")),
-                            int(os.getenv("STREAM_QUALITY_WORKERS", "3")), database=database),
-                           seconds("STREAM_QUALITY_INTERVAL_SECONDS", "3600", 900)),
-        "llm": (lambda: llm(database), seconds("LLM_POLL_SECONDS", "10")),
-        "push": (lambda: push(database), seconds("PUSH_POLL_SECONDS", "10")),
+    def stream_quality_once():
+        sq = load_stream_quality(database)
+        quality(int(sq["sample_count"]), float(sq["timeout_seconds"]),
+                int(sq["workers"]), database=database)
+
+    available = {
+        "scheduler": (lambda: schedule_once(database),
+                      lambda: float(load_recording_runtime(database)["scheduler_interval_seconds"])),
+        "epg-engine": (lambda: ingest_once(database),
+                       lambda: float(load_epg(database)["refresh_minutes"]) * 60),
+        "stream-quality": (stream_quality_once,
+                           lambda: float(load_stream_quality(database)["interval_seconds"])),
+        "llm": (lambda: llm(database), lambda: float(load_llm(database)["poll_seconds"])),
+        "push": (lambda: push(database), lambda: float(load_push_runtime(database)["poll_seconds"])),
         "channel-sync": (sync, seconds("CHANNEL_SYNC_INTERVAL_SECONDS", "300", 30)),
     }
+    if watch_enabled():
+        from iptv_pilot.recorder.main import _ffmpeg_executable
+        from iptv_pilot.watch import delivery, evidence, recordings
+
+        match_ready = False
+        delivery_ready = False
+        evidence_ready = False
+
+        def match_watch():
+            nonlocal match_ready
+            if not match_ready:
+                recordings.setup(database)
+                match_ready = True
+            recordings.run_once(database, delivery.reserve)
+
+        def send_watch():
+            nonlocal delivery_ready
+            if not delivery_ready:
+                delivery.setup(database)
+                delivery_ready = True
+            delivery.send_once(database, datetime.now(UTC))
+
+        def save_evidence():
+            nonlocal evidence_ready
+            if not evidence_ready:
+                evidence.setup(database)
+                evidence_ready = True
+            evidence.run_once(database, _ffmpeg_executable())
+
+        interval = seconds("WATCH_POLL_SECONDS", "5")
+        available["watch"] = (match_watch, interval)
+        available["watch-delivery"] = (send_watch, interval)
+        available["watch-evidence"] = (save_evidence, interval)
+    return available
 
 
 def periodic(database, name, job, interval, stop):
-    from datetime import UTC, datetime
-
     while not stop.is_set():
         if is_draining(database, "background") or is_draining(database, name):
             stop.wait(1)
@@ -65,6 +112,9 @@ def periodic(database, name, job, interval, stop):
             "active": True, "host_service": "background", "version": __version__,
             "started_at": datetime.now(UTC), "last_error": None}}, upsert=True)
         try:
+            from iptv_pilot.settings.catalog import apply_outbound_proxy
+
+            apply_outbound_proxy(database)
             job()
             database.runtime_jobs.update_one({"_id": name}, {"$set": {
                 "last_success_at": datetime.now(UTC)}})
@@ -74,7 +124,8 @@ def periodic(database, name, job, interval, stop):
             LOG.exception("background job failed name=%s", name)
         finally:
             database.runtime_jobs.update_one({"_id": name}, {"$set": {"active": False}})
-        stop.wait(interval)
+        delay = interval() if callable(interval) else interval
+        stop.wait(delay)
 
 
 def main():
@@ -85,9 +136,11 @@ def main():
         raise RuntimeError("compact and split profiles must not run together")
     database = connect_database()
     available = jobs(database)
-    requested = set(os.getenv("BACKGROUND_JOBS", ",".join(available)).split(","))
-    if not requested <= available.keys():
+    configured = os.getenv("BACKGROUND_JOBS", "").strip()
+    requested = {name.strip() for name in configured.split(",")} if configured else set(available)
+    if not requested <= (available.keys() | WATCH_JOBS):
         raise ValueError("unknown BACKGROUND_JOBS entry")
+    requested &= available.keys()
     database.runtime_jobs.update_many({"host_service": "background"}, {"$set": {"active": False}})
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())

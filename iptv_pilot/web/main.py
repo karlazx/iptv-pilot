@@ -17,7 +17,13 @@ import uvicorn
 from bson import ObjectId
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    Response,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 from pymongo import ReturnDocument
@@ -26,12 +32,26 @@ from iptv_pilot import __version__
 from iptv_pilot.common.db import configure_logging, connect_database
 from iptv_pilot.common.live_paths import channel_cache_directory
 from iptv_pilot.common.media_refs import MediaBusy, MediaReader
+from iptv_pilot.common.transcript import (
+    SCRIPT_SETTING,
+    TranscriptScript,
+    display_script,
+    display_segments,
+    display_text,
+    display_transcript,
+    script_for_recording,
+    search_segments,
+    subtitles,
+)
 from iptv_pilot.push import settings as push_settings
 from iptv_pilot.push.providers import EmailProvider
 from iptv_pilot.recorder import encoding as recording_encoding
+from iptv_pilot.settings import SECTIONS, load_live_normalize, load_media, public_all
 from iptv_pilot.sources import resolver, store
 from iptv_pilot.sources.importing import apply_import, preview_import
 from iptv_pilot.sources.models import source_public, url_key
+from iptv_pilot.watch import enabled as watch_enabled
+from iptv_pilot.watch.api import router as watch_router
 from iptv_pilot.web.live import (
     LiveProxyError,
     LiveTokenSigner,
@@ -52,14 +72,29 @@ from iptv_pilot.web.media import (
 
 database = None
 live_http_client: httpx.AsyncClient | None = None
-live_signer = LiveTokenSigner(lifetime_seconds=int(os.getenv("LIVE_TOKEN_TTL_SECONDS", "900")))
+live_signer = LiveTokenSigner(lifetime_seconds=int(load_media(None)["live_token_ttl_seconds"]))
 normalized_live_root = Path(os.getenv("LIVE_NORMALIZE_ROOT", "/data/media-cache/live-hls"))
-normalized_stale_seconds = max(30, int(os.getenv("LIVE_NORMALIZE_STALE_SECONDS", "60")))
-normalized_channels = {
-    value.strip()
-    for value in os.getenv("LIVE_NORMALIZE_CHANNELS", "").split(",")
-    if value.strip()
-}
+
+
+def media_settings() -> dict:
+    return load_media(database)
+
+
+def live_normalize_settings() -> dict:
+    return load_live_normalize(database)
+
+
+def normalized_channel_ids() -> set[str]:
+    return {
+        value.strip()
+        for value in live_normalize_settings()["channels"].split(",")
+        if value.strip()
+    }
+
+
+def refresh_live_signer() -> LiveTokenSigner:
+    live_signer.lifetime_seconds = int(media_settings()["live_token_ttl_seconds"])
+    return live_signer
 
 # Live buffer profiles. ``buffer_duration`` maps to hls.js ``maxBufferLength``
 # and ``live_sync`` to ``liveSyncDurationCount``. The balanced profile matches
@@ -85,7 +120,7 @@ async def lifespan(_app: FastAPI):
     setup_pagination(database)
     live_http_client = httpx.AsyncClient(
         follow_redirects=True,
-        timeout=httpx.Timeout(float(os.getenv("LIVE_PROXY_TIMEOUT_SECONDS", "20"))),
+        timeout=httpx.Timeout(float(load_media(database)["live_proxy_timeout_seconds"])),
         limits=httpx.Limits(max_connections=40, max_keepalive_connections=20, keepalive_expiry=60),
     )
     try:
@@ -390,9 +425,25 @@ async def api_authentication(request: Request, call_next):
     return await call_next(request)
 
 
+def watch_recording_playback(recording, event, background):
+    from iptv_pilot.watch.recordings import media_reference
+
+    reference = media_reference(recording, event)
+    identity = str(recording["_id"])
+    if part_id := reference.get("part_id"):
+        recording, _ = sealed_part(identity, part_id)
+        identity = f"{identity}-{part_id}"
+    return playable_response(identity, recording, background)
+
+
+app.include_router(watch_router(lambda: database, serialize, object_id,
+                                recording_playback=watch_recording_playback))
+
+
 @app.get("/", response_class=HTMLResponse)
 def index() -> str:
-    return static_directory.joinpath("index.html").read_text(encoding="utf-8")
+    html = static_directory.joinpath("index.html").read_text(encoding="utf-8")
+    return html.replace("<body>", '<body class="watch-enabled">', 1) if watch_enabled() else html
 
 
 @app.get("/health")
@@ -969,6 +1020,7 @@ async def _probe_live_url(url: str) -> None:
 async def live_response(url: str) -> Response:
     if live_http_client is None:
         raise HTTPException(status_code=503, detail="直播代理尚未就绪")
+    live_http_client.timeout = httpx.Timeout(float(media_settings()["live_proxy_timeout_seconds"]))
     try:
         upstream = await open_live_response(live_http_client, url)
     except LiveProxyError as exc:
@@ -987,7 +1039,7 @@ async def build_live_response(upstream) -> Response:
         if not content.lstrip().startswith(b"#EXTM3U"):
             raise HTTPException(status_code=502, detail="上游直播源返回了无效的 HLS 播放列表")
         rewritten = rewrite_hls_manifest(
-            content.decode("utf-8", errors="replace"), str(upstream.url), live_signer
+            content.decode("utf-8", errors="replace"), str(upstream.url), refresh_live_signer()
         ).encode()
         return Response(
             content=rewritten,
@@ -1009,13 +1061,15 @@ async def build_live_response(upstream) -> Response:
 
 
 def normalized_live_manifest(channel_id: str) -> Response | None:
-    if channel_id not in normalized_channels:
+    cfg = live_normalize_settings()
+    if channel_id not in normalized_channel_ids():
         return None
     directory = channel_cache_directory(normalized_live_root, channel_id)
     manifest = directory / "index.m3u8"
+    stale_seconds = max(30, int(cfg["stale_seconds"]))
     if (
         not manifest.is_file()
-        or datetime.now().timestamp() - manifest.stat().st_mtime > normalized_stale_seconds
+        or datetime.now().timestamp() - manifest.stat().st_mtime > stale_seconds
     ):
         return None
     lines = []
@@ -1053,9 +1107,11 @@ async def watch_live_channel(channel_id: str) -> Response:
         or channel.get("active_source_id")
         or (candidates[0].get("source_id") if candidates else None)
     )
-    if channel.get("active_state") == "fallback" and resolver.retry_due(channel):
+    if channel.get("active_state") == "fallback" and resolver.retry_due(channel, database):
         resolver.mark_retry_probe(database, channel)
 
+    if live_http_client is not None:
+        live_http_client.timeout = httpx.Timeout(float(media_settings()["live_proxy_timeout_seconds"]))
     last_error: Exception | None = None
     for source in candidates:
         try:
@@ -1098,7 +1154,7 @@ async def watch_live_channel(channel_id: str) -> Response:
 
 @app.get("/api/channels/{channel_id}/normalized/{filename}")
 def normalized_live_segment(channel_id: str, filename: str) -> Response:
-    if channel_id not in normalized_channels or Path(filename).name != filename:
+    if channel_id not in normalized_channel_ids() or Path(filename).name != filename:
         raise HTTPException(status_code=404, detail="规范化直播分片不存在")
     if not filename.endswith(".ts"):
         raise HTTPException(status_code=404, detail="规范化直播分片不存在")
@@ -1174,7 +1230,8 @@ def summary_detail(summary_id: str) -> dict:
     if not summary:
         raise HTTPException(status_code=404, detail="节目摘要不存在")
     transcript = database.transcripts.find_one({"_id": summary.get("transcript_id")}, {"embedding": 0})
-    return serialize({**summary, "transcript": transcript})
+    script = script_for_recording(display_script(database), transcript)
+    return serialize({**summary, "transcript": display_transcript(transcript, script)})
 
 
 @app.get("/api/search")
@@ -1192,7 +1249,7 @@ def search(q: str = Query(min_length=1), vector: bool = False) -> dict:
         try:
             from iptv_pilot.common.embedding import embed_text
 
-            query_vector = embed_text(q)
+            query_vector = embed_text(q, database)
             if query_vector is None:
                 raise RuntimeError("EMBEDDING_BACKEND is disabled")
             vector_rows = list(
@@ -1419,13 +1476,16 @@ def recording_detail(recording_id: str) -> dict:
     from iptv_pilot.common.live import view
     from iptv_pilot.recorder.partials import coverage
 
+    script = script_for_recording(display_script(database), transcript or recording)
+    live = view(database, recording)
+    live["text"] = display_text(live["text"], script)
     return serialize(
         {
             "recording": recording,
-            "transcript": transcript,
+            "transcript": display_transcript(transcript, script),
             "summary": summary,
             "push_events": events,
-            "live": view(database, recording),
+            "live": live,
             "coverage": coverage(recording) if recording.get("recording_parts") else None,
         }
     )
@@ -1461,21 +1521,20 @@ def transcript_segments(recording_id: str, offset: int = Query(0, ge=0), limit: 
     transcript = database.transcripts.find_one({"recording_id": rid}, {"embedding": 0})
     if not row or not transcript:
         raise HTTPException(404, "转写尚未完成或不存在")
-    from iptv_pilot.common.transcript import search_segments
-
-    segments = search_segments(identify(transcript.get("segments", [])), q)
+    script = script_for_recording(display_script(database), transcript)
+    segments = search_segments(identify(transcript.get("segments", [])), q, script)
     if focus:
         index = next((i for i, s in enumerate(segments) if s["id"] == focus), None)
         if index is not None:
             offset = (index//limit)*limit
-    return serialize({"segments": segments[offset:offset+limit], "offset": offset, "total": len(segments),
+    page = display_segments(segments[offset:offset+limit], script, editable=True)
+    return serialize({"segments": page, "offset": offset, "total": len(segments),
                       "revision": transcript.get("revision", 0),
                       "editable": row.get("status") in {"asr_done", "summarized", "summary_failed"} and row.get("summary_state") != "finalizing"})
 
 
 @app.get("/api/recordings/{recording_id}/transcript/subtitles")
 def export_subtitles(recording_id: str, format: Literal["srt", "vtt"] = "srt", part_id: str | None = None):
-    from iptv_pilot.common.transcript import subtitles
     from iptv_pilot.llm.traceable import identify
 
     rid = object_id(recording_id)
@@ -1486,7 +1545,8 @@ def export_subtitles(recording_id: str, format: Literal["srt", "vtt"] = "srt", p
     if part_id and not any(s["part_id"] == part_id for s in segments):
         raise HTTPException(404, "片段转写不存在")
     try:
-        body = subtitles(segments, format, part_id)
+        script = script_for_recording(display_script(database), transcript)
+        body = subtitles(display_segments(segments, script), format, part_id)
     except ValueError as exc:
         raise HTTPException(409, "断流录像请按片段导出字幕，以保证时间同步") from exc
     suffix = "-part" if part_id else ""
@@ -1524,6 +1584,7 @@ def partial_transcripts(recording_id: str) -> list[dict]:
     if not row:
         raise HTTPException(404, "录制任务不存在")
     result, seen = [], set()
+    script = script_for_recording(display_script(database), row)
     for part in row.get("recording_parts", []):
         epoch = part.get("epoch")
         if not epoch or epoch in seen:
@@ -1533,7 +1594,8 @@ def partial_transcripts(recording_id: str) -> list[dict]:
             "lane": "draft", "state": "done"}, {"segments": 1}).sort("seq", 1))
         text = segments_text(merge_chunks(chunks))
         if text:
-            result.append({"part_id": part["id"], "offset": part["offset"], "text": text, "draft": True})
+            result.append({"part_id": part["id"], "offset": part["offset"],
+                           "text": display_text(text, script), "draft": True})
     return result
 
 
@@ -1578,13 +1640,14 @@ def playable_response(recording_id, recording, background_tasks):
         source = resolve_recording_file(recording, Path(os.getenv("RECORDINGS_ROOT", "/data/recordings")))
         reader = MediaReader(database, source)
         reader.__enter__()
+        media = media_settings()
         asset = prepare_browser_media(
             recording_id,
             recording,
             Path(os.getenv("RECORDINGS_ROOT", "/data/recordings")),
             Path(os.getenv("MEDIA_CACHE_DIR", "/data/media-cache")),
-            maximum_cache_bytes=int(os.getenv("MEDIA_CACHE_MAX_BYTES", str(20 * 1024**3))),
-            timeout_seconds=int(os.getenv("MEDIA_REMUX_TIMEOUT_SECONDS", "300")),
+            maximum_cache_bytes=int(media["cache_max_bytes"]),
+            timeout_seconds=int(media["remux_timeout_seconds"]),
         )
     except MediaNotFoundError as exc:
         if reader:
@@ -1726,6 +1789,40 @@ def set_recording_encoding(payload: RecordingEncodeUpdate) -> dict:
     return serialize(recording_encoding.save_settings(database, payload.model_dump()))
 
 
+class TranscriptDisplayUpdate(BaseModel):
+    script: TranscriptScript
+
+
+@app.get("/api/settings/transcript")
+def get_transcript_display() -> dict:
+    return {"script": display_script(database)}
+
+
+@app.patch("/api/settings/transcript")
+def set_transcript_display(payload: TranscriptDisplayUpdate) -> dict:
+    database.settings.update_one({"_id": SCRIPT_SETTING}, {"$set": {
+        "key": SCRIPT_SETTING, "value": payload.script, "updated_at": datetime.now(UTC),
+    }}, upsert=True)
+    return payload.model_dump()
+
+
+@app.get("/api/settings/managed")
+def get_managed_settings() -> dict:
+    return serialize(public_all(database))
+
+
+@app.patch("/api/settings/managed/{section}")
+def set_managed_settings(section: str, payload: dict[str, Any]) -> dict:
+    if section not in SECTIONS:
+        raise HTTPException(404, "unknown settings section")
+    _load, save, public = SECTIONS[section]
+    try:
+        save(database, payload if isinstance(payload, dict) else {})
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
+    return serialize(public(database))
+
+
 @app.get("/api/system/status")
 def system_status() -> dict:
     from iptv_pilot.common.runtime import pipeline_status
@@ -1820,7 +1917,7 @@ def set_maintenance(payload: MaintenanceUpdate) -> dict:
 def _normalizer_pool() -> dict:
     """Describe the live-normalizer pool: manually pinned channels and their health."""
     rows = []
-    for channel_id in sorted(normalized_channels):
+    for channel_id in sorted(normalized_channel_ids()):
         channel = database.channels.find_one(
             {"channel_id": channel_id},
             {"name": 1, "name_override": 1, "normalizer_quality": 1},
@@ -1838,7 +1935,7 @@ def _normalizer_pool() -> dict:
                 "segment_timing": quality.get("segment_timing"),
             }
         )
-    return {"channels": rows, "max_concurrency": int(os.getenv("LIVE_NORMALIZE_MAX_CHANNELS", "2"))}
+    return {"channels": rows, "max_concurrency": int(live_normalize_settings()["max_channels"])}
 
 
 @app.post("/api/bookmarks", status_code=201)

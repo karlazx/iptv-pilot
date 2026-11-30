@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <meta name="theme-color" content="#f6f7fb">
   <title>IPTVPilot</title>
-  <link rel="stylesheet" href="/static/app.css?v=9">
+  <link rel="stylesheet" href="/static/app.css?v=12">
 </head>
 <body>
   <div class="app-shell">
@@ -18,6 +18,7 @@
       <nav class="nav-list">
         <a href="#/epg" data-route="epg"><span aria-hidden="true">▦</span>节目单</a>
         <a href="#/subscriptions" data-route="subscriptions"><span aria-hidden="true">◎</span>订阅</a>
+        <a href="#/watch" data-route="watch" data-watch-nav><span aria-hidden="true">⊙</span>关注</a>
         <a href="#/recordings" data-route="recordings"><span aria-hidden="true">●</span>录制</a>
         <a href="#/summaries" data-route="summaries"><span aria-hidden="true">≡</span>摘要</a>
         <a href="#/bookmarks" data-route="bookmarks"><span aria-hidden="true">♡</span>收藏</a>
@@ -28,6 +29,7 @@
             <span class="nav-group-chevron" aria-hidden="true">▾</span>
           </button>
           <div class="nav-group-body" id="nav-group-settings-body">
+            <a href="#/status" data-route="status"><span aria-hidden="true">▹</span>运行状态</a>
             <a href="#/system" data-route="system"><span aria-hidden="true">⚙</span>通用设置</a>
             <a href="#/channels" data-route="channels"><span aria-hidden="true">▤</span>频道管理</a>
             <a href="#/sources" data-route="sources"><span aria-hidden="true">◈</span>直播源管理</a>
@@ -61,9 +63,11 @@
       <a href="#/channels" data-route="channels"><span>▤</span>频道</a>
       <a href="#/sources" data-route="sources"><span>◈</span>直播源</a>
       <a href="#/subscriptions" data-route="subscriptions"><span>◎</span>订阅</a>
+      <a href="#/watch" data-route="watch" data-watch-nav><span>⊙</span>关注</a>
       <a href="#/recordings" data-route="recordings"><span>●</span>录制</a>
       <a href="#/summaries" data-route="summaries"><span>≡</span>摘要</a>
       <a href="#/bookmarks" data-route="bookmarks"><span>♡</span>收藏</a>
+      <a href="#/status" data-route="status"><span>▹</span>状态</a>
       <a href="#/system" data-route="system"><span>⚙</span>设置</a>
     </nav>
   </div>
@@ -77,6 +81,16 @@
   <div class="toast-region" id="toast-region" aria-live="polite"></div>
 
   <script src="/static/hls.min.js?v=1.6.16" defer></script>
-  <script src="/static/app.js?v=19" defer></script>
+  <script src="/static/pages/watch.js?v=3" defer></script>
+  <script src="/static/pages/status.js?v=2" defer></script>
+  <script src="/static/pages/epg.js?v=1" defer></script>
+  <script src="/static/pages/subscriptions.js?v=1" defer></script>
+  <script src="/static/pages/recordings.js?v=1" defer></script>
+  <script src="/static/pages/summaries.js?v=1" defer></script>
+  <script src="/static/pages/bookmarks.js?v=1" defer></script>
+  <script src="/static/pages/channels.js?v=1" defer></script>
+  <script src="/static/pages/sources.js?v=1" defer></script>
+  <script src="/static/pages/system.js?v=1" defer></script>
+  <script src="/static/app.js?v=24" defer></script>
 </body>
 </html>

@@ -79,7 +79,7 @@ Base URL：`http://YOUR_NAS_IP:${WEB_PORT}`。OpenAPI：`GET /docs`，健康检�
 
 ## 通知通道
 
-通知默认关闭。需要邮件通知时设置 `PUSH_PROVIDER=email` 并配置你自己的 SMTP 服务；可使用 `GET /api/push/events` 查询 `delivered/failed` 审计事件。Coze Provider 作为可选实验适配器保留，不属于默认部署要求。
+通知默认关闭。需要邮件通知时设置 `PUSH_PROVIDER=email` 并配置你自己的 SMTP 服务；可使用 `GET /api/push/events` 查询 `delivered/failed` 审计事件。
 
 ## 录像播放说明
 

@@ -19,6 +19,8 @@ from pymongo.errors import DuplicateKeyError
 from iptv_pilot.common.db import configure_logging, connect_database
 from iptv_pilot.common.ffmpeg import ffmpeg_environment
 from iptv_pilot.recorder.encoding import load_settings as load_encode_settings
+from iptv_pilot.settings import load_live_analysis, load_recording_runtime
+from iptv_pilot.watch import enabled as watch_enabled
 
 logger = logging.getLogger(__name__)
 RECORDING_ROOT = Path("/data/recordings")
@@ -30,69 +32,60 @@ def safe_name(value: str) -> str:
     return cleaned[:100] or "untitled"
 
 
-def _env_int(name: str, default: int, minimum: int = 1, maximum: int | None = None) -> int:
-    try:
-        value = int(os.getenv(name, str(default)))
-    except ValueError:
-        value = default
-    value = max(minimum, value)
-    return min(maximum, value) if maximum is not None else value
+def recording_concurrency(database=None) -> int:
+    return int(load_recording_runtime(database)["concurrency"])
 
 
-def recording_concurrency() -> int:
-    return _env_int("RECORDING_CONCURRENCY", 2, 1, 8)
+def max_per_channel(concurrency: int | None = None, database=None) -> int:
+    limit = int(load_recording_runtime(database)["max_per_channel"])
+    ceiling = concurrency or recording_concurrency(database)
+    return max(1, min(ceiling, limit))
 
 
-def max_per_channel(concurrency: int | None = None) -> int:
-    return _env_int("RECORDING_MAX_PER_CHANNEL", 2, 1, concurrency or recording_concurrency())
+def late_grace_seconds(database=None) -> int:
+    return int(load_recording_runtime(database)["late_grace_seconds"])
 
 
-def late_grace_seconds() -> int:
-    return _env_int("RECORDING_LATE_GRACE_SECONDS", 300, 0)
+def lease_seconds(database=None) -> int:
+    return int(load_recording_runtime(database)["lease_seconds"])
 
 
-def lease_seconds() -> int:
-    return _env_int("RECORDING_LEASE_SECONDS", 120, 30)
+def heartbeat_seconds(database=None) -> int:
+    runtime = load_recording_runtime(database)
+    return min(int(runtime["heartbeat_seconds"]), int(runtime["lease_seconds"]))
 
 
-def heartbeat_seconds() -> int:
-    return _env_int("RECORDING_HEARTBEAT_SECONDS", 30, 5, lease_seconds())
-
-
-def lease_ttl_seconds() -> int:
+def lease_ttl_seconds(database=None) -> int:
     """How long a channel slot stays reserved without a heartbeat."""
-    return max(120, heartbeat_seconds() * 4)
+    return max(120, heartbeat_seconds(database) * 4)
 
 
-def min_window_seconds() -> int:
-    return _env_int("RECORDING_MIN_WINDOW_SECONDS", 60, 10)
+def min_window_seconds(database=None) -> int:
+    return int(load_recording_runtime(database)["min_window_seconds"])
 
 
-def retry_min_fraction() -> float:
+def retry_min_fraction(database=None) -> float:
     """Minimum share of the original window a retry must still cover.
 
     A retry that starts after most of the programme has aired records only the
     tail, fails the duration check, and burns another attempt. Require a
     meaningful share of the content to still be ahead of us.
     """
-    try:
-        value = float(os.getenv("RECORDING_RETRY_MIN_FRACTION", "0.2"))
-    except ValueError:
-        value = 0.2
-    return min(1.0, max(0.0, value))
+    return float(load_recording_runtime(database)["retry_min_fraction"])
 
 
-def retry_delay_seconds(error: str) -> int:
+def retry_delay_seconds(error: str, database=None) -> int:
     """Back off longer when the upstream is rejecting us outright.
 
     A transport-level failure (5xx, connection refused, DNS) needs time to
     recover, while a short capture may simply be a single dropped segment.
     """
+    runtime = load_recording_runtime(database)
     normalized = (error or "").lower()
     if any(token in normalized for token in ("502", "503", "504", "bad gateway",
                                              "connection refused", "server error")):
-        return _env_int("RECORDING_RETRY_UPSTREAM_DELAY_SECONDS", 120, 10)
-    return _env_int("RECORDING_RETRY_DELAY_SECONDS", 30, 5)
+        return int(runtime["retry_upstream_delay_seconds"])
+    return int(runtime["retry_delay_seconds"])
 
 
 def remaining_window(recording: dict, now: datetime | None = None) -> float:
@@ -127,8 +120,8 @@ class RecordingHeartbeat:
             self._active.pop(claim_id, None)
 
     def _run(self) -> None:
-        interval = heartbeat_seconds()
-        ttl = lease_ttl_seconds()
+        interval = heartbeat_seconds(self.database)
+        ttl = lease_ttl_seconds(self.database)
         while not self._stop.wait(interval):
             with self._lock:
                 active = list(self._active.items())
@@ -161,12 +154,12 @@ def acquire_channel_slot(database, recording: dict, claim_id: str) -> bool:
     """Atomically reserve one of the per-channel capture slots."""
     channel_id = recording["channel_id"]
     now = datetime.now(UTC)
-    expires = now + timedelta(seconds=lease_ttl_seconds())
+    expires = now + timedelta(seconds=lease_ttl_seconds(database))
     database.recorder_leases.update_one(
         {"_id": channel_id},
         {"$pull": {"claims": {"expires_at": {"$lt": now}}}},
     )
-    limit = max_per_channel()
+    limit = max_per_channel(database=database)
     claim = {"claim_id": claim_id, "expires_at": expires}
     condition = {
         "_id": channel_id,
@@ -218,7 +211,7 @@ def release_channel_slot(database, channel_id: str, claim_id: str) -> None:
 def requeue_claimed(database, recording: dict, claim_id: str, *, delay: int = 20) -> None:
     now = datetime.now(UTC)
     scheduled_end = recording.get("scheduled_end") or recording.get("end_time")
-    if scheduled_end and scheduled_end <= now + timedelta(seconds=min_window_seconds()):
+    if scheduled_end and scheduled_end <= now + timedelta(seconds=min_window_seconds(database)):
         database.recordings.update_one(
             {"_id": recording["_id"], "claim_id": claim_id},
             {
@@ -249,7 +242,7 @@ def claim_recording(database, worker_id: str = WORKER_ID):
     if is_draining(database, "recorder"):
         return None
     now = datetime.now(UTC)
-    stale_before = now - timedelta(seconds=lease_seconds() * 2)
+    stale_before = now - timedelta(seconds=lease_seconds(database) * 2)
     claim_id = _claim_id()
     recording = database.recordings.find_one_and_update(
         {
@@ -257,7 +250,7 @@ def claim_recording(database, worker_id: str = WORKER_ID):
             "$expr": {
                 "$gte": [
                     {"$ifNull": ["$scheduled_end", "$end_time"]},
-                    now - timedelta(seconds=late_grace_seconds()),
+                    now - timedelta(seconds=late_grace_seconds(database)),
                 ]
             },
             "$and": [
@@ -346,13 +339,12 @@ def probe_media_duration(path: Path) -> float | None:
     return None
 
 
-def _validate_captured_duration(path: Path, expected_seconds: int) -> float | None:
+def _validate_captured_duration(path: Path, expected_seconds: int, database=None) -> float | None:
     """Reject captures that ended far too early, e.g. when the upstream stream hit EOF."""
     actual = probe_media_duration(path)
     if actual is None or expected_seconds < 60:
         return actual
-    configured = float(os.getenv("RECORDING_MIN_DURATION_RATIO", "0.8"))
-    minimum_ratio = min(1.0, max(0.1, configured))
+    minimum_ratio = float(load_recording_runtime(database)["min_duration_ratio"])
     if actual < expected_seconds * minimum_ratio:
         raise RuntimeError(
             f"recording ended early: captured {actual:.1f}s of {expected_seconds}s"
@@ -475,14 +467,14 @@ def _resolve_recording_source(database, channel: dict) -> dict:
         raise
 
 
-def same_source_retries() -> int:
+def same_source_retries(database=None) -> int:
     """How many times to retry the pinned source before trying another one."""
-    return _env_int("RECORDING_SOURCE_RETRIES", 1, 0)
+    return int(load_recording_runtime(database)["source_retries"])
 
 
-def max_source_switches() -> int:
+def max_source_switches(database=None) -> int:
     """Upper bound on how many different sources one task may try."""
-    return _env_int("RECORDING_MAX_SOURCE_SWITCHES", 2, 0)
+    return int(load_recording_runtime(database)["max_source_switches"])
 
 
 def _next_recording_source(database, recording: dict) -> dict | None:
@@ -568,7 +560,9 @@ def process_recording(database, recording: dict) -> None:
     temporary_path.unlink(missing_ok=True)
     recording["capture_started_at"] = now
     observer = None
-    if os.getenv("LIVE_ASR_ENABLED", "0") == "1" and recording.get("asr_enabled", True) and recording.get("live_asr_enabled", True) and recording.get("asr_state") != "done" and not recording.get("recording_parts"):
+    if (load_live_analysis(database)["live_asr_enabled"] and recording.get("asr_enabled", True)
+            and recording.get("live_asr_enabled", True) and recording.get("asr_state") != "done"
+            and not recording.get("recording_parts")):
         try:
             from iptv_pilot.recorder.live_audio import LiveAudio
 
@@ -601,11 +595,11 @@ def process_recording(database, recording: dict) -> None:
                 database.recordings.update_one({"_id": recording["_id"], "claim_id": claim_id},
                                                {"$set": {"live_state": "fallback"}})
         size = temporary_path.stat().st_size
-        minimum = int(os.getenv("RECORDING_MIN_BYTES", "1048576"))
+        minimum = int(load_recording_runtime(database)["min_bytes"])
         if size < minimum:
             raise RuntimeError(f"recording too small: {size} bytes")
         requested = max(1, int((scheduled_end-attempt_start[0]).total_seconds()))
-        actual_duration = _validate_captured_duration(temporary_path, requested)
+        actual_duration = _validate_captured_duration(temporary_path, requested, database)
         epg_suspect = False if recording.get("recording_parts") else _epg_deviation_suspect(recording, temporary_path)
         temporary_path.replace(output_path)
         latest = database.recordings.find_one({"_id": recording["_id"], "claim_id": claim_id}, {"recording_parts": 1})
@@ -688,7 +682,8 @@ def handle_failure(database, recording: dict, error: Exception) -> None:
     except Exception:
         logger.warning("source recording health update deferred")
     retry_count = int(recording.get("retry_count", 0)) + 1
-    maximum = int(os.getenv("RECORDING_MAX_RETRIES", "2"))
+    runtime = load_recording_runtime(database)
+    maximum = int(runtime["max_retries"])
     update = {
         "retry_count": retry_count,
         "error": str(error)[:2000],
@@ -703,7 +698,7 @@ def handle_failure(database, recording: dict, error: Exception) -> None:
         if start:
             window_total = (scheduled_end - start).total_seconds()
     remaining = (scheduled_end - now).total_seconds()
-    needed = max(min_window_seconds(), (window_total or 0) * retry_min_fraction())
+    needed = max(min_window_seconds(database), (window_total or 0) * retry_min_fraction(database))
     window_ok = remaining > needed
 
     # ``source_attempts`` counts failures on the *current* source; it is what
@@ -717,8 +712,8 @@ def handle_failure(database, recording: dict, error: Exception) -> None:
 
     switch_to = None
     exhausted_sources = False
-    budget_left = attempts_on_source <= same_source_retries()
-    if window_ok and not budget_left and switches < max_source_switches():
+    budget_left = attempts_on_source <= same_source_retries(database)
+    if window_ok and not budget_left and switches < max_source_switches(database):
         switch_to = _next_recording_source(database, recording)
         if switch_to is None:
             exhausted_sources = True
@@ -727,7 +722,7 @@ def handle_failure(database, recording: dict, error: Exception) -> None:
     # A rotation resets the per-source counter, so cap the lifetime total too:
     # otherwise a channel with several backups could retry every source twice.
     total_attempts = retry_count + switches
-    if window_ok and budget_left and total_attempts > maximum + max_source_switches():
+    if window_ok and budget_left and total_attempts > maximum + max_source_switches(database):
         budget_left = False
         exhausted_sources = False
 
@@ -750,7 +745,7 @@ def handle_failure(database, recording: dict, error: Exception) -> None:
                 "recording source exhausted id=%s switch=%s/%s to source=%s",
                 recording["_id"],
                 switches + 1,
-                max_source_switches(),
+                max_source_switches(database),
                 switch_to.get("source_id") or switch_to["url"][:60],
             )
         else:
@@ -758,7 +753,8 @@ def handle_failure(database, recording: dict, error: Exception) -> None:
             update["tried_source_ids"] = tried
 
     if window_ok and budget_left:
-        delay = _env_int("RECORDING_RETRY_SWITCH_DELAY_SECONDS", 15, 1) if switch_to else retry_delay_seconds(str(error))
+        delay = (int(runtime["retry_switch_delay_seconds"]) if switch_to
+                 else retry_delay_seconds(str(error), database))
         update.update({"status": "queued", "next_attempt_at": now + timedelta(seconds=delay)})
         update["retry_window_remaining"] = int(remaining)
         result = database.recordings.update_one(
@@ -774,7 +770,8 @@ def handle_failure(database, recording: dict, error: Exception) -> None:
             # Every enabled source for the channel has now failed.
             update["skip_reason"] = "sources_exhausted"
         elif not window_ok:
-            update["skip_reason"] = "window_expired" if remaining <= min_window_seconds() else "insufficient_window"
+            update["skip_reason"] = ("window_expired" if remaining <= min_window_seconds(database)
+                                     else "insufficient_window")
         else:
             update["skip_reason"] = "retry_exhausted"
         update["retry_window_remaining"] = int(max(0, remaining))
@@ -816,9 +813,9 @@ def run_recording(database, recording: dict, heartbeat: RecordingHeartbeat) -> N
 def sweep_stale(database) -> None:
     """Recover abandoned claims and expire recordings whose window has closed."""
     now = datetime.now(UTC)
-    grace = late_grace_seconds()
-    stale_before = now - timedelta(seconds=lease_seconds() * 2)
-    maximum = int(os.getenv("RECORDING_MAX_RETRIES", "2"))
+    grace = late_grace_seconds(database)
+    stale_before = now - timedelta(seconds=lease_seconds(database) * 2)
+    maximum = int(load_recording_runtime(database)["max_retries"])
     for recording in database.recordings.find(
         {
             "status": "recording",
@@ -926,18 +923,27 @@ def run_once(database) -> None:
 def main() -> None:
     configure_logging()
     database = connect_database()
-    concurrency = recording_concurrency()
-    poll = float(os.getenv("RECORDING_POLL_SECONDS", "5"))
+    concurrency = recording_concurrency(database)
+    poll = float(load_recording_runtime(database)["poll_seconds"])
     logger.info(
         "recorder starting worker=%s concurrency=%s max_per_channel=%s poll=%ss",
         WORKER_ID,
         concurrency,
-        max_per_channel(concurrency),
+        max_per_channel(concurrency, database),
         poll,
     )
     heartbeat = RecordingHeartbeat(database)
     heartbeat.start()
     sweep_stale(database)
+    watch_stop = threading.Event()
+    watch_thread = None
+    if watch_enabled():
+        from iptv_pilot.watch.capture import run as watch_capture
+
+        watch_thread = threading.Thread(target=watch_capture,
+                                        args=(database, _ffmpeg_executable, watch_stop),
+                                        name="watch-capture", daemon=True)
+        watch_thread.start()
     with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="recording") as pool:
         futures = set()
         last_sweep = time.monotonic()
@@ -958,8 +964,11 @@ def main() -> None:
                 if time.monotonic() - last_sweep >= 30:
                     sweep_stale(database)
                     last_sweep = time.monotonic()
-                time.sleep(poll)
+                time.sleep(float(load_recording_runtime(database)["poll_seconds"]))
         finally:
+            watch_stop.set()
+            if watch_thread:
+                watch_thread.join(timeout=5)
             heartbeat.stop()
             for future in futures:
                 future.result()
