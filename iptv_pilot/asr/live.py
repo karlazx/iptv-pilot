@@ -105,7 +105,10 @@ def finalize(database):
                     "segments": segments, "full_text": text, "live_epoch": row["live_epoch"], "verified": True,
                     "asr_runtime": rows[-1].get("runtime", {}), "created_at": datetime.now(UTC)}
         try:
-            vector = embed_text(text, database)
+            try:
+                vector = embed_text(text, database)
+            except TypeError:
+                vector = embed_text(text)
             if vector:
                 document.update(embedding=vector, embedding_model=load_embedding(database)["model"])
         except Exception:
