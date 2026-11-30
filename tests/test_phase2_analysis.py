@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 from pymongo import MongoClient
 
 from iptv_pilot.common.media_refs import (
@@ -45,6 +46,52 @@ def row(database, **extra):
              "claim_id": "attempt", "push_enabled": True, **extra}
     value["_id"] = database.recordings.insert_one(value).inserted_id
     return value
+
+
+def test_transcript_display_and_exports_use_same_setting(database, monkeypatch):
+    from iptv_pilot.web import main as web
+
+    monkeypatch.setattr(web, "database", database)
+    monkeypatch.delenv("WEB_API_TOKEN", raising=False)
+    recording = row(database)
+    source = "美國的農業 — AI"
+    segment = {"start": 2, "end": 4, "text": source, "original_text": "美國的報導 — AI"}
+    document_id = database.transcripts.insert_one({
+        "recording_id": recording["_id"], "segments": [segment], "full_text": source, "revision": 2,
+    }).inserted_id
+    summary_id = database.summaries.insert_one({"recording_id": recording["_id"],
+                                              "transcript_id": document_id}).inserted_id
+    client = TestClient(web.app)
+    path = f"/api/recordings/{recording['_id']}"
+    settings = "/api/settings/transcript"
+
+    assert client.get(settings).json() == {"script": "simplified"}
+    assert client.patch(settings, json={"script": "unknown"}).status_code == 422
+    assert client.get(path).json()["transcript"]["full_text"] == "美国的农业 — AI"
+    assert client.get(f"/api/summaries/{summary_id}").json()["transcript"]["full_text"] == "美国的农业 — AI"
+    [visible] = client.get(f"{path}/transcript", params={"q": "美國"}).json()["segments"]
+    assert visible["text"] == "美国的农业 — AI"
+    assert visible["edit_text"] == source
+    assert visible["original_text"] == segment["original_text"]
+    simplified_srt = client.get(f"{path}/transcript/subtitles?format=srt").text
+    assert "00:00:02,000 --> 00:00:04,000\n美国的农业 — AI" in simplified_srt
+    assert "00:00:02.000 --> 00:00:04.000\n美国的农业 — AI" in client.get(
+        f"{path}/transcript/subtitles?format=vtt"
+    ).text
+
+    assert client.patch(settings, json={"script": "original"}).json() == {"script": "original"}
+    assert client.get(settings).json() == {"script": "original"}
+    [original] = client.get(f"{path}/transcript").json()["segments"]
+    assert original["id"] == visible["id"] and original["text"] == source
+    assert client.get(f"{path}/transcript/subtitles?format=srt").text == simplified_srt.replace(
+        "美国的农业 — AI", source
+    )
+    record = database.transcripts.find_one({"_id": document_id})
+    assert record["segments"] == [segment] and record["revision"] == 2
+
+    database.transcripts.update_one({"_id": document_id}, {"$set": {"asr_runtime.language": "ja"}})
+    client.patch(settings, json={"script": "simplified"})
+    assert source in client.get(f"{path}/transcript/subtitles?format=srt").text
 
 
 def test_bundled_ffmpeg_isolates_gconv_without_changing_operator_configuration(monkeypatch):

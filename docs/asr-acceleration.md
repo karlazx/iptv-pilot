@@ -59,7 +59,7 @@ python -m scripts.diagnostics.evaluate_asr samples.jsonl --device gpu \
 ```
 
 清单每行为 `{"id":"sample-1","audio":"/path/sample.wav","reference":"人工转录"}`。
-繁简归一化需安装可选评测依赖 `opencc-python-reimplemented`；不进入生产依赖。
+繁简归一化使用基础依赖中的 OpenCC。评测的 `--simplified` 在比较时转换文字，ASR 模型、语种和原始推理输出沿用本次评测配置。
 `--openvino-cpu-control` 可用于区分“推理引擎变化”与“同一 OpenVINO 模型在 CPU/GPU 上的变化”。
 结果文件含音频参考与转录正文，只保存在本地，不提交公开仓库；标准输出只显示计数和汇总。
 除了短语音标注集，还应对真实长录像检查内存上限、分段连续性和 CPU 回退。

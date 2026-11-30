@@ -1,0 +1,41 @@
+<div class="page-intro">
+  <p>管理长期订阅规则。停用不会删除历史录制，可随时重新启用。</p>
+  <div class="button-row"><button class="button" id="new-subscription" type="button">＋ 新建订阅</button></div>
+</div>
+<form class="toolbar" id="library-filter">
+  <label class="field grow"><span>检索全部记录</span><input class="input" name="q" maxlength="200" placeholder="关键词、标题或频道"></label>
+  <label class="field"><span>频道</span><input class="input" name="channel" placeholder="频道 ID"></label>
+  <label class="field"><span>状态</span><select class="select" name="status"><option value="">全部状态</option><option value="enabled">启用</option><option value="disabled">停用</option></select></label>
+  <label class="field"><span>时间顺序</span><select class="select" name="order"><option value="desc">最新在前</option><option value="asc">最早在前</option></select></label>
+  <button class="button secondary" type="submit">筛选</button>
+  <button class="button ghost" type="button" data-list-reset>重置</button>
+  <span data-field="page-info"></span>
+  <button class="button secondary" type="button" data-list-prev>上一页</button>
+  <button class="button secondary" type="button" data-list-next>下一页</button>
+</form>
+<section class="panel">
+  <div class="panel-header"><h2>订阅规则</h2><span class="badge" data-field="count">0 条</span></div>
+  <div class="data-table-wrap">
+    <table class="data-table">
+      <thead><tr><th>名称</th><th>匹配规则</th><th>处理能力</th><th>状态</th><th></th></tr></thead>
+      <tbody data-field="rows"></tbody>
+    </table>
+  </div>
+</section>
+<template data-template="subscription-row">
+  <tr>
+    <td><strong data-col="name"></strong><small data-col="type"></small></td>
+    <td data-col="rule"></td>
+    <td>
+      <span class="badge" data-col="asr">ASR</span>
+      <span class="badge" data-col="llm">摘要</span>
+      <span class="badge" data-col="push">邮件</span>
+    </td>
+    <td><span class="badge" data-col="enabled"></span></td>
+    <td><div class="table-actions">
+      <button class="button small ghost" data-watch-channel type="button" hidden>直播</button>
+      <button class="button small secondary" data-edit-sub type="button">编辑</button>
+      <button class="button small secondary" data-toggle-sub type="button"></button>
+    </div></td>
+  </tr>
+</template>

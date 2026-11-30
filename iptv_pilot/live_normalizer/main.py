@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 
 from iptv_pilot.common.db import configure_logging, connect_database
 from iptv_pilot.common.live_paths import channel_cache_directory
+from iptv_pilot.settings import load_live_normalize
 
 LOG = logging.getLogger(__name__)
 STOP = False
@@ -32,15 +33,16 @@ def clear_channel_cache(directory: Path) -> None:
             path.unlink(missing_ok=True)
 
 
-def ffmpeg_command(url: str, directory: Path) -> list[str]:
-    fps = max(1, int(os.getenv("LIVE_NORMALIZE_FPS", "25")))
-    width = max(320, int(os.getenv("LIVE_NORMALIZE_WIDTH", "1280")))
-    height = max(180, int(os.getenv("LIVE_NORMALIZE_HEIGHT", "720")))
-    bitrate = os.getenv("LIVE_NORMALIZE_VIDEO_BITRATE", "3500k")
-    maxrate = os.getenv("LIVE_NORMALIZE_VIDEO_MAXRATE", "4000k")
-    bufsize = os.getenv("LIVE_NORMALIZE_VIDEO_BUFSIZE", "8000k")
-    list_size = max(15, int(os.getenv("LIVE_NORMALIZE_HLS_LIST_SIZE", "30")))
-    delete_threshold = max(5, int(os.getenv("LIVE_NORMALIZE_HLS_DELETE_THRESHOLD", "10")))
+def ffmpeg_command(url: str, directory: Path, cfg: dict | None = None) -> list[str]:
+    cfg = cfg or load_live_normalize(None)
+    fps = max(1, int(cfg["fps"]))
+    width = max(320, int(cfg["width"]))
+    height = max(180, int(cfg["height"]))
+    bitrate = cfg["video_bitrate"]
+    maxrate = cfg["video_maxrate"]
+    bufsize = cfg["video_bufsize"]
+    list_size = max(15, int(cfg["hls_list_size"]))
+    delete_threshold = max(5, int(cfg["hls_delete_threshold"]))
     start_number = int(time.time() * 1000)
     segment_pattern = str(directory / "segment_%09d.ts")
     manifest = str(directory / "index.m3u8")
@@ -103,7 +105,8 @@ class SegmentValidationError(RuntimeError):
     pass
 
 
-def validate_segment_timeline(path: Path) -> float | None:
+def validate_segment_timeline(path: Path, cfg: dict | None = None) -> float | None:
+    cfg = cfg or load_live_normalize(None)
     try:
         result = subprocess.run(
             [
@@ -135,9 +138,7 @@ def validate_segment_timeline(path: Path) -> float | None:
         raise SegmentValidationError(f"segment has no decodable video stream: {path.name}")
     if "audio" not in starts:
         return None
-    maximum_duration = max(
-        3.0, float(os.getenv("LIVE_NORMALIZE_MAX_TRACK_DURATION_SECONDS", "4.5"))
-    )
+    maximum_duration = max(3.0, float(cfg["max_track_duration_seconds"]))
     for track, duration in durations.items():
         if duration > maximum_duration:
             raise SegmentValidationError(
@@ -145,7 +146,7 @@ def validate_segment_timeline(path: Path) -> float | None:
                 f"{maximum_duration:.3f}s: {path.name}"
             )
     drift = abs(starts["audio"] - starts["video"])
-    maximum = max(0.5, float(os.getenv("LIVE_NORMALIZE_MAX_AV_DRIFT_SECONDS", "3")))
+    maximum = max(0.5, float(cfg["max_av_drift_seconds"]))
     if drift > maximum:
         raise SegmentValidationError(
             f"segment A/V timeline drift {drift:.3f}s exceeds {maximum:.3f}s: {path.name}"
@@ -156,12 +157,14 @@ def validate_segment_timeline(path: Path) -> float | None:
 class HlsPacer:
     """Expose bursty staging segments at a strict wall-clock cadence."""
 
-    def __init__(self, staging: Path, public: Path) -> None:
+    def __init__(self, staging: Path, public: Path, cfg: dict | None = None) -> None:
+        cfg = cfg or load_live_normalize(None)
+        self.cfg = cfg
         self.staging = staging
         self.public = public
-        self.interval = max(1.0, float(os.getenv("LIVE_NORMALIZE_PUBLISH_INTERVAL", "2")))
-        self.prebuffer = max(2, int(os.getenv("LIVE_NORMALIZE_PUBLISH_PREBUFFER", "10")))
-        self.list_size = max(15, int(os.getenv("LIVE_NORMALIZE_HLS_LIST_SIZE", "30")))
+        self.interval = max(1.0, float(cfg["publish_interval"]))
+        self.prebuffer = max(2, int(cfg["publish_prebuffer"]))
+        self.list_size = max(15, int(cfg["hls_list_size"]))
         self.stop_event = threading.Event()
         self.failed = threading.Event()
         self.failure_reason: str | None = None
@@ -171,7 +174,7 @@ class HlsPacer:
         self.published: deque[tuple[str, tuple[str, ...]]] = deque()
         self.discontinuity_pending = False
         self.invalid_count = 0
-        self.max_invalid = max(2, int(os.getenv("LIVE_NORMALIZE_MAX_INVALID_SEGMENTS", "5")))
+        self.max_invalid = max(2, int(cfg["max_invalid_segments"]))
 
     def start(self) -> None:
         self.thread.start()
@@ -199,7 +202,7 @@ class HlsPacer:
         source = self.staging / filename
         if not source.is_file():
             return False
-        validate_segment_timeline(source)
+        validate_segment_timeline(source, self.cfg)
         if self.discontinuity_pending:
             tags = ("#EXT-X-DISCONTINUITY",) + tuple(tags)
             self.discontinuity_pending = False
@@ -331,12 +334,14 @@ def run_channel(channel_id: str) -> None:
     source_url = None
     decoder_stats = {"pps_errors": 0, "no_frame_errors": 0, "corrupt_packets": 0}
     next_quality_update = 0.0
-    stale_seconds = max(30, int(os.getenv("LIVE_NORMALIZE_STALE_SECONDS", "60")))
     backoff = 2
-    pacer = HlsPacer(staging, directory)
+    cfg = load_live_normalize(database)
+    pacer = HlsPacer(staging, directory, cfg)
     pacer.start()
     try:
         while not STOP:
+            cfg = load_live_normalize(database)
+            stale_seconds = max(30, int(cfg["stale_seconds"]))
             channel = database.channels.find_one(
                 {"channel_id": channel_id, "enabled": True},
                 {"m3u_url": 1, "active_source_id": 1},
@@ -370,8 +375,9 @@ def run_channel(channel_id: str) -> None:
                 staging.mkdir(parents=True, exist_ok=True)
                 LOG.info("starting normalized live channel=%s", channel_id)
                 pacer.reset_pipeline()
+                pacer.cfg = cfg
                 process = subprocess.Popen(
-                    ffmpeg_command(current_url, staging),
+                    ffmpeg_command(current_url, staging, cfg),
                     stderr=subprocess.PIPE,
                     text=True,
                     bufsize=1,
@@ -436,14 +442,16 @@ def main() -> None:
     configure_logging()
     signal.signal(signal.SIGTERM, stop_service)
     signal.signal(signal.SIGINT, stop_service)
+    database = connect_database()
+    cfg = load_live_normalize(database)
     channels = [
         value.strip()
-        for value in os.getenv("LIVE_NORMALIZE_CHANNELS", "").split(",")
+        for value in cfg["channels"].split(",")
         if value.strip()
     ]
     if not channels:
         raise RuntimeError("LIVE_NORMALIZE_CHANNELS is empty")
-    maximum = max(1, int(os.getenv("LIVE_NORMALIZE_MAX_CHANNELS", "2")))
+    maximum = max(1, int(cfg["max_channels"]))
     if len(channels) > maximum:
         raise RuntimeError(
             f"live-normalizer pool limit exceeded: {len(channels)} channels requested, "

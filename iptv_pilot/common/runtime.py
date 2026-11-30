@@ -1,7 +1,8 @@
 """Shared maintenance controls and queue-level health (not just process liveness)."""
 
-import os
 from datetime import UTC, datetime, timedelta
+
+from iptv_pilot.settings import load_media
 
 ACTIVE_TASKS = {
     "recorder": ("recordings", {"status": "recording"}),
@@ -31,8 +32,9 @@ def maintenance_status(database) -> dict:
 
 def pipeline_status(database, now=None) -> dict:
     now = now or datetime.now(UTC)
-    wait_limit = timedelta(seconds=max(60, int(os.getenv("QUEUE_WAIT_WARNING_SECONDS", "1800"))))
-    progress_limit = timedelta(seconds=max(60, int(os.getenv("QUEUE_PROGRESS_WARNING_SECONDS", "1200"))))
+    media = load_media(database)
+    wait_limit = timedelta(seconds=max(60, int(media["queue_wait_warning_seconds"])))
+    progress_limit = timedelta(seconds=max(60, int(media["queue_progress_warning_seconds"])))
     specs = {
         "asr": ({"status": "completed", "asr_enabled": {"$ne": False}},
                 {"status": "asr_processing"}, {"status": "asr_failed"},

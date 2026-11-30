@@ -7,6 +7,8 @@ import logging
 import os
 from pathlib import Path
 
+from iptv_pilot.watch import enabled as watch_enabled
+
 logger = logging.getLogger(__name__)
 _session = None
 _session_key = None
@@ -37,27 +39,33 @@ def restore_chunks(chunks, mapping, duration: float) -> list[dict]:
     return segments
 
 
-def configuration(model: str) -> tuple:
-    return (model, *(os.getenv(name, default) for name, default in (
-        ("ASR_BACKEND", "auto"), ("ASR_DEVICE", "auto"),
-        ("ASR_COMPUTE_TYPE", "int8"), ("ASR_CPU_THREADS", "4"),
-        ("ASR_OPENVINO_MODEL", ""), ("ASR_LANGUAGE", ""),
-        ("ASR_GPU_COMPUTE_TYPE", "float16"),
-        ("LIVE_ASR_ENABLED", "0"),
-    )))
+def _asr_config(database=None) -> dict:
+    from iptv_pilot.settings import load_asr, load_live_analysis
+    asr = load_asr(database)
+    live = load_live_analysis(database)
+    return {**asr, "live_asr_enabled": live["live_asr_enabled"],
+            "watch_enabled": watch_enabled()}
+
+
+def configuration(model: str, database=None) -> tuple:
+    cfg = _asr_config(database)
+    return (model, cfg["backend"], cfg["device"], cfg["compute_type"], str(cfg["cpu_threads"]),
+            os.getenv("ASR_OPENVINO_MODEL", ""), cfg["language"], cfg["gpu_compute_type"],
+            "1" if cfg["live_asr_enabled"] else "0", "1" if cfg["watch_enabled"] else "0")
 
 
 class Session:
-    def __init__(self, model: str):
+    def __init__(self, model: str, database=None):
         self.model_name = model
         self.model = None
         self.engine = "faster_whisper"
         self.device = "cpu"
         self.fallback_reason = None
         self.words = False
-        self.word_capability = os.getenv("LIVE_ASR_ENABLED", "0") == "1"
-        backend = os.getenv("ASR_BACKEND", "auto")
-        device = os.getenv("ASR_DEVICE", "auto").lower()
+        self._settings = _asr_config(database)
+        self.word_capability = self._settings["live_asr_enabled"] or self._settings["watch_enabled"]
+        backend = self._settings["backend"]
+        device = self._settings["device"]
         if backend not in {"auto", "faster_whisper", "openvino"}:
             raise ValueError(f"unsupported ASR_BACKEND={backend}")
         if device not in {"auto", "cpu", "gpu", "cuda"}:
@@ -90,15 +98,15 @@ class Session:
     def _load_faster(self, device: str) -> None:
         from faster_whisper import WhisperModel
 
-        compute = os.getenv("ASR_GPU_COMPUTE_TYPE", "float16") if device == "cuda" else "int8"
+        compute = self._settings["gpu_compute_type"] if device == "cuda" else "int8"
         if device == "cpu":
-            compute = os.getenv("ASR_COMPUTE_TYPE", "int8")
+            compute = self._settings["compute_type"]
             # A GPU-only precision must not break the fallback path.
             if compute in {"float16", "int8_float16"}:
                 compute = "int8"
         self.model = WhisperModel(
             self.model_name, device=device, compute_type=compute, num_workers=1,
-            cpu_threads=max(1, int(os.getenv("ASR_CPU_THREADS", "4"))),
+            cpu_threads=max(1, int(self._settings["cpu_threads"])),
         )
         self.engine, self.device = "faster_whisper", device
 
@@ -135,27 +143,34 @@ class Session:
 
     def metadata(self) -> dict:
         return {"engine": self.engine, "device": self.device,
-                "model": self.model_name, "fallback_reason": self.fallback_reason}
+                "model": self.model_name, "fallback_reason": self.fallback_reason,
+                "language": getattr(self, "language", None) or self._settings.get("language") or "auto"}
 
-    def transcribe(self, audio, words=False) -> list[dict]:
+    def transcribe(self, audio, words=False, language=None, prompt=None) -> list[dict]:
         self.words = words
+        self.language = language
+        self.prompt = prompt
         try:
             return self._infer(audio)
         except Exception as exc:
             if self.device == "cpu":
                 raise
             self.fallback_reason = f"inference:{type(exc).__name__}"
-            logger.warning("ASR GPU inference failed (%s); retrying window on CPU",
-                           self.fallback_reason)
+            logger.warning("ASR GPU inference failed (%s: %s); retrying window on CPU",
+                           self.fallback_reason, exc)
             self._release()
             self._load_faster("cpu")
             return self._infer(audio)
 
     def _infer(self, audio) -> list[dict]:
-        language = os.getenv("ASR_LANGUAGE", "").strip() or None
+        value = getattr(self, "language", None)
+        prompt = getattr(self, "prompt", None)
+        language = (self._settings.get("language") or None) if value is None else (
+            None if value == "auto" else value)
         if self.engine == "faster_whisper":
             segments, _ = self.model.transcribe(
                 audio, language=language, vad_filter=True, beam_size=1, word_timestamps=self.words,
+                **({"hotwords": prompt} if prompt else {}),
             )
             if self.words:
                 return [{"start": float(w.start), "end": float(w.end), "text": w.word, "word": True}
@@ -164,7 +179,11 @@ class Session:
                     for s in segments]
         # Use the same Silero VAD as faster-whisper and restore the original timeline.
         import numpy as np
-        from faster_whisper.vad import SpeechTimestampsMap, VadOptions, get_speech_timestamps
+        from faster_whisper.vad import (
+            SpeechTimestampsMap,
+            VadOptions,
+            get_speech_timestamps,
+        )
 
         speech = get_speech_timestamps(audio, VadOptions())
         if not speech:
@@ -172,6 +191,8 @@ class Session:
         compact = np.concatenate([audio[s["start"]:s["end"]] for s in speech])
         mapping = SpeechTimestampsMap(speech, 16000)
         config = self.model.get_generation_config()
+        if prompt and hasattr(config, "initial_prompt"):
+            config.initial_prompt = prompt
         if language:
             config.language = f"<|{language}|>"
         config.task, config.return_timestamps, config.num_beams = "transcribe", True, 1
@@ -180,17 +201,28 @@ class Session:
         duration = len(compact) / 16000
         segments = restore_chunks((result.words or []) if self.words else result.chunks, mapping, duration)
         if not segments and any(t.strip() for t in result.texts):
-            raise RuntimeError("GPU transcript has no segment timestamps")
+            text = " ".join(t.strip() for t in result.texts if t.strip())
+            logger.info("ASR GPU output had no timestamps; using window span len=%s", len(text))
+            start = mapping.get_original_time(0.0)
+            end = mapping.get_original_time(duration)
+            if self.words:
+                return [{"start": start, "end": end, "text": text, "word": True}]
+            return [{"start": start, "end": end, "text": text}]
         return segments
 
+    def supports_prompt(self):
+        if self.engine == "faster_whisper":
+            return True
+        return hasattr(self.model.get_generation_config(), "initial_prompt")
 
-def get_session(model: str) -> Session:
+
+def get_session(model: str, database=None) -> Session:
     global _session, _session_key
-    key = configuration(model)
+    key = configuration(model, database)
     if _session is None or key != _session_key:
         _session = None
         gc.collect()
-        _session = Session(model)
+        _session = Session(model, database)
         _session_key = key
         logger.info("ASR selected engine=%s device=%s", _session.engine, _session.device)
     return _session

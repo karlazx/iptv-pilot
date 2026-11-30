@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import os
 import threading
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -12,6 +11,7 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 from iptv_pilot.common.db import configure_logging, connect_database, run_forever
 from iptv_pilot.push.providers import create_providers
 from iptv_pilot.push.settings import load_config
+from iptv_pilot.settings import load_push_runtime
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +42,9 @@ def record_event(database, summary_id, provider: str, status: str, error: str | 
 
 def run_once(database) -> None:
     from iptv_pilot.common.runtime import is_draining
+    from iptv_pilot.settings.catalog import apply_outbound_proxy
 
+    apply_outbound_proxy(database)
     if is_draining(database, "push"):
         return
     now = datetime.now(UTC)
@@ -92,14 +94,10 @@ def run_once(database) -> None:
         if not publishable():
             return
         config = load_config(database)
-        channels = config["channels"]
-        if "coze_query" in channels:
-            event("coze_query", "ready")
+        channels = [channel for channel in config["channels"] if channel not in {"coze", "coze_query"}]
         delivered: list[str] = []
         failures: list[str] = []
         providers = create_providers(channels, config)
-        email_mode = os.getenv("PUSH_EMAIL_MODE", "fallback").lower()
-        coze_succeeded = False
         for provider in providers:
             if not publishable():
                 return
@@ -110,18 +108,11 @@ def run_once(database) -> None:
                     "generation": summary.get("generation", 0), "status": "delivered"}) or database.push_events.find_one({
                     "summary_id": summary["_id"], "provider": provider.name, "status": "delivered", "$or": generations}):
                 delivered.append(provider.name)
-                if provider.name == "coze":
-                    coze_succeeded = True
-                continue
-            if provider.name == "email" and email_mode == "fallback" and coze_succeeded:
-                event("email", "skipped")
                 continue
             try:
                 if deliver(provider, summary):
                     delivered.append(provider.name)
                     event(provider.name, "delivered")
-                    if provider.name == "coze":
-                        coze_succeeded = True
             except Exception as provider_error:
                 failures.append(f"{provider.name}: {provider_error}")
                 event(provider.name, "failed", str(provider_error)[:2000])
@@ -144,7 +135,7 @@ def run_once(database) -> None:
         )
     except Exception as exc:
         retry_count = int(summary.get("push_retry_count", 0)) + 1
-        maximum = int(os.getenv("PUSH_MAX_RETRIES", "3"))
+        maximum = int(load_push_runtime(database)["max_retries"])
         update = {
             "push_lease_until": None,
             "push_retry_count": retry_count,
@@ -165,7 +156,7 @@ def run_once(database) -> None:
 def main() -> None:
     configure_logging()
     database = connect_database()
-    run_forever(lambda: run_once(database), float(os.getenv("PUSH_POLL_SECONDS", "10")))
+    run_forever(lambda: run_once(database), lambda: float(load_push_runtime(database)["poll_seconds"]))
 
 
 if __name__ == "__main__":

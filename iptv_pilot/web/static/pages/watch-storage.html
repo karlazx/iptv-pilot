@@ -1,0 +1,25 @@
+<div class="page-intro">
+  <p>查看关注用量和运行状态，调整保存空间。</p>
+  <div class="button-row"><a class="button secondary" href="#/system">返回设置</a></div>
+</div>
+<section class="panel">
+  <div class="panel-header"><h2>监测状态</h2></div>
+  <div class="panel-body detail-stack">
+    <p data-field="capture"></p>
+    <p class="meta-row" data-field="usage"></p>
+    <p class="meta-row" data-field="runtime" hidden></p>
+    <div data-field="gaps"></div>
+  </div>
+</section>
+<section class="panel">
+  <div class="panel-header"><h2>缓存与证据留存</h2></div>
+  <div class="panel-body">
+    <form class="form-grid" id="watch-storage-form">
+      <label class="field"><span>临时缓存（分钟）</span><input class="input" name="cache_minutes" type="number" min="1" max="1440" required></label>
+      <label class="field"><span>临时缓存（GiB）</span><input class="input" name="cache_gib" type="number" min="1" max="16384" required></label>
+      <label class="field"><span>证据总容量（GiB）</span><input class="input" name="evidence_gib" type="number" min="1" max="16384" required></label>
+      <label class="field"><span>证据留存（天）</span><input class="input" name="retention_days" type="number" min="1" max="3650" required></label>
+      <button class="button" type="submit">保存</button>
+    </form>
+  </div>
+</section>

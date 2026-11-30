@@ -344,7 +344,7 @@ def test_epg_sources_merge_with_first_source_winning(monkeypatch):
             self.channels = FakeRecordings()
             self.epg_programs = FakeRecordings()
 
-    monkeypatch.setattr(epg, "fetch_epg_sources", lambda: [("first", primary), ("second", secondary)])
+    monkeypatch.setattr(epg, "fetch_epg_sources", lambda _database=None: [("first", primary), ("second", secondary)])
     database = FakeDb()
     epg.ingest_once(database)
 

@@ -1,7 +1,6 @@
 """Versioned incremental notes; previews never enter the push collection."""
 
 import json
-import os
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -10,17 +9,18 @@ from pymongo import ReturnDocument
 from iptv_pilot.common.live import merge_chunks, programme_bounds, programme_segments, segments_text
 from iptv_pilot.common.runtime import is_draining
 from iptv_pilot.llm.traceable import cached_note
+from iptv_pilot.settings import load_live_analysis, load_llm
 
 
-def reduce_text(provider, text, maximum=None):
-    maximum = max(512, maximum or int(os.getenv("LLM_MAX_INPUT_CHARS", "60000")))
+def reduce_text(provider, text, maximum=None, database=None):
+    maximum = max(512, maximum or int(load_llm(database)["max_input_chars"]))
     if len(text) <= maximum:
         return provider.summarize(text)
     notes = [provider.summarize(text[i:i+maximum]) for i in range(0, len(text), maximum)]
     condensed = "\n".join(json.dumps(n, ensure_ascii=False) for n in notes)
     if len(condensed) >= len(text):
         raise RuntimeError("summary reduction did not shrink input; increase input budget")
-    return reduce_text(provider, condensed, maximum)
+    return reduce_text(provider, condensed, maximum, database=database)
 
 
 def contiguous(database, row, lane="draft"):
@@ -42,7 +42,7 @@ def make_notes(database, row, provider, final=False, lane="draft"):
                     "epoch": row["live_epoch"], "lane": lane}).sort("first", 1))
     first = previous[-1]["last"] + 1 if previous else 0
     pending = rows[first:]
-    target = max(60, int(os.getenv("LIVE_SUMMARY_INTERVAL_SECONDS", "180")))
+    target = max(60, int(load_live_analysis(database)["live_summary_interval_seconds"]))
     while pending:
         group, duration = [], 0
         for chunk in pending:
@@ -54,7 +54,7 @@ def make_notes(database, row, provider, final=False, lane="draft"):
             break
         text = segments_text(programme_segments(row, merge_chunks(group)))
         summary = (cached_note(database, row, programme_segments(row, merge_chunks(group)), provider)
-                   if lane == "verified" else reduce_text(provider, text)) if text.strip() else {
+                   if lane == "verified" else reduce_text(provider, text, database=database)) if text.strip() else {
             "summary_text": "该时段未检测到可转写语音。", "key_points": [], "entities": [], "follow_up": ""}
         note = {"_id": f"{row['_id']}:{row['live_epoch']}:{lane}:{group[0]['seq']}",
                 "recording_id": row["_id"], "epoch": row["live_epoch"],
@@ -79,7 +79,7 @@ def preview_once(database, provider_factory):
                  {"$or": [{"live_summary_lease": None}, {"live_summary_lease": {"$lte": now}}]}],
         "$expr": {"$gte": [{"$subtract": [{"$ifNull": ["$live_transcribed_seconds", 0]},
                                              {"$ifNull": ["$live_summary_seconds", 0]}]},
-                            max(60, int(os.getenv("LIVE_SUMMARY_INTERVAL_SECONDS", "180")))]}},
+                            max(60, int(load_live_analysis(database)["live_summary_interval_seconds"]))]}},
         {"$set": {"live_summary_lease": now+timedelta(minutes=10), "live_summary_claim": uuid.uuid4().hex}},
         sort=[("live_preview_updated_at", 1)], return_document=ReturnDocument.AFTER)
     if not row:

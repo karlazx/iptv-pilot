@@ -9,9 +9,10 @@ needs the current source) on the same selection rules.
 from __future__ import annotations
 
 import logging
-import os
 import time
 from typing import Any
+
+from iptv_pilot.settings import load_recording_runtime
 
 LOG = logging.getLogger(__name__)
 
@@ -20,12 +21,12 @@ class SourceUnavailable(RuntimeError):
     """No enabled source could serve the request."""
 
 
-def retry_after_seconds() -> float:
-    return max(10.0, float(os.getenv("SOURCE_PRIMARY_RETRY_SECONDS", "60")))
+def retry_after_seconds(database=None) -> float:
+    return max(10.0, float(load_recording_runtime(database)["source_primary_retry_seconds"]))
 
 
-def fail_threshold() -> int:
-    return max(1, int(os.getenv("SOURCE_PRIMARY_FAIL_THRESHOLD", "3")))
+def fail_threshold(database=None) -> int:
+    return max(1, int(load_recording_runtime(database)["source_primary_fail_threshold"]))
 
 
 def sources_for(database, channel: dict | None) -> list[dict]:
@@ -43,10 +44,10 @@ def _seconds_since(value: Any) -> float | None:
         return None
 
 
-def retry_due(channel: dict) -> bool:
+def retry_due(channel: dict, database=None) -> bool:
     """True when a channel in fallback state should probe its primary again."""
     age = _seconds_since(channel.get("primary_retry_at"))
-    return age is None or age >= retry_after_seconds()
+    return age is None or age >= retry_after_seconds(database)
 
 
 def candidates(database, channel: dict) -> list[dict]:
@@ -78,7 +79,7 @@ def candidates(database, channel: dict) -> list[dict]:
     if active:
         head.append(active)
     if preferred and preferred.get("source_id") not in {row.get("source_id") for row in head}:
-        if active and active.get("source_id") != preferred.get("source_id") and retry_due(channel):
+        if active and active.get("source_id") != preferred.get("source_id") and retry_due(channel, database):
             head.insert(0, preferred)
         else:
             head.append(preferred)

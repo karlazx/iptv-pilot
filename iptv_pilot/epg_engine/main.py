@@ -3,7 +3,6 @@ from __future__ import annotations
 import gzip
 import io
 import logging
-import os
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -13,6 +12,7 @@ import httpx
 from pymongo import UpdateOne
 
 from iptv_pilot.common.db import configure_logging, connect_database, run_forever
+from iptv_pilot.settings import load_epg
 
 logger = logging.getLogger(__name__)
 
@@ -73,14 +73,18 @@ def fetch_source(url: str, timeout: float) -> bytes:
         return decode_payload(response.content, url)
 
 
-def fetch_epg_sources() -> list[tuple[str, bytes]]:
+def fetch_epg_sources(database=None) -> list[tuple[str, bytes]]:
     """Fetch every configured source, skipping the ones that fail.
 
     Sources are merged later, so a broken or stale endpoint only costs its own
     channels instead of hiding every other source behind a first-match rule.
     """
-    urls = [value.strip() for value in os.getenv("EPG_URLS", "").split(",") if value.strip()]
-    timeout = float(os.getenv("EPG_REQUEST_TIMEOUT", "90"))
+    from iptv_pilot.settings.catalog import apply_outbound_proxy
+
+    apply_outbound_proxy(database)
+    epg = load_epg(database)
+    urls = [value.strip() for value in epg["urls"].split(",") if value.strip()]
+    timeout = float(epg["request_timeout"])
     if not urls:
         raise RuntimeError("EPG_URLS is empty")
     payloads: list[tuple[str, bytes]] = []
@@ -96,14 +100,14 @@ def fetch_epg_sources() -> list[tuple[str, bytes]]:
     return payloads
 
 
-def fetch_epg() -> tuple[str, bytes]:
+def fetch_epg(database=None) -> tuple[str, bytes]:
     """Return the first usable source; retained for callers and tests."""
-    source, payload = fetch_epg_sources()[0]
+    source, payload = fetch_epg_sources(database)[0]
     return source, payload
 
 
 def ingest_once(database) -> None:
-    payloads = fetch_epg_sources()
+    payloads = fetch_epg_sources(database)
     channel_ops: list[UpdateOne] = []
     programme_ops: list[UpdateOne] = []
     channels = programmes = 0
@@ -193,8 +197,10 @@ def upcoming_coverage(database, hours: int = 24) -> int:
 def main() -> None:
     configure_logging()
     database = connect_database()
-    interval = max(60, int(os.getenv("EPG_REFRESH_MINUTES", "30")) * 60)
-    run_forever(lambda: ingest_once(database), interval)
+    run_forever(
+        lambda: ingest_once(database),
+        lambda: max(60, int(load_epg(database)["refresh_minutes"]) * 60),
+    )
 
 
 if __name__ == "__main__":

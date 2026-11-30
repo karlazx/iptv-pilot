@@ -1,0 +1,60 @@
+<div class="page-intro">
+  <p>管理直播线路。首选源已锁定，不会被 M3U 同步、质量刷新或规范化服务替换；首选不可用时会自动回退到备用源，恢复后自动切回。</p>
+  <div class="button-row">
+    <button class="button" id="source-new" type="button">＋ 新增备用源</button>
+    <button class="button secondary" id="source-import" type="button">导入备用 M3U</button>
+  </div>
+</div>
+<form class="toolbar" id="library-filter">
+  <label class="field grow"><span>检索全部记录</span><input class="input" name="q" maxlength="200" placeholder="关键词、标题或频道"></label>
+  <label class="field"><span>频道</span><input class="input" name="channel" placeholder="频道 ID"></label>
+  <label class="field"><span>状态</span><select class="select" name="status"><option value="">全部状态</option><option value="enabled">启用</option><option value="disabled">停用</option></select></label>
+  <label class="field"><span>时间顺序</span><select class="select" name="order"><option value="desc">最新在前</option><option value="asc">最早在前</option></select></label>
+  <button class="button secondary" type="submit">筛选</button>
+  <button class="button ghost" type="button" data-list-reset>重置</button>
+  <span data-field="page-info"></span>
+  <button class="button secondary" type="button" data-list-prev>上一页</button>
+  <button class="button secondary" type="button" data-list-next>下一页</button>
+</form>
+<span id="source-count"></span>
+<div class="meta-row" id="source-summary" style="margin:0 0 12px"></div>
+<div id="source-groups"></div>
+<section class="panel" id="unbound-sources" hidden>
+  <h3>待绑定线路</h3>
+  <div class="data-table-wrap"><table class="data-table"><thead><tr><th>名称</th><th>地址</th><th>类型</th><th>绑定频道</th><th></th></tr></thead><tbody id="unbound-body"></tbody></table></div>
+</section>
+<template data-template="source-group">
+  <section class="panel" style="margin-bottom:16px">
+    <div class="source-group-head">
+      <h3 data-col="label"></h3>
+      <span class="badge" data-col="key"></span>
+      <span class="badge" data-col="channels"></span>
+      <span class="badge" data-col="lines"></span>
+      <span class="badge" data-col="origin" hidden></span>
+    </div>
+    <div class="data-table-wrap"><table class="data-table"><thead><tr><th>频道</th><th>线路</th><th>地址</th><th>类型</th><th>状态</th><th>质量</th><th></th></tr></thead><tbody data-field="rows"></tbody></table></div>
+  </section>
+</template>
+<template data-template="source-row">
+  <tr>
+    <td data-col="channel"></td>
+    <td data-col="marks"></td>
+    <td data-col="address"></td>
+    <td><span class="badge" data-col="kind"></span></td>
+    <td data-col="enabled"></td>
+    <td data-col="quality"></td>
+    <td><div class="table-actions" data-col="actions"></div></td>
+  </tr>
+</template>
+<template data-template="unbound-row">
+  <tr>
+    <td><strong data-col="name"></strong><small data-col="note"></small></td>
+    <td data-col="host"></td>
+    <td><span class="badge info" data-col="kind"></span></td>
+    <td><select class="select" data-bind-source><option value="">选择频道…</option></select></td>
+    <td><div class="table-actions">
+      <button class="button small ghost" data-source-test type="button">测试</button>
+      <button class="button small danger" data-source-delete type="button">删除</button>
+    </div></td>
+  </tr>
+</template>

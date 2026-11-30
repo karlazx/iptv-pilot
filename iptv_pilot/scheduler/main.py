@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import os
 import re
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -11,6 +10,7 @@ from pymongo import UpdateOne
 from pymongo.errors import BulkWriteError
 
 from iptv_pilot.common.db import configure_logging, connect_database
+from iptv_pilot.settings import load_recording_runtime
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +55,7 @@ def schedule_once(database) -> None:
     from iptv_pilot.scheduler.planning import build_plan
 
     now = datetime.now(UTC)
-    horizon = now + timedelta(minutes=max(1, int(os.getenv("SCHEDULER_HORIZON_MINUTES", "15"))))
+    horizon = now + timedelta(minutes=max(1, int(load_recording_runtime(database)["scheduler_horizon_minutes"])))
     planned, queued = build_plan(database, now, horizon)
     operations = []
     for document in planned:
@@ -77,7 +77,7 @@ def schedule_once(database) -> None:
 def main() -> None:
     configure_logging()
     database = connect_database()
-    interval = max(10, int(os.getenv("SCHEDULER_INTERVAL_SECONDS", "60")))
+    interval = max(10, int(load_recording_runtime(database)["scheduler_interval_seconds"]))
     scheduler = BlockingScheduler(timezone="Asia/Shanghai")
     scheduler.add_job(
         schedule_once,

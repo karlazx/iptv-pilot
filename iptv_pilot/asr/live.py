@@ -1,7 +1,6 @@
 """Durable closed-audio jobs, independent of capture's legacy status."""
 
 import logging
-import os
 import threading
 import time
 import uuid
@@ -22,6 +21,7 @@ from iptv_pilot.common.live import (
 )
 from iptv_pilot.common.runtime import is_draining
 from iptv_pilot.llm.traceable import identify
+from iptv_pilot.settings import load_asr, load_embedding
 
 LOG = logging.getLogger(__name__)
 AUDIO_ROOT = Path("/data/live-audio")
@@ -105,9 +105,12 @@ def finalize(database):
                     "segments": segments, "full_text": text, "live_epoch": row["live_epoch"], "verified": True,
                     "asr_runtime": rows[-1].get("runtime", {}), "created_at": datetime.now(UTC)}
         try:
-            vector = embed_text(text)
+            try:
+                vector = embed_text(text, database)
+            except TypeError:
+                vector = embed_text(text)
             if vector:
-                document.update(embedding=vector, embedding_model=os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3"))
+                document.update(embedding=vector, embedding_model=load_embedding(database)["model"])
         except Exception:
             database.recordings.update_one(condition, {"$set": {"live_state": "fallback",
                                              "asr_state": "waiting", "live_error": "embedding unavailable"}})
@@ -173,12 +176,13 @@ def run_once(database):
         windows = audio_windows(job["path"], max(60, int(job["duration"])+1))
         _, audio = next(windows)
         windows.close()
-        if os.getenv("ASR_BACKEND") == "mock":
+        asr = load_asr(database)
+        if asr["backend"] == "mock":
             left = job["offset"]-job.get("audio_offset", job["offset"])
             local = [{"start": left, "end": left+job["duration"], "text": "ASR mock live transcript"}]
             runtime = {"engine": "mock", "device": "cpu"}
         else:
-            model = get_session(row.get("asr_model") or os.getenv("ASR_MODEL", "small"))
+            model = get_session(row.get("asr_model") or asr["model"], database)
             local = model.transcribe(audio, words=job.get("lane") != "verified")
             runtime = model.metadata()
         segments = core_segments(job, local)

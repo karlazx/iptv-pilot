@@ -1,0 +1,37 @@
+<div class="page-intro">
+  <p data-field="intro"></p>
+  <div class="button-row">
+    <a class="button" data-field="events-link" href="#/watch">命中记录</a>
+    <a class="button" data-field="rules-link" href="#/watch?tab=rules">关注规则</a>
+  </div>
+</div>
+<section class="panel" data-view="rules" hidden>
+  <div class="panel-header"><h2>关注规则</h2><button class="button small" id="watch-new-rule" type="button">新建规则</button></div>
+  <div class="panel-body detail-stack" data-field="rules"></div>
+</section>
+<section class="panel" data-view="events" hidden>
+  <div class="panel-body detail-stack" data-field="events"></div>
+</section>
+<template data-template="watch-rule">
+  <div class="meta-row">
+    <strong data-col="name"></strong>
+    <span data-col="channel"></span>
+    <span data-col="time"></span>
+    <span class="badge" data-col="state"></span>
+    <button class="button small secondary" data-watch-rule type="button">编辑</button>
+  </div>
+</template>
+<template data-template="watch-event">
+  <article>
+    <div class="meta-row">
+      <strong data-col="term"></strong>
+      <span data-col="channel"></span>
+      <time data-col="time"></time>
+      <span class="badge" data-col="review"></span>
+      <span data-col="source"></span>
+      <span data-col="notice"></span>
+    </div>
+    <p data-col="text"></p>
+    <button class="button small secondary" data-watch-event type="button">查看详情</button>
+  </article>
+</template>

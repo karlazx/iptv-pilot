@@ -1,0 +1,89 @@
+<div class="page-intro">
+  <p>查看频道、队列、推送和服务运行情况。这里只读，修改参数请到通用设置。</p>
+</div>
+<div class="stats-grid">
+  <article class="stat-card"><small>可播频道</small><strong data-field="channels">—</strong></article>
+  <article class="stat-card"><small>EPG 节目</small><strong data-field="epg">—</strong></article>
+  <article class="stat-card"><small>启用订阅</small><strong data-field="subscriptions">—</strong></article>
+  <article class="stat-card"><small>录制记录</small><strong data-field="recordings">—</strong></article>
+</div>
+<section class="panel">
+  <div class="panel-header"><h2>处理队列</h2><span class="badge">刷新页面更新</span></div>
+  <div class="data-table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr><th>阶段</th><th>待处理</th><th>处理中</th><th>等待上游</th><th>失败</th><th>状态</th><th>最近完成</th></tr>
+      </thead>
+      <tbody data-field="pipeline"></tbody>
+    </table>
+  </div>
+</section>
+<div class="settings-layout">
+  <div class="detail-stack">
+    <section class="panel">
+      <form class="toolbar" id="library-filter">
+        <label class="field grow"><span>检索全部记录</span><input class="input" name="q" maxlength="200" placeholder="关键词、标题或频道"></label>
+        <label class="field"><span>从（本地日期）</span><input class="input" type="date" name="from"></label>
+        <label class="field"><span>至（含当天）</span><input class="input" type="date" name="to"></label>
+        <label class="field"><span>时间顺序</span><select class="select" name="order"><option value="desc">最新在前</option><option value="asc">最早在前</option></select></label>
+        <button class="button secondary" type="submit">筛选</button>
+        <button class="button ghost" type="button" data-list-reset>重置</button>
+        <span data-field="page-info"></span>
+        <button class="button secondary" type="button" data-list-prev>上一页</button>
+        <button class="button secondary" type="button" data-list-next>下一页</button>
+      </form>
+      <div class="panel-header"><h2>推送事件</h2><span class="badge" data-field="event-count">0 条</span></div>
+      <div class="data-table-wrap push-event-table">
+        <table class="data-table">
+          <thead><tr><th>通道</th><th>状态</th><th>更新时间</th></tr></thead>
+          <tbody data-field="events">
+            <tr data-empty="events"><td colspan="3">暂无事件</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+  <div class="detail-stack">
+    <section class="panel">
+      <div class="panel-header"><h2>直播规范化池</h2><span class="badge" data-field="normalizer-count">0/2 路</span></div>
+      <div class="panel-body" data-field="normalizer">
+        <p class="meta-row" data-empty="normalizer">当前无手动指定的规范化频道。</p>
+      </div>
+    </section>
+    <section class="panel">
+      <div class="panel-header"><h2>服务状态</h2></div>
+      <div class="panel-body">
+        <p><span class="badge success">API 正常</span></p>
+        <p class="meta-row">检查时间：<span data-field="health-time">—</span></p>
+        <p class="meta-row">最新摘要：<span data-field="latest-summary">—</span></p>
+      </div>
+    </section>
+  </div>
+</div>
+
+<template data-template="pipeline-row">
+  <tr>
+    <td data-col="stage"></td>
+    <td data-col="pending"></td>
+    <td data-col="active"></td>
+    <td data-col="blocked"></td>
+    <td data-col="failed"></td>
+    <td data-col="state"><span class="badge" data-col="state-badge"></span></td>
+    <td data-col="last"></td>
+  </tr>
+</template>
+<template data-template="event-row">
+  <tr>
+    <td data-col="provider"></td>
+    <td><span class="badge" data-col="status"></span></td>
+    <td data-col="updated"></td>
+  </tr>
+</template>
+<template data-template="normalizer-row">
+  <p class="meta-row">
+    <span class="badge info">手动</span>
+    <span data-col="name"></span>
+    <span><span class="badge" data-col="health"></span></span>
+    <span data-col="measured"></span>
+  </p>
+</template>

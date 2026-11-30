@@ -1,0 +1,30 @@
+<div class="page-intro"><p>收藏节目摘要或录制。录像收藏可直接播放，原始文件也可下载。</p></div>
+<form class="toolbar" id="library-filter">
+  <label class="field grow"><span>检索全部记录</span><input class="input" name="q" maxlength="200" placeholder="关键词、标题或频道"></label>
+  <label class="field"><span>时间顺序</span><select class="select" name="order"><option value="desc">最新在前</option><option value="asc">最早在前</option></select></label>
+  <button class="button secondary" type="submit">筛选</button>
+  <button class="button ghost" type="button" data-list-reset>重置</button>
+  <span data-field="page-info"></span>
+  <button class="button secondary" type="button" data-list-prev>上一页</button>
+  <button class="button secondary" type="button" data-list-next>下一页</button>
+</form>
+<div class="card-grid" id="bookmark-grid"></div>
+<template data-template="bookmark-card">
+  <article class="content-card">
+    <div class="meta-row"><span class="badge info" data-col="kind"></span><span data-col="time"></span></div>
+    <h3 data-col="title"></h3>
+    <p data-col="text"></p>
+    <footer>
+      <button class="button small" data-play type="button" hidden>▶ 播放</button>
+      <button class="button small danger" data-remove-bookmark type="button">取消收藏</button>
+    </footer>
+  </article>
+</template>
+<template data-template="bookmark-missing">
+  <article class="content-card">
+    <span class="badge danger">项目不可用</span>
+    <h3>失效收藏</h3>
+    <p data-col="text"></p>
+    <footer><button class="button small danger" data-remove-bookmark type="button">移除</button></footer>
+  </article>
+</template>

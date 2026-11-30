@@ -1,0 +1,46 @@
+<div class="page-intro">
+  <p>追踪从排队、录制、转写、摘要到邮件推送的完整处理状态。</p>
+  <div class="button-row"><button class="button" id="manual-recording" type="button">● 手工录制</button></div>
+</div>
+<form class="toolbar" id="library-filter">
+  <label class="field grow"><span>检索全部记录</span><input class="input" name="q" maxlength="200" placeholder="关键词、标题或频道"></label>
+  <label class="field"><span>频道</span><input class="input" name="channel" placeholder="频道 ID"></label>
+  <label class="field"><span>状态</span><select class="select" name="status">
+    <option value="">全部状态</option>
+    <option value="queued">等待录制</option>
+    <option value="cancelled">已取消</option>
+    <option value="recording">录制中</option>
+    <option value="completed">录制完成</option>
+    <option value="asr_processing">转写中</option>
+    <option value="asr_done">转写完成</option>
+    <option value="summarizing">摘要中</option>
+    <option value="summarized">处理完成</option>
+    <option value="failed">录制失败</option>
+    <option value="asr_failed">转写失败</option>
+    <option value="summary_failed">摘要失败</option>
+  </select></label>
+  <label class="field"><span>从（本地日期）</span><input class="input" type="date" name="from"></label>
+  <label class="field"><span>至（含当天）</span><input class="input" type="date" name="to"></label>
+  <label class="field"><span>时间顺序</span><select class="select" name="order"><option value="desc">最新在前</option><option value="asc">最早在前</option></select></label>
+  <button class="button secondary" type="submit">筛选</button>
+  <button class="button ghost" type="button" data-list-reset>重置</button>
+  <span data-field="page-info"></span>
+  <button class="button secondary" type="button" data-list-prev>上一页</button>
+  <button class="button secondary" type="button" data-list-next>下一页</button>
+</form>
+<div class="meta-row"><span id="recording-live"></span><span id="recording-count"></span></div>
+<section class="panel"><div class="data-table-wrap"><table class="data-table"><thead><tr><th>节目</th><th>时间</th><th>状态</th><th>文件</th><th></th></tr></thead><tbody id="recording-body"></tbody></table></div></section>
+<template data-template="recording-row">
+  <tr>
+    <td><strong data-col="title"></strong><small data-col="meta"></small></td>
+    <td data-col="time"></td>
+    <td data-col="status"></td>
+    <td data-col="size"></td>
+    <td><div class="table-actions">
+      <button class="button small ghost" data-watch-channel type="button">直播</button>
+      <button class="button small secondary" data-recording-detail type="button">详情</button>
+      <button class="button small secondary" data-play type="button" hidden>播放</button>
+      <button class="button small ghost" data-bookmark-recording type="button"></button>
+    </div></td>
+  </tr>
+</template>

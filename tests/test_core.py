@@ -81,7 +81,7 @@ def test_recording_duration_skips_unprobeable(monkeypatch, tmp_path):
 
 def test_recording_concurrency_is_clamped(monkeypatch):
     monkeypatch.setenv("RECORDING_CONCURRENCY", "99")
-    assert recording_concurrency() == 8
+    assert recording_concurrency() == 32
     monkeypatch.setenv("RECORDING_CONCURRENCY", "0")
     assert recording_concurrency() == 1
     monkeypatch.setenv("RECORDING_CONCURRENCY", "not-a-number")

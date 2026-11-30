@@ -4,6 +4,7 @@ x-app-environment: &app-environment
   TZ: ${TZ:-Asia/Shanghai}
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
   LIVE_ASR_ENABLED: ${LIVE_ASR_ENABLED:-1}
+  WATCH_ENABLED: ${WATCH_ENABLED:-0}
   LIVE_ASR_CHUNK_SECONDS: ${LIVE_ASR_CHUNK_SECONDS:-30}
   ASR_CHUNK_SECONDS: ${ASR_CHUNK_SECONDS:-300}
   LIVE_SUMMARY_INTERVAL_SECONDS: ${LIVE_SUMMARY_INTERVAL_SECONDS:-180}
@@ -280,6 +281,7 @@ services:
       - ${LIVE_AUDIO_PATH:-/nas/iptv/live-audio}:/data/live-audio
       - ${RECORDINGS_PATH:-/nas/iptv/recordings}:/data/recordings
       - ${M3U_DATA_PATH:-/nas/iptv/m3u}:/data/m3u:ro
+      - ${WATCH_MEDIA_PATH:-watch-media}:/data/watch-media
     mem_limit: 2g
 
   encoder:
@@ -331,6 +333,7 @@ services:
       - ${LIVE_AUDIO_PATH:-/nas/iptv/live-audio}:/data/live-audio
       - ${RECORDINGS_PATH:-/nas/iptv/recordings}:/data/recordings:ro
       - ${MODELS_PATH:-/nas/iptv/models}:/root/.cache
+      - ${WATCH_MEDIA_PATH:-watch-media}:/data/watch-media:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
     mem_limit: 3g
@@ -412,6 +415,7 @@ services:
       - ${RECORDINGS_PATH:-/nas/iptv/recordings}:/data/recordings:ro
       - ${MEDIA_CACHE_PATH:-/nas/iptv/media-cache}:/data/media-cache
       - ${MODELS_PATH:-/nas/iptv/models}:/root/.cache
+      - ${WATCH_MEDIA_PATH:-watch-media}:/data/watch-media:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health', timeout=3)"]
       interval: 30s
@@ -427,10 +431,13 @@ services:
     environment:
       <<: [*channel-sync-environment, *quality-environment, *epg-environment, *scheduler-environment, *llm-environment, *push-environment]
       RUNTIME_PROFILES: ${COMPOSE_PROFILES:-compact,ai}
-      BACKGROUND_JOBS: ${BACKGROUND_JOBS:-scheduler,epg-engine,stream-quality,llm,push,channel-sync}
+      BACKGROUND_JOBS: ${BACKGROUND_JOBS:-}
       M3U_PATH: ${M3U_PATH:-/data/m3u/result.m3u}
+      FFMPEG_BIN: ${FFMPEG_BIN:-auto}
     volumes:
       - ${M3U_DATA_PATH:-/nas/iptv/m3u}:/data/m3u:ro
+      - ${RECORDINGS_PATH:-/nas/iptv/recordings}:/data/recordings:ro
+      - ${WATCH_MEDIA_PATH:-watch-media}:/data/watch-media
     mem_limit: 1g
     stop_grace_period: 180s
 
@@ -471,3 +478,4 @@ networks:
 
 volumes:
   mongot-secrets:
+  watch-media:

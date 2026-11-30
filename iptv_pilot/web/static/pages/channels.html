@@ -1,0 +1,40 @@
+<div class="page-intro">
+  <p>管理频道名称、分类、排序与启用状态。改名/改分类写入 override 字段，不会被次日 EPG 同步覆盖。</p>
+  <div class="button-row">
+    <button class="button" id="admin-new-channel" type="button">＋ 添加频道</button>
+    <button class="button secondary" id="admin-batch-enable" type="button">批量启用</button>
+    <button class="button secondary" id="admin-batch-disable" type="button">批量禁用</button>
+  </div>
+</div>
+<form class="toolbar" id="library-filter">
+  <label class="field grow"><span>检索全部记录</span><input class="input" name="q" maxlength="200" placeholder="关键词、标题或频道"></label>
+  <label class="field"><span>状态</span><select class="select" name="status"><option value="">全部状态</option><option value="enabled">启用</option><option value="disabled">停用</option></select></label>
+  <label class="field"><span>时间顺序</span><select class="select" name="order"><option value="desc">最新在前</option><option value="asc">最早在前</option></select></label>
+  <button class="button secondary" type="submit">筛选</button>
+  <button class="button ghost" type="button" data-list-reset>重置</button>
+  <span data-field="page-info"></span>
+  <button class="button secondary" type="button" data-list-prev>上一页</button>
+  <button class="button secondary" type="button" data-list-next>下一页</button>
+</form>
+<div class="toolbar">
+  <label class="field"><span>本页分类</span><select class="select" id="admin-category-filter"><option value="">全部分类</option><option>央视频道</option><option>卫视频道</option><option>国际频道</option><option>地方与其他</option></select></label>
+  <div class="grow"></div>
+  <span class="badge" id="admin-count"></span>
+</div>
+<section class="panel"><div class="data-table-wrap"><table class="data-table"><thead><tr><th><input type="checkbox" id="admin-check-all" aria-label="全选"></th><th>名称</th><th>分类</th><th>线路</th><th>排序权重</th><th>状态</th><th></th></tr></thead><tbody id="admin-body"></tbody></table></div></section>
+<template data-template="channel-row">
+  <tr>
+    <td><input type="checkbox" class="admin-check" data-channel-id></td>
+    <td><strong data-col="name"></strong><small data-col="meta"></small></td>
+    <td data-col="category"></td>
+    <td data-col="streams"></td>
+    <td data-col="weight"></td>
+    <td><span class="badge" data-col="state"></span></td>
+    <td><div class="table-actions">
+      <button class="button small secondary" data-admin-edit type="button">编辑</button>
+      <button class="button small ghost" data-admin-detail type="button">详情</button>
+      <button class="button small" data-admin-toggle type="button"></button>
+      <button class="button small danger" data-admin-delete type="button" hidden>删除</button>
+    </div></td>
+  </tr>
+</template>
