@@ -7,6 +7,95 @@ from iptv_pilot.scheduler.rules import occurrences, resolve_windows
 from iptv_pilot.settings import load_recording_runtime
 
 
+def _overlap_ratio(start_a, end_a, start_b, end_b) -> float:
+    dur_a = (end_a - start_a).total_seconds()
+    dur_b = (end_b - start_b).total_seconds()
+    shorter = min(dur_a, dur_b)
+    if shorter <= 0:
+        return 0.0
+    overlap = (min(end_a, end_b) - max(start_a, start_b)).total_seconds()
+    return max(0.0, overlap) / shorter
+
+
+def find_duplicate_subscription(candidate: dict, others: list[dict], now) -> dict | None:
+    """Detect duplicate keyword subscriptions or heavily overlapping channel schedules."""
+    if not candidate.get("enabled", True):
+        return None
+    match_type = candidate.get("match_type")
+    if match_type == "keyword":
+        kw = (candidate.get("keyword") or "").strip().casefold()
+        ch = candidate.get("channel_id") or ""
+        if not kw:
+            return None
+        for other in others:
+            if not other.get("enabled", True) or other.get("match_type") != "keyword":
+                continue
+            if (other.get("channel_id") or "") == ch and (other.get("keyword") or "").strip().casefold() == kw:
+                return other
+        return None
+    if match_type == "channel_schedule":
+        ch = candidate.get("channel_id") or ""
+        horizon = now + timedelta(days=7)
+        cand_windows = list(occurrences({**candidate, "name": candidate.get("name") or ""}, now, horizon))
+        if not cand_windows:
+            return None
+        for other in others:
+            if not other.get("enabled", True) or other.get("match_type") != "channel_schedule":
+                continue
+            if (other.get("channel_id") or "") != ch:
+                continue
+            other_windows = list(occurrences({**other, "name": other.get("name") or ""}, now, horizon))
+            for a in cand_windows:
+                for b in other_windows:
+                    if _overlap_ratio(a["start_time"], a["end_time"], b["start_time"], b["end_time"]) >= 0.8:
+                        return other
+    return None
+
+
+def _merge_overlapping_planned(planned: dict, due: set, threshold: float = 0.7) -> None:
+    """Collapse heavily overlapping same-channel pending recordings into one."""
+    by_channel: dict[str, list[tuple]] = {}
+    for key in planned:
+        by_channel.setdefault(key[0], []).append(key)
+    for ch, keys in by_channel.items():
+        keys.sort(key=lambda item: item[1])
+        kept: list[tuple] = []
+        for key in keys:
+            cur = planned[key]
+            merged = False
+            for prev_key in reversed(kept):
+                prev = planned[prev_key]
+                if _overlap_ratio(prev["start_time"], prev["end_time"], cur["start_time"], cur["end_time"]) < threshold:
+                    continue
+                # Never drop an already-persisted recording row if merging two DB rows.
+                if "_id" in prev and "_id" in cur:
+                    continue
+                if "_id" in cur and "_id" not in prev:
+                    # Prefer keeping the already-persisted recording.
+                    for sid in prev.get("subscription_ids") or []:
+                        if sid not in cur.setdefault("subscription_ids", []):
+                            cur["subscription_ids"].append(sid)
+                    planned.pop(prev_key, None)
+                    due.discard(prev_key)
+                    kept.remove(prev_key)
+                    break
+                # Merge cur into prev.
+                for sid in cur.get("subscription_ids") or []:
+                    if sid not in prev.setdefault("subscription_ids", []):
+                        prev["subscription_ids"].append(sid)
+                if "_id" not in prev:
+                    prev["end_time"] = max(prev["end_time"], cur["end_time"])
+                    prev["scheduled_end"] = max(prev["scheduled_end"], cur["scheduled_end"])
+                    if key in due:
+                        due.add(prev_key)
+                planned.pop(key, None)
+                due.discard(key)
+                merged = True
+                break
+            if not merged:
+                kept.append(key)
+
+
 def build_plan(database, now, horizon):
     from iptv_pilot.scheduler.main import matches
 
@@ -69,6 +158,7 @@ def build_plan(database, now, horizon):
          "scheduled_end": 1, "status": 1, "subscription_ids": 1, "requested_start": 1, "requested_end": 1}))
     for row in current:
         planned[(row["channel_id"], row["start_time"])] = row
+    _merge_overlapping_planned(planned, due)
     resolved = resolve_windows(list(planned.values()))
     return [r for r in resolved if (r["channel_id"], r["start_time"]) in due and "_id" not in r], \
         [r for r in resolved if "_id" in r and r["status"] == "queued"]

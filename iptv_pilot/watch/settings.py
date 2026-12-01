@@ -16,6 +16,7 @@ class Storage(BaseModel):
     evidence_gib: int = Field(default=100, ge=1, le=16384, strict=True)
     retention_days: int = Field(default=30, ge=1, le=3650, strict=True)
     max_concurrent_channels: int = Field(default=2, ge=1, le=8, strict=True)
+    pause_on_other_recording: bool = Field(default=True, strict=True)
 
 
 def load(database):

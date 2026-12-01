@@ -13,12 +13,15 @@
   <div class="panel-body detail-stack" data-field="events"></div>
 </section>
 <template data-template="watch-rule">
-  <div class="meta-row">
-    <strong data-col="name"></strong>
-    <span data-col="channel"></span>
-    <span data-col="time"></span>
-    <span class="badge" data-col="state"></span>
-    <button class="button small secondary" data-watch-rule type="button">编辑</button>
+  <div class="detail-stack">
+    <div class="meta-row">
+      <strong data-col="name"></strong>
+      <span data-col="channel"></span>
+      <span data-col="time"></span>
+      <span class="badge" data-col="state"></span>
+      <button class="button small secondary" data-watch-rule type="button">编辑</button>
+    </div>
+    <p class="form-hint" data-col="stats" hidden></p>
   </div>
 </template>
 <template data-template="watch-event">

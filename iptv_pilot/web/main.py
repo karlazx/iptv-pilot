@@ -1291,10 +1291,16 @@ def ensure_enabled_channel(channel_id: str) -> None:
 
 @app.post("/api/subscriptions", status_code=201)
 def create_subscription(payload: SubscriptionCreate) -> dict:
+    from iptv_pilot.scheduler.planning import find_duplicate_subscription
+
     document = payload.model_dump()
     if document.get("channel_id"):
         ensure_enabled_channel(document["channel_id"])
-    document["created_at"] = datetime.now(UTC)
+    now = datetime.now(UTC)
+    dup = find_duplicate_subscription(document, list(database.subscriptions.find({"enabled": True})), now)
+    if dup:
+        raise HTTPException(409, f"与已有启用订阅「{dup.get('name') or dup.get('_id')}」重复或时段高度重叠")
+    document["created_at"] = now
     result = database.subscriptions.insert_one(document)
     return serialize(database.subscriptions.find_one({"_id": result.inserted_id}))
 
@@ -1401,7 +1407,14 @@ def update_subscription(subscription_id: str, payload: SubscriptionUpdate) -> di
     update = {key: validated[key] for key in update}
     if update.get("channel_id"):
         ensure_enabled_channel(update["channel_id"])
-    update["updated_at"] = datetime.now(UTC)
+    from iptv_pilot.scheduler.planning import find_duplicate_subscription
+
+    now = datetime.now(UTC)
+    others = list(database.subscriptions.find({"enabled": True, "_id": {"$ne": current["_id"]}}))
+    dup = find_duplicate_subscription(validated, others, now)
+    if dup:
+        raise HTTPException(409, f"与已有启用订阅「{dup.get('name') or dup.get('_id')}」重复或时段高度重叠")
+    update["updated_at"] = now
     result = database.subscriptions.find_one_and_update(
         {"_id": current["_id"]}, {"$set": update}, return_document=ReturnDocument.AFTER
     )

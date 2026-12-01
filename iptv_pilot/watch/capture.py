@@ -45,7 +45,9 @@ class Plan:
 
 def capture_plans(database, now, limit=None) -> list[Plan]:
     """Return up to ``limit`` per-channel watch capture plans for active rules."""
-    cap = max(1, int(limit if limit is not None else load(database).max_concurrent_channels))
+    storage = load(database)
+    cap = max(1, int(limit if limit is not None else storage.max_concurrent_channels))
+    pause_on_other = storage.pause_on_other_recording
     active_by_channel: list[dict] = []
     seen: set[str] = set()
     for rule in database.watch_rules.find({"enabled": True}).sort("_id", 1):
@@ -65,7 +67,7 @@ def capture_plans(database, now, limit=None) -> list[Plan]:
     draining_asr = is_draining(database, "asr")
     live_asr_enabled = load_live_analysis(database)["live_asr_enabled"]
     upcoming = now + RECORDING_LEAD
-    any_recording = bool(database.recordings.find_one({"$or": [
+    any_recording = bool(pause_on_other and database.recordings.find_one({"$or": [
         {"status": "recording"},
         {"status": "queued", "scheduled_start": {"$lte": upcoming},
          "$or": [{"next_attempt_at": None}, {"next_attempt_at": {"$lte": upcoming}}],

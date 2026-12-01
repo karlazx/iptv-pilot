@@ -1,6 +1,6 @@
 """Watch endpoints protected by the application's existing API middleware."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from bson import ObjectId
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
@@ -78,7 +78,66 @@ def router(get_database, serialize, object_id, *, recording_playback=None):
 
     @routes.get("/rules")
     def rules():
-        return serialize(list(database().watch_rules.find().sort("_id", 1)))
+        db = database()
+        items = list(db.watch_rules.find().sort("_id", 1))
+        now = datetime.now(UTC)
+        since = now - timedelta(hours=24)
+
+        hit_stats: dict[str, dict] = {}
+        for row in db.watch_events.find(
+            {"first_at": {"$gte": since}},
+            {"rule_id": 1, "first_at": 1},
+        ):
+            rid = str(row.get("rule_id") or "")
+            if not rid:
+                continue
+            bucket = hit_stats.setdefault(rid, {"count": 0, "last_hit_at": None})
+            bucket["count"] += 1
+            first_at = row.get("first_at")
+            if first_at and (bucket["last_hit_at"] is None or first_at > bucket["last_hit_at"]):
+                bucket["last_hit_at"] = first_at
+
+        cov_stats: dict[str, dict[str, float]] = {}
+        for span in db.watch_coverage.find(
+            {"through": {"$gte": since}},
+            {"channel_id": 1, "state": 1, "start_at": 1, "through": 1},
+        ):
+            ch = span.get("channel_id")
+            if not ch or not span.get("start_at") or not span.get("through"):
+                continue
+            start_at = max(span["start_at"], since)
+            dur = max(0.0, (span["through"] - start_at).total_seconds())
+            bucket = cov_stats.setdefault(ch, {"covered": 0.0, "gap": 0.0})
+            if span.get("state") in {"independent", "reuse_recording"}:
+                bucket["covered"] += dur
+            elif span.get("state") not in {"idle", None}:
+                bucket["gap"] += dur
+
+        live_by_channel: dict[str, str] = {}
+        capture = db.watch_runtime.find_one(
+            {"_id": "capture", "lease_until": {"$gt": now}},
+            {"_id": 0, "state": 1, "channel_id": 1, "channels": 1},
+        )
+        if capture:
+            for entry in capture.get("channels") or []:
+                if entry.get("channel_id"):
+                    live_by_channel[entry["channel_id"]] = entry.get("state") or ""
+            if not live_by_channel and capture.get("channel_id"):
+                live_by_channel[capture["channel_id"]] = capture.get("state") or ""
+
+        for item in items:
+            rid = str(item["_id"])
+            ch = item.get("channel_id") or ""
+            hits = hit_stats.get(rid) or {"count": 0, "last_hit_at": None}
+            cov = cov_stats.get(ch) or {"covered": 0.0, "gap": 0.0}
+            item["stats"] = {
+                "recent_hits_24h": hits["count"],
+                "last_hit_at": hits["last_hit_at"],
+                "coverage_seconds_24h": round(cov["covered"]),
+                "gap_seconds_24h": round(cov["gap"]),
+                "live_state": live_by_channel.get(ch) if item.get("enabled") else None,
+            }
+        return serialize(items)
 
     def save_rule(payload, rule_id=None):
         db = database()

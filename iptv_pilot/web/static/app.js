@@ -201,7 +201,7 @@ function loading() {
 }
 
 const pageDocuments = new Map();
-const PAGE_VERSION = "3";
+const PAGE_VERSION = "4";
 
 async function mountPage(name) {
   let parsed = pageDocuments.get(name);

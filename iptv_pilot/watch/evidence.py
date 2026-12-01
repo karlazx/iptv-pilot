@@ -100,7 +100,8 @@ def reserve(database, event, storage, clip_bytes, disk_free):
             "evidence.state": {"$in": ["saving", "available"]},
         }, {"evidence.screenshots": 1, "evidence.slots": 1}, session=session))
         occupied = sum(len(row["evidence"].get("screenshots", [])) + row["evidence"].get("slots", 0) for row in scope)
-        slots = max(0, min(event.get("screenshots", 2) - occupied, (available - clip_bytes) // SHOT_BYTES))
+        scope_remaining = max(0, 20 - occupied)
+        slots = max(0, min(event.get("screenshots", 2), scope_remaining, (available - clip_bytes) // SHOT_BYTES))
         result = database.watch_events.update_one(owner(event), {"$set": {
             "evidence.reserved": clip_bytes + slots * SHOT_BYTES, "evidence.slots": slots,
         }}, session=session)
