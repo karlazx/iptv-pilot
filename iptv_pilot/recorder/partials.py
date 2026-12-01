@@ -2,28 +2,39 @@
 
 import os
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from iptv_pilot.settings import load_recording_runtime
+
+EARLY_EXIT_COOLDOWN_MINUTES = 30
+EARLY_EXIT_WINDOW = 5
+EARLY_EXIT_THRESHOLD = 2
 
 
 def report_source(database, recording, success, duration=0):
     source_id = recording.get("source_id")
     if not source_id:
         return
-    identity = f"{recording['_id']}:{recording.get('claim_id')}"
+    now = datetime.now(UTC)
+    identity = f"{recording['_id']}:{recording.get('claim_id')}:{source_id}:{int(bool(success))}"
     result = database.source_recording_events.update_one({"_id": identity}, {"$setOnInsert": {
-        "source_id": source_id, "success": success, "duration": duration, "created_at": datetime.now(UTC)}}, upsert=True)
+        "source_id": source_id, "success": success, "duration": duration, "created_at": now}}, upsert=True)
     if not result.upserted_id:
         return
     events = list(database.source_recording_events.find({"source_id": source_id}).sort("created_at", -1).limit(20))
     failures = sum(not e["success"] for e in events)
+    recent = events[:EARLY_EXIT_WINDOW]
+    recent_failures = sum(not e["success"] for e in recent)
     update = {"recording_health": {"attempts": len(events), "failures": failures,
                                    "score": round(100*(len(events)-failures)/len(events)),
-                                   "last_observed_at": datetime.now(UTC)}}
+                                   "last_observed_at": now}}
     if not success:
-        update.update(last_fail_at=datetime.now(UTC), last_error="recording stream interrupted or incomplete")
+        update.update(last_fail_at=now, last_error="recording stream interrupted or incomplete")
+        if recent_failures >= EARLY_EXIT_THRESHOLD:
+            update["early_exit_cooldown_until"] = now + timedelta(minutes=EARLY_EXIT_COOLDOWN_MINUTES)
+    else:
+        update["early_exit_cooldown_until"] = None
     database.sources.update_one({"source_id": source_id}, {"$set": update,
         "$inc": {"recording_failures_total": int(not success)}})
 

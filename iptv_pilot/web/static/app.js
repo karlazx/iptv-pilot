@@ -196,16 +196,12 @@ function closeModal() {
   document.body.style.overflow = "";
 }
 
-function emptyState(title, detail, compact = false) {
-  return `<div class="empty-state ${compact ? "compact" : ""}"><strong>${esc(title)}</strong><p>${esc(detail)}</p></div>`;
-}
-
 function loading() {
   $("#view").innerHTML = '<div class="page-loading"><span class="spinner"></span><p>正在读取 NAS 数据…</p></div>';
 }
 
 const pageDocuments = new Map();
-const PAGE_VERSION = "2";
+const PAGE_VERSION = "3";
 
 async function mountPage(name) {
   let parsed = pageDocuments.get(name);
@@ -257,10 +253,6 @@ function channelOptions(channels, selected = "", allowEmpty = true) {
 function channelName(channelId) {
   const channel = (appState.channels || []).find(item => item.channel_id === channelId);
   return channel?.name || channelId;
-}
-
-function pageIntro(description, actions = "") {
-  return `<div class="page-intro"><p>${esc(description)}</p><div class="button-row">${actions}</div></div>`;
 }
 
 function listState(kind) {

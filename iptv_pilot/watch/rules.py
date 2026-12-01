@@ -73,15 +73,39 @@ def active_at(rule, instant):
                for window in occurrences(rule, instant, instant))
 
 
-def conflict(rule: dict, others, now: datetime):
-    """Check real UTC windows over the next calendar cycle including DST transitions."""
+def _merge_intervals(intervals: list[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
+    if not intervals:
+        return []
+    ordered = sorted(intervals, key=lambda item: (item[0], item[1]))
+    merged = [ordered[0]]
+    for start, end in ordered[1:]:
+        prev_start, prev_end = merged[-1]
+        if start <= prev_end:
+            merged[-1] = (prev_start, max(prev_end, end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def conflict(rule: dict, others, now: datetime, max_concurrent: int = 1):
+    """Check real UTC windows over the next calendar cycle including DST transitions.
+
+    Same-channel overlapping rules must share the same transcription language.
+    Across distinct channels, at most ``max_concurrent`` channels may be active
+    at the same instant.
+    """
     if not rule["enabled"]:
         return None
+    limit = max(1, int(max_concurrent))
     horizon = now + timedelta(days=370)
+    enabled_others = [other for other in others if other.get("enabled")]
     windows = list(occurrences(rule, now, horizon))
-    for other in others:
-        same_channel = rule["channel_id"] == other["channel_id"]
-        if not other["enabled"] or (same_channel and rule["language"] == other["language"]):
+    if not windows:
+        return None
+
+    # 1) Same-channel overlapping rules must use the same language.
+    for other in enabled_others:
+        if other["channel_id"] != rule["channel_id"] or other["language"] == rule["language"]:
             continue
         index = 0
         for second in occurrences(other, now, horizon):
@@ -91,6 +115,44 @@ def conflict(rule: dict, others, now: datetime):
                 break
             if windows[index]["start_time"] < second["end_time"]:
                 return other
+
+    # 2) Sweep-line across distinct channels to enforce concurrent channel cap.
+    per_channel: dict[str, list[tuple[datetime, datetime]]] = {
+        rule["channel_id"]: [(w["start_time"], w["end_time"]) for w in windows],
+    }
+    rep_rule: dict[str, dict] = {}
+    for other in enabled_others:
+        ch = other["channel_id"]
+        other_windows = [(w["start_time"], w["end_time"]) for w in occurrences(other, now, horizon)]
+        if not other_windows:
+            continue
+        per_channel.setdefault(ch, []).extend(other_windows)
+        if ch != rule["channel_id"] and ch not in rep_rule:
+            rep_rule[ch] = other
+
+    if len(per_channel) <= limit:
+        return None
+
+    events: list[tuple[datetime, int, str]] = []
+    for ch, spans in per_channel.items():
+        for start, end in _merge_intervals(spans):
+            if start < end:
+                events.append((start, 1, ch))
+                events.append((end, -1, ch))
+    # Process interval ends (-1) before starts (+1) at the exact same instant.
+    events.sort(key=lambda item: (item[0], item[1]))
+
+    active: set[str] = set()
+    target_ch = rule["channel_id"]
+    for _, delta, ch in events:
+        if delta < 0:
+            active.discard(ch)
+        else:
+            active.add(ch)
+            if len(active) > limit and target_ch in active:
+                for other_ch in active:
+                    if other_ch != target_ch and other_ch in rep_rule:
+                        return rep_rule[other_ch]
     return None
 
 

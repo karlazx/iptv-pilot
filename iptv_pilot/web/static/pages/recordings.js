@@ -44,7 +44,16 @@ async function renderRecordings() {
       setCol(node, "meta", `${row.channel_id}${row.manual ? " · 手工" : ""}${row.epg_time_suspect ? " · EPG时间存疑" : ""}`);
       setCol(node, "time", formatDateTime(row.start_time));
       const status = $("[data-col='status']", node);
-      if (row.partial) status.append(markBadge("不完整", "danger", `录制不完整；节目头部缺失估算 ${row.missing_head_seconds ?? "未知"} 秒，请查看详情`), " ");
+      if (row.partial) {
+        const partsCount = Array.isArray(row.recording_parts) ? row.recording_parts.length : 0;
+        const headMiss = Number(row.missing_head_seconds || 0);
+        const reasons = [];
+        if (headMiss > 5) reasons.push(`开录晚约 ${headMiss} 秒`);
+        if (partsCount > 1) reasons.push(`中途断流分段（共 ${partsCount} 段）`);
+        else if (row.capture_state === "partial" && !reasons.length) reasons.push("中途断流，仅保留部分片段");
+        const tip = reasons.length ? `录制不完整：${reasons.join("；")}，请查看详情` : "录制不完整，请查看详情";
+        status.append(markBadge("不完整", "danger", tip), " ");
+      }
       if (row.encode_status === "done") status.append(markBadge("已压缩", "success", `${formatBytes(row.original_size_bytes)} → ${formatBytes(row.encoded_size_bytes)}`), " ");
       else if (row.encode_status === "failed") status.append(markBadge("压缩失败", "danger", "转码失败，仍保留原始 TS"), " ");
       else if (row.encode_status === "encoding") status.append(markBadge("转码中", ""), " ");

@@ -214,6 +214,7 @@ def test_failed_fallback_part_uses_its_own_start_time(database, video, tmp_path,
     monkeypatch.setattr(recorder, "datetime", Clock)
     monkeypatch.setattr(recorder, "RECORDING_ROOT", tmp_path)
     monkeypatch.setenv("LIVE_ASR_ENABLED", "0")
+    monkeypatch.setenv("RECORDING_SOURCE_RETRIES", "0")
     monkeypatch.setattr(recorder, "capture_stream", interrupted)
     with pytest.raises(RuntimeError, match="fallback also interrupted"):
         recorder.process_recording(database, r)

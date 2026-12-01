@@ -89,9 +89,24 @@ def candidates(database, channel: dict) -> list[dict]:
     return head
 
 
+def _in_early_exit_cooldown(source: dict) -> bool:
+    cooldown = source.get("early_exit_cooldown_until")
+    if not cooldown:
+        return False
+    try:
+        return cooldown.timestamp() > time.time()
+    except AttributeError:
+        return False
+
+
 def resolve_recording_source(database, channel: dict) -> dict:
-    """Return the source a recording should pin at start time."""
-    from iptv_pilot.sources.models import resolve_active
+    """Return the source a recording should pin at start time.
+
+    When the active source is in early-exit cooldown (repeated mid-stream drops)
+    and the channel is not manually pinned, prefer the highest-ranked healthy
+    alternative source.
+    """
+    from iptv_pilot.sources.models import ordered_sources, policy_for_channel, resolve_active
 
     rows = sources_for(database, channel)
     if not rows:
@@ -99,6 +114,12 @@ def resolve_recording_source(database, channel: dict) -> dict:
     source = resolve_active(rows, channel)
     if not source:
         raise SourceUnavailable("该频道没有可用的直播源")
+    if policy_for_channel(channel) != "manual" and _in_early_exit_cooldown(source):
+        for candidate in ordered_sources(rows):
+            if candidate.get("source_id") == source.get("source_id"):
+                continue
+            if not _in_early_exit_cooldown(candidate):
+                return candidate
     return source
 
 

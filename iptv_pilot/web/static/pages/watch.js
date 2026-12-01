@@ -222,7 +222,12 @@ async function renderWatchStorage() {
   if (renderToken !== appState.renderToken) return;
   const capture = status.capture || {};
   const gaps = status.coverage_gaps || [];
-  fillText(view, "capture", `${watchCaptureLabels[capture.state] || capture.state} ${capture.channel_id || ""}`.trim());
+  const activeChannels = Array.isArray(capture.channels) && capture.channels.length ? capture.channels : [];
+  const captureText = activeChannels.length
+    ? activeChannels.map(item => `${watchCaptureLabels[item.state] || item.state} ${item.channel_id || ""}`.trim()).join(" · ")
+    : `${watchCaptureLabels[capture.state] || capture.state} ${capture.channel_id || ""}`.trim();
+  const limitText = status.max_concurrent_channels ? `（上限 ${status.max_concurrent_channels} 路）` : "";
+  fillText(view, "capture", `${captureText}${limitText}`);
   fillText(view, "usage", `缓存 ${formatBytes(status.cache_bytes)} · 证据 ${formatBytes(status.evidence_bytes)} · 转写积压 ${status.queue_lag_seconds} 秒`);
   if (status.runtime) {
     const runtime = $("[data-field='runtime']", view);
@@ -242,7 +247,9 @@ async function renderWatchStorage() {
     box.append(heading, list);
   }
   const form = $("#watch-storage-form");
-  for (const name of ["cache_minutes", "cache_gib", "evidence_gib", "retention_days"]) form.elements[name].value = settings[name];
+  for (const name of ["cache_minutes", "cache_gib", "evidence_gib", "retention_days", "max_concurrent_channels"]) {
+    if (form.elements[name]) form.elements[name].value = settings[name] ?? (name === "max_concurrent_channels" ? 2 : "");
+  }
   bindWatchForm(form, "/api/watch/settings/storage", true,
     data => Object.fromEntries([...data].map(([name, value]) => [name, Number(value)])));
 }
