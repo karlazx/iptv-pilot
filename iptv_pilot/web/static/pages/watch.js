@@ -55,6 +55,18 @@ async function renderWatch() {
       setCol(node, "time", `${rule.time_rule.time} · ${rule.time_rule.timezone}`);
       const state = setCol(node, "state", rule.enabled ? "已启用" : "已停用");
       state.classList.toggle("success", Boolean(rule.enabled));
+      if (rule.stats) {
+        const statsEl = $("[data-col='stats']", node);
+        const parts = [];
+        if (rule.stats.live_state) parts.push(`当前：${watchCaptureLabels[rule.stats.live_state] || rule.stats.live_state}`);
+        const covMin = Math.round((rule.stats.coverage_seconds_24h || 0) / 60);
+        const gapSec = Number(rule.stats.gap_seconds_24h || 0);
+        parts.push(`近 24h 覆盖 ${covMin} 分钟 / 缺口 ${gapSec} 秒`);
+        const hitCount = Number(rule.stats.recent_hits_24h || 0);
+        parts.push(rule.stats.last_hit_at ? `命中 ${hitCount} 条（最近 ${formatDateTime(rule.stats.last_hit_at)}）` : `命中 ${hitCount} 条`);
+        statsEl.textContent = parts.join(" · ");
+        statsEl.hidden = false;
+      }
       $("[data-watch-rule]", node).dataset.watchRule = idOf(rule._id);
       list.append(node);
     }
@@ -149,6 +161,10 @@ async function showWatchEvent(id, token) {
     play(screenshots[Number(button.dataset.watchShot)].offset)));
 }
 
+function watchNumberField(label, name, value, min, max) {
+  return `<label class="field"><span>${esc(label)}</span><input class="input" name="${esc(name)}" type="number" min="${min}" max="${max}" required value="${esc(String(value))}"></label>`;
+}
+
 async function showWatchRule(channels, rule) {
   const token = appState.renderToken;
   const terms = await api("/api/watch/terms");
@@ -176,7 +192,7 @@ async function showWatchRule(channels, rule) {
       ${watchNumberField("合并窗口（分钟）", "cooldown_minutes", rule?.cooldown_minutes ?? 15, 1, 1440)}
       ${watchNumberField("命中前留存（秒）", "pre_seconds", rule?.pre_seconds ?? 30, 0, 300)}
       ${watchNumberField("命中后留存（秒）", "post_seconds", rule?.post_seconds ?? 60, 0, 300)}
-      ${watchNumberField("每时段的截图上限", "screenshots", rule?.screenshots ?? 2, 0, 5)}
+      ${watchNumberField("每条命中的截图上限", "screenshots", rule?.screenshots ?? 2, 0, 5)}
     </div></details>
     <label><input name="enabled" type="checkbox" ${rule?.enabled ? "checked" : ""}> 启用关注</label>
     <div class="modal-actions wide"><button class="button" type="submit">保存规则</button></div>
@@ -247,11 +263,18 @@ async function renderWatchStorage() {
     box.append(heading, list);
   }
   const form = $("#watch-storage-form");
-  for (const name of ["cache_minutes", "cache_gib", "evidence_gib", "retention_days", "max_concurrent_channels"]) {
+  const numFields = ["cache_minutes", "cache_gib", "evidence_gib", "retention_days", "max_concurrent_channels"];
+  for (const name of numFields) {
     if (form.elements[name]) form.elements[name].value = settings[name] ?? (name === "max_concurrent_channels" ? 2 : "");
   }
-  bindWatchForm(form, "/api/watch/settings/storage", true,
-    data => Object.fromEntries([...data].map(([name, value]) => [name, Number(value)])));
+  if (form.elements.pause_on_other_recording) {
+    form.elements.pause_on_other_recording.checked = settings.pause_on_other_recording !== false;
+  }
+  bindWatchForm(form, "/api/watch/settings/storage", true, data => {
+    const body = Object.fromEntries(numFields.map(name => [name, Number(data.get(name))]));
+    body.pause_on_other_recording = Boolean(form.elements.pause_on_other_recording?.checked);
+    return body;
+  });
 }
 
 async function renderWatchTerms() {

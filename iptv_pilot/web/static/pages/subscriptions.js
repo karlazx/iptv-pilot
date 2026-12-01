@@ -35,7 +35,8 @@ async function renderSubscriptions() {
     setCol(node, "type", typeLabel[row.match_type] || "EPG 时刻匹配");
     setCol(node, "rule", subscriptionSummary(row));
     for (const [name, enabled] of [["asr", row.asr_enabled], ["llm", row.llm_enabled], ["push", row.push_enabled]]) {
-      setCol(node, name).classList.toggle("success", Boolean(enabled));
+      const badge = $(`[data-col="${name}"]`, node);
+      if (badge) badge.classList.toggle("success", Boolean(enabled));
     }
     const state = setCol(node, "enabled", row.enabled ? "启用" : "已停用");
     state.classList.toggle("success", Boolean(row.enabled));

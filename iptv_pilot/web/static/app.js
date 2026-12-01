@@ -201,7 +201,7 @@ function loading() {
 }
 
 const pageDocuments = new Map();
-const PAGE_VERSION = "3";
+const PAGE_VERSION = "4";
 
 async function mountPage(name) {
   let parsed = pageDocuments.get(name);
@@ -293,7 +293,7 @@ function cloneTemplate(root, name) {
 
 function setCol(node, name, value) {
   const element = $(`[data-col="${name}"]`, node);
-  if (element) element.textContent = value ?? "";
+  if (element && value !== undefined) element.textContent = value ?? "";
   return element;
 }
 
