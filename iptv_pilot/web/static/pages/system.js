@@ -101,8 +101,8 @@ function managedPanelsHtml(managed) {
       managedInput("并发 worker", "workers", streamQuality.workers, "number"),
       managedInput("间隔秒", "interval_seconds", streamQuality.interval_seconds, "number", 'step="1"'),
     ].join("")),
-    managedPanel("embedding", "向量嵌入", "关闭时 backend=none。下次检索或写入读取。", [
-      managedSelect("Backend", "backend", embedding.backend, (embedding.supported_backends || ["none", "sentence_transformers"]).map(value => [value, value]), "none 不做向量检索。"),
+    managedPanel("embedding", "向量嵌入", "公开核心的关键词搜索不读取这里。转写服务仍可按此配置写入整档向量。", [
+      managedSelect("Backend", "backend", embedding.backend, (embedding.supported_backends || ["none", "sentence_transformers"]).map(value => [value, value]), "none 不写入整档向量。"),
       managedInput("模型", "model", embedding.model),
       managedInput("维度", "dimensions", embedding.dimensions, "number", "", "向量长度，必须和所选模型一致。"),
     ].join("")),

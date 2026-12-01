@@ -7,7 +7,6 @@ IPTVPilot 面向运行 Docker Compose 的单机家庭服务器或 NAS，首个�
 请分别准备以下主机目录：
 
 - MongoDB 数据
-- MongoDB Search 数据
 - 录像
 - 浏览器媒体缓存
 - AI 模型
@@ -26,11 +25,10 @@ chmod 600 .env
 
 ## 2. 配置凭据
 
-替换两个数据库占位密码，并保持 `MONGODB_URI` 中的密码与 `IPTV_DB_PASSWORD` 一致：
+替换数据库占位密码，并保持 `MONGODB_URI` 中的密码与 `IPTV_DB_PASSWORD` 一致：
 
 ```dotenv
 IPTV_DB_PASSWORD=使用随机长密码
-MONGOT_PASSWORD=使用另一个随机长密码
 MONGODB_URI=mongodb://iptv_user:使用随机长密码@mongodb:27017/iptv_pilot?authSource=iptv_pilot&replicaSet=rs0
 ```
 
@@ -110,7 +108,7 @@ docker compose ps
 ```
 
 默认启动 MongoDB、副本集初始化和核心应用。后台任务由 background 承担；独立 worker 使用 split profile。
-MongoDB Search、第三方源订阅器、硬件规范化均按需启用。模式选择、迁移与定向升级见[运行优化指南](runtime-optimization.md)。
+第三方源订阅器、硬件规范化均按需启用。模式选择、迁移与定向升级见[运行优化指南](runtime-optimization.md)。
 
 查看启动日志：
 
@@ -155,7 +153,7 @@ docker compose --profile hardware-accel up -d --build
 
 确需远程访问时，优先使用 VPN；也可部署 HTTPS 反向代理并配置 `WEB_API_TOKEN`。启用令牌前，请阅读[安全政策](../.github/SECURITY.md)中关于媒体播放路径的限制。
 
-MongoDB 和 MongoDB Search 端口不得发布到宿主机或公网。
+MongoDB 端口不得发布到宿主机或公网。
 
 ## 9. 录制并发
 

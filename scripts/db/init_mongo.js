@@ -2,8 +2,6 @@
 const databaseName = process.env.MONGODB_DATABASE || "iptv_pilot";
 const appUser = process.env.IPTV_DB_USER || "iptv_user";
 const appPassword = process.env.IPTV_DB_PASSWORD || "change-me-iptv";
-const mongotPassword = process.env.MONGOT_PASSWORD || "change-me-mongot";
-
 try {
   rs.status();
 } catch (error) {
@@ -16,11 +14,6 @@ for (let attempt = 0; attempt < 60; attempt += 1) {
   sleep(1000);
 }
 if (!db.hello().isWritablePrimary) throw new Error("replica set did not elect a primary");
-
-const adminDb = db.getSiblingDB("admin");
-if (!adminDb.getUser("mongotUser")) {
-  adminDb.createUser({user: "mongotUser", pwd: mongotPassword, roles: ["searchCoordinator"]});
-}
 
 const appDb = db.getSiblingDB(databaseName);
 if (!appDb.getUser(appUser)) {

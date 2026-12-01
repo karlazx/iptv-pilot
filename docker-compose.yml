@@ -81,56 +81,9 @@ services:
       MONGODB_DATABASE: ${MONGODB_DATABASE:-iptv_pilot}
       IPTV_DB_USER: ${IPTV_DB_USER:-iptv_user}
       IPTV_DB_PASSWORD: ${IPTV_DB_PASSWORD:-change-me-iptv}
-      MONGOT_PASSWORD: ${MONGOT_PASSWORD:-change-me-mongot}
     volumes:
       - ./scripts/db/init_mongo.js:/scripts/init_mongo.js:ro
     entrypoint: ["mongosh", "--host", "mongodb:27017", "--file", "/scripts/init_mongo.js"]
-    networks: [iptv]
-
-  mongot-secrets:
-    profiles: ["search"]
-    image: alpine:3.22.5
-    restart: "no"
-    environment:
-      MONGOT_PASSWORD: ${MONGOT_PASSWORD:-change-me-mongot}
-    command: ["sh", "-c", "umask 077 && printf %s \"$$MONGOT_PASSWORD\" > /secrets/passwordFile"]
-    volumes:
-      - mongot-secrets:/secrets
-    networks: [iptv]
-
-  mongot:
-    profiles: ["search"]
-    image: mongodb/mongodb-community-search:${MONGOT_TAG:-1.70.3}
-    restart: unless-stopped
-    depends_on:
-      mongo-init:
-        condition: service_completed_successfully
-      mongot-secrets:
-        condition: service_completed_successfully
-    volumes:
-      - ${MONGOT_DATA_PATH:-/nas/iptv/db-search}:/data/mongot
-      - ./config/mongot.conf:/mongot-community/config.default.yml:ro
-      - mongot-secrets:/secrets:ro
-    expose:
-      - "27028"
-      - "8080"
-      - "9946"
-    mem_limit: 2g
-    networks: [iptv]
-
-  search-init:
-    profiles: ["search"]
-    image: mongodb/mongodb-community-server:${MONGODB_SERVER_TAG:-8.2.0-ubi9}
-    restart: "no"
-    depends_on:
-      mongot:
-        condition: service_started
-    environment:
-      MONGODB_URI: ${MONGODB_URI:-mongodb://iptv_user:change-me-iptv@mongodb:27017/iptv_pilot?authSource=iptv_pilot&replicaSet=rs0}
-      MONGODB_DATABASE: ${MONGODB_DATABASE:-iptv_pilot}
-    volumes:
-      - ./scripts/db/init_search.js:/scripts/init_search.js:ro
-    entrypoint: ["mongosh", "--nodb", "--file", "/scripts/init_search.js"]
     networks: [iptv]
 
   iptv-api:
@@ -325,7 +278,7 @@ services:
       HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-0}
       HTTP_PROXY: ${MODEL_HTTP_PROXY:-}
       HTTPS_PROXY: ${MODEL_HTTP_PROXY:-}
-      NO_PROXY: ${MODEL_NO_PROXY:-localhost,127.0.0.1,mongodb,mongot}
+      NO_PROXY: ${MODEL_NO_PROXY:-localhost,127.0.0.1,mongodb}
       EMBEDDING_BACKEND: ${EMBEDDING_BACKEND:-sentence_transformers}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-m3}
       EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1024}
@@ -477,5 +430,4 @@ networks:
     driver: bridge
 
 volumes:
-  mongot-secrets:
   watch-media:

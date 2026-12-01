@@ -1182,7 +1182,9 @@ async function renderRoute() {
   const renderers = { epg: renderEpg, channels: renderChannelsAdmin, sources: renderSources, subscriptions: renderSubscriptions, recordings: renderRecordings, summaries: renderSummaries, bookmarks: renderBookmarks, status: renderStatus, system: renderSystem,
     watch: () => renderWatch(), "watch-terms": () => renderWatchTerms(), "watch-storage": () => renderWatchStorage() };
   try {
-    await renderers[current]();
+    const extension = appState.extensionPages?.[current];
+    if (extension) await renderExtension(extension);
+    else await renderers[current]();
     if (token === appState.renderToken) $("#view").focus({ preventScroll: true });
   } catch (error) {
     if (token === appState.renderToken) renderError(error);
@@ -1213,8 +1215,56 @@ document.querySelectorAll(".nav-group-toggle").forEach(toggle => {
     toggle.setAttribute("aria-expanded", String(!collapsed));
   });
 });
+async function loadExtensionNav() {
+  appState.extensionPages = {};
+  let pages = [];
+  try { pages = await api("/api/extensions/pages"); } catch { return; }
+  if (!Array.isArray(pages)) return;
+  const desktop = document.querySelector(".nav-list");
+  const mobile = document.querySelector(".mobile-nav");
+  const settings = document.getElementById("nav-group-settings");
+  const mobileStatus = mobile?.querySelector('[data-route="status"]');
+  for (const page of pages) {
+    if (!page?.route || !page.title) continue;
+    routeMeta[page.route] = [page.title, page.eyebrow || "扩展"];
+    appState.extensionPages[page.route] = page;
+    const link = document.createElement("a");
+    link.href = `#/${page.route}`;
+    link.dataset.route = page.route;
+    link.innerHTML = `<span aria-hidden="true">${page.icon || "✦"}</span>${page.title}`;
+    if (settings) settings.before(link);
+    else desktop?.append(link);
+    const mobileLink = link.cloneNode(true);
+    if (mobileStatus) mobileStatus.before(mobileLink);
+    else mobile?.append(mobileLink);
+  }
+}
+
+const extensionScripts = new Set();
+
+function ensureExtensionScript(page) {
+  if (!page.script || extensionScripts.has(page.id)) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = `/extensions/${encodeURIComponent(page.id)}/${page.script}?v=${page.version || 1}`;
+    script.onload = () => { extensionScripts.add(page.id); resolve(); };
+    script.onerror = () => reject(new Error("扩展页面脚本加载失败"));
+    document.body.appendChild(script);
+  });
+}
+
+async function renderExtension(page) {
+  const response = await fetch(`/extensions/${encodeURIComponent(page.id)}/${page.html || "page.html"}?v=${page.version || 1}`);
+  if (!response.ok) throw new Error(`扩展页面加载失败 (${response.status})`);
+  const parsed = new DOMParser().parseFromString(await response.text(), "text/html");
+  const view = $("#view");
+  view.replaceChildren(...[...parsed.body.childNodes].map(node => document.importNode(node, true)));
+  await ensureExtensionScript(page);
+  const render = window[page.render];
+  if (typeof render === "function") await render();
+}
+
 window.addEventListener("hashchange", renderRoute);
 if (!location.hash) location.hash = "#/epg";
-renderRoute();
-checkHealth();
+loadExtensionNav().finally(() => { renderRoute(); checkHealth(); });
 setInterval(checkHealth, 60000);
