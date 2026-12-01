@@ -293,7 +293,7 @@ function cloneTemplate(root, name) {
 
 function setCol(node, name, value) {
   const element = $(`[data-col="${name}"]`, node);
-  if (element) element.textContent = value ?? "";
+  if (element && value !== undefined) element.textContent = value ?? "";
   return element;
 }
 

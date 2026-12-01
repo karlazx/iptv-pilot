@@ -161,6 +161,10 @@ async function showWatchEvent(id, token) {
     play(screenshots[Number(button.dataset.watchShot)].offset)));
 }
 
+function watchNumberField(label, name, value, min, max) {
+  return `<label class="field"><span>${esc(label)}</span><input class="input" name="${esc(name)}" type="number" min="${min}" max="${max}" required value="${esc(String(value))}"></label>`;
+}
+
 async function showWatchRule(channels, rule) {
   const token = appState.renderToken;
   const terms = await api("/api/watch/terms");
@@ -188,7 +192,7 @@ async function showWatchRule(channels, rule) {
       ${watchNumberField("合并窗口（分钟）", "cooldown_minutes", rule?.cooldown_minutes ?? 15, 1, 1440)}
       ${watchNumberField("命中前留存（秒）", "pre_seconds", rule?.pre_seconds ?? 30, 0, 300)}
       ${watchNumberField("命中后留存（秒）", "post_seconds", rule?.post_seconds ?? 60, 0, 300)}
-      ${watchNumberField("每时段的截图上限", "screenshots", rule?.screenshots ?? 2, 0, 5)}
+      ${watchNumberField("每条命中的截图上限", "screenshots", rule?.screenshots ?? 2, 0, 5)}
     </div></details>
     <label><input name="enabled" type="checkbox" ${rule?.enabled ? "checked" : ""}> 启用关注</label>
     <div class="modal-actions wide"><button class="button" type="submit">保存规则</button></div>
