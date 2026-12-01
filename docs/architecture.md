@@ -1,6 +1,6 @@
 # 系统架构
 
-IPTVPilot 是一个 Docker Compose 应用：一个 Web 进程、一组轮询 Worker、MongoDB 与 MongoDB Search，以及一个可选的第三方 `iptv-api` 容器。
+IPTVPilot 是一个 Docker Compose 应用：一个 Web 进程、一组轮询 Worker、MongoDB，以及一个可选的第三方 `iptv-api` 容器。可选扩展通过 `IPTV_PILOT_EXTENSIONS` 装入。
 
 ```text
 用户授权的 M3U / XMLTV 源
@@ -10,7 +10,7 @@ IPTVPilot 是一个 Docker Compose 应用：一个 Web 进程、一组轮询 Wor
              │                              │
              └──────► epg-engine ───────────┤
                                             ▼
-浏览器 ◄──────── FastAPI Web ◄──────── MongoDB / MongoDB Search
+浏览器 ◄──────── FastAPI Web ◄──────── MongoDB
                     │                       ▲
                     ├── 直播代理            │
                     ├── 媒体缓存            │
@@ -35,7 +35,7 @@ scheduler ──► recorder ──► ASR ──► LLM ──► push
 
 基础媒体镜像包含 PyAV、NumPy 和 FFmpeg；`-ai` 在此基础上追加 faster-whisper。
 默认 compact profile 用 background 合并轻量后台任务；split profile 保留独立 worker。
-mongot/search-init 使用 search profile，iptv-api 使用 iptv-api profile，硬件规范化使用 hardware-accel profile。
+iptv-api 使用 iptv-api profile，硬件规范化使用 hardware-accel profile。扩展通过环境变量 `IPTV_PILOT_EXTENSIONS` 装入，默认不装。
 完整配置与定向升级见[运行优化指南](runtime-optimization.md)。
 
 ### 常驻服务
@@ -43,7 +43,6 @@ mongot/search-init 使用 search profile，iptv-api 使用 iptv-api profile，�
 | 服务 | 镜像 | 职责 | 内存上限 |
 | --- | --- | --- | --- |
 | `mongodb` | `mongodb-community-server` | 控制平面数据库，单节点副本集 `rs0` | 2 GB |
-| `mongot` | `mongodb-community-search` | 摘要与转录的全文/向量检索 | 2 GB |
 | `iptv-api` | `guovern/iptv-api` | 拉取用户授权的 M3U 订阅，产出频道清单与 EPG | 1 GB |
 | `channel-sync` | 基础 | 读取 `iptv-api` 产出的 M3U，同步 `channels` 与 `sources`；不覆盖锁定源 | 512 MB |
 | `stream-quality` | 基础 | 周期性探测每条线路的可用性与带宽，按策略决定是否切换 | 1 GB |
@@ -62,8 +61,6 @@ mongot/search-init 使用 search profile，iptv-api 使用 iptv-api profile，�
 | 服务 | 触发 | 职责 |
 | --- | --- | --- |
 | `mongo-init` | 启动时 | 建库、建集合、建索引、创建应用用户 |
-| `mongot-secrets` | 启动时 | 把 mongot 密码写入共享卷（文件权限 0600） |
-| `search-init` | 启动时 | 在 `summaries`/`transcripts` 上创建向量索引 |
 | `backup` | `maintenance` profile | `mongodump` 备份并按保留期清理 |
 | `cleanup-recordings` | `maintenance` profile | 删除超过保留期且未被收藏的录像 |
 
@@ -145,7 +142,6 @@ Worker 通过 MongoDB 单文档原子更新领取任务，避免多个容器抢�
 | 主机目录（默认变量） | 容器内路径 | 用途 |
 | --- | --- | --- |
 | `MONGODB_DATA_PATH` | `/data/db` | 数据库 |
-| `MONGOT_DATA_PATH` | `/data/mongot` | 搜索索引 |
 | `RECORDINGS_PATH` | `/data/recordings` | 原始录像；Web 只读挂载 |
 | `MEDIA_CACHE_PATH` | `/data/media-cache` | 浏览器播放缓存与规范化 HLS |
 | `MODELS_PATH` | `/root/.cache` | ASR/嵌入模型 |
@@ -156,7 +152,7 @@ Worker 通过 MongoDB 单文档原子更新领取任务，避免多个容器抢�
 
 应用容器共享私有 Compose 网络，只有 `web` 与 `iptv-api` 发布宿主机端口。默认部署假设这些端口仅可从可信局域网或 VPN 访问，详见[安全政策](../.github/SECURITY.md)。
 
-`mongodb`、`mongot` 与其余 Worker 不发布端口，只通过 Compose 网络通信。
+`mongodb` 与其余 Worker 不发布端口，只通过 Compose 网络通信。
 
 ## 相关文档
 

@@ -20,7 +20,7 @@ DEFAULTS = {
     "ASR_DEVICE": "cpu",
     "ASR_MAX_RETRIES": "2",
     "ASR_STALE_SECONDS": "600",
-    "MODEL_NO_PROXY": "localhost,127.0.0.1,mongodb,mongot",
+    "MODEL_NO_PROXY": "localhost,127.0.0.1,mongodb",
     "EMBEDDING_BACKEND": "none",
     "EMBEDDING_DIMENSIONS": "1024",
     "LLM_MAX_RETRIES": "2",

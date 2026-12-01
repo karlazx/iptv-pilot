@@ -43,6 +43,7 @@ from iptv_pilot.common.transcript import (
     search_segments,
     subtitles,
 )
+from iptv_pilot.extensions import load_host
 from iptv_pilot.push import settings as push_settings
 from iptv_pilot.push.providers import EmailProvider
 from iptv_pilot.recorder import encoding as recording_encoding
@@ -133,6 +134,17 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="IPTVPilot API", version=__version__, lifespan=lifespan)
 static_directory = Path(__file__).with_name("static")
 app.mount("/static", StaticFiles(directory=static_directory), name="static")
+
+_extensions = load_host()
+for _router in _extensions.routers:
+    app.include_router(_router)
+for _page in _extensions.pages:
+    app.mount(f"/extensions/{_page['id']}", StaticFiles(directory=_page["static_dir"]), name=f"extension-{_page['id']}")
+
+
+@app.get("/api/extensions/pages")
+def extension_pages() -> list[dict]:
+    return load_host().public_pages()
 
 _origins = [
     value.strip() for value in os.getenv("WEB_CORS_ORIGINS", "").split(",") if value.strip()
@@ -1244,33 +1256,7 @@ def search(q: str = Query(min_length=1), vector: bool = False) -> dict:
         ).limit(30)
     )
     vector_rows: list[dict] = []
-    vector_note = None
-    if vector:
-        try:
-            from iptv_pilot.common.embedding import embed_text
-
-            query_vector = embed_text(q, database)
-            if query_vector is None:
-                raise RuntimeError("EMBEDDING_BACKEND is disabled")
-            vector_rows = list(
-                database.transcripts.aggregate(
-                    [
-                        {
-                            "$vectorSearch": {
-                                "index": "transcript_vector",
-                                "path": "embedding",
-                                "queryVector": query_vector,
-                                "numCandidates": 100,
-                                "limit": 20,
-                            }
-                        },
-                        {"$set": {"score": {"$meta": "vectorSearchScore"}}},
-                        {"$unset": ["embedding", "segments"]},
-                    ]
-                )
-            )
-        except Exception as exc:
-            vector_note = str(exc)
+    vector_note = "向量检索已从公开核心移除，当前只提供关键词搜索" if vector else None
     return serialize(
         {
             "summaries": summary_rows,

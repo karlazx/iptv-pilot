@@ -20,7 +20,8 @@ Base URL：`http://YOUR_NAS_IP:${WEB_PORT}`。OpenAPI：`GET /docs`，健康检�
 | GET | `/api/summaries/latest?limit=10` | 最新摘要 |
 | GET | `/api/summaries?date=2026-08-12` | 某日摘要 |
 | GET | `/api/summaries/{id}` | 摘要与转录详情 |
-| GET | `/api/search?q=关键词&vector=false` | 摘要/转录搜索；`vector=true` 仅在安装并启用 embedding 后生效 |
+| GET | `/api/search?q=关键词` | 摘要与转录的关键词搜索。`vector=true` 不再执行向量检索 |
+| GET | `/api/extensions/pages` | 已安装扩展的页面清单；未安装扩展时为空 |
 | POST | `/api/subscriptions` | 新建订阅 |
 | GET | `/api/subscriptions` | 订阅列表 |
 | PATCH | `/api/subscriptions/{id}` | 修改订阅 |

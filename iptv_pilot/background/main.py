@@ -100,6 +100,16 @@ def jobs(database):
         available["watch"] = (match_watch, interval)
         available["watch-delivery"] = (send_watch, interval)
         available["watch-evidence"] = (save_evidence, interval)
+    from iptv_pilot.extensions import load_host
+
+    for name, run, interval in load_host().workers:
+        if name in available:
+            raise RuntimeError(f"extension worker duplicates built-in job {name}")
+
+        def bound(run=run):
+            return run(database)
+
+        available[name] = (bound, interval)
     return available
 
 

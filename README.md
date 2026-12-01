@@ -41,7 +41,7 @@ cp .env.example .env
 
 编辑 `.env`，至少完成以下配置：
 
-1. 替换 `IPTV_DB_PASSWORD`、`MONGOT_PASSWORD`，并同步修改 `MONGODB_URI` 中的密码。
+1. 替换 `IPTV_DB_PASSWORD`，并同步修改 `MONGODB_URI` 中的密码。
 2. 将所有 `/nas/iptv/...` 存储路径改为主机上的实际目录。
 3. 配置 LLM 服务；仅做本地功能检查时可保留默认的 `LLM_PROVIDER=mock`。
 

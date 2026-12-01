@@ -31,14 +31,7 @@ COMPOSE_PROFILES=compact,ai
 `BACKGROUND_JOBS` 可选择后台任务；原本没有运行源同步的部署，应保持不启用 `channel-sync`。
 M3U 和 XMLTV 地址由部署者提供，外部 EPG 源不要求内置 iptv-api。
 
-向量搜索默认关闭，关键词搜索继续使用 MongoDB。
-需要向量搜索时，同时启用向量生成后端、搜索配置文件和 profile：
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.search.yml --profile search up -d
-```
-
-停用搜索时先恢复核心 MongoDB 配置，重启 MongoDB 后再停止 mongot，保留搜索数据卷。
+公开核心的节目搜索使用 MongoDB 关键词匹配。向量检索不在公开核心中。
 
 ## 定向升级
 

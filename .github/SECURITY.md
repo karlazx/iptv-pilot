@@ -14,7 +14,7 @@
 
 IPTVPilot 只面向可信内网。默认部署没有针对公网直接暴露进行加固，使用的是单一可选 Bearer Token，而不是用户账户或基于角色的权限系统。
 
-- 不要将 5190、5181、MongoDB 或 MongoDB Search 端口直接暴露到公网。
+- 不要将 5190、5181 或 MongoDB 端口直接暴露到公网。
 - 远程访问优先使用 VPN；否则应配置 HTTPS 反向代理和高强度 `WEB_API_TOKEN`。
 - 原生录像播放和部分媒体路径尚未全部支持 Bearer Header 或统一的短期签名 URL。
 - 所有直播、订阅、EPG、LLM、SMTP 和代理地址都应视为可信配置。

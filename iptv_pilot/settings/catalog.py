@@ -452,7 +452,7 @@ OUTBOUND_PROXY_KEY = "outbound_proxy"
 def _proxy_defaults() -> dict[str, Any]:
     shared = store.env_str("HTTP_PROXY", "") or store.env_str("MODEL_HTTP_PROXY", "")
     https = store.env_str("HTTPS_PROXY", "") or shared
-    no_proxy = store.env_str("NO_PROXY", "") or store.env_str("MODEL_NO_PROXY", "localhost,127.0.0.1,mongodb,mongot")
+    no_proxy = store.env_str("NO_PROXY", "") or store.env_str("MODEL_NO_PROXY", "localhost,127.0.0.1,mongodb")
     return {"http_proxy": shared, "https_proxy": https, "no_proxy": no_proxy}
 
 
