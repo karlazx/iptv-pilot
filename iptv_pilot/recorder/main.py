@@ -25,6 +25,8 @@ from iptv_pilot.watch import enabled as watch_enabled
 logger = logging.getLogger(__name__)
 RECORDING_ROOT = Path("/data/recordings")
 WORKER_ID = f"{socket.gethostname()}:{os.getpid()}"
+IN_PLACE_RETRY_DELAY = 3
+IN_PLACE_SWITCH_DELAY = 2
 
 
 def safe_name(value: str) -> str:
@@ -297,13 +299,19 @@ def _mark_partial_if_late(database, recording: dict, now: datetime, claim_id: st
     scheduled_start = recording.get("scheduled_start")
     if not scheduled_start:
         return
-    scheduled_late = max(0, int((now-scheduled_start).total_seconds()))
     starts = [p["started_at"] for p in recording.get("recording_parts", []) if p.get("started_at")]
+    if recording.get("first_capture_started_at"):
+        starts.append(recording["first_capture_started_at"])
     first_capture = min(starts, default=now)
-    missing_head = max(0, int((first_capture-recording.get("start_time", scheduled_start)).total_seconds()))
-    values = {"schedule_late_seconds": scheduled_late, "missing_head_seconds": missing_head,
-              "missed_seconds": scheduled_late,
-              "partial": bool(recording.get("recording_parts") or missing_head > 5)}
+    scheduled_late = max(0, int((first_capture - scheduled_start).total_seconds()))
+    missing_head = max(0, int((first_capture - recording.get("start_time", scheduled_start)).total_seconds()))
+    values = {
+        "first_capture_started_at": first_capture,
+        "schedule_late_seconds": scheduled_late,
+        "missing_head_seconds": missing_head,
+        "missed_seconds": scheduled_late,
+        "partial": bool(recording.get("recording_parts") or missing_head > 5),
+    }
     database.recordings.update_one(
         {"_id": recording["_id"], "claim_id": claim_id},
         {"$set": values},
@@ -575,31 +583,128 @@ def process_recording(database, recording: dict) -> None:
         from iptv_pilot.recorder.partials import part_metadata, report_source, save_partial
 
         attempt_start = [now]
+        in_place_round = 0
+        window_total = recording.get("window_seconds")
+        if window_total is None:
+            start = recording.get("scheduled_start")
+            if start:
+                window_total = (scheduled_end - start).total_seconds()
 
         def preserve(path, method):
+            nonlocal observer
             if observer:
                 observer.finish(False)
-            save_partial(database, recording, path, attempt_start[0], method)
+                observer = None
+            tag = f"{method}:{in_place_round}" if in_place_round else method
+            save_partial(database, recording, path, attempt_start[0], tag)
             try:
                 report_source(database, recording, False)
             except Exception:
                 logger.warning("source recording health update deferred")
             attempt_start[0] = datetime.now(UTC)
 
-        capture_method = capture_stream(source["url"], temporary_path, scheduled_end, on_partial=preserve)
-        if observer:
+        while True:
             try:
-                observer.finish(True)
-            except Exception:
-                logger.warning("live ASR seal failed; recording continues", exc_info=True)
-                database.recordings.update_one({"_id": recording["_id"], "claim_id": claim_id},
-                                               {"$set": {"live_state": "fallback"}})
-        size = temporary_path.stat().st_size
-        minimum = int(load_recording_runtime(database)["min_bytes"])
-        if size < minimum:
-            raise RuntimeError(f"recording too small: {size} bytes")
-        requested = max(1, int((scheduled_end-attempt_start[0]).total_seconds()))
-        actual_duration = _validate_captured_duration(temporary_path, requested, database)
+                temporary_path.unlink(missing_ok=True)
+                capture_method = capture_stream(source["url"], temporary_path, scheduled_end, on_partial=preserve)
+                if observer:
+                    try:
+                        observer.finish(True)
+                    except Exception:
+                        logger.warning("live ASR seal failed; recording continues", exc_info=True)
+                        database.recordings.update_one({"_id": recording["_id"], "claim_id": claim_id},
+                                                       {"$set": {"live_state": "fallback"}})
+                    observer = None
+                size = temporary_path.stat().st_size
+                minimum = int(load_recording_runtime(database)["min_bytes"])
+                if size < minimum:
+                    raise RuntimeError(f"recording too small: {size} bytes")
+                requested = max(1, int((scheduled_end - attempt_start[0]).total_seconds()))
+                actual_duration = _validate_captured_duration(temporary_path, requested, database)
+                break
+            except Exception as exc:
+                if observer:
+                    try:
+                        observer.finish(False)
+                    except Exception:
+                        logger.warning("live ASR abort failed", exc_info=True)
+                    observer = None
+                try:
+                    tag = f"interrupted:{in_place_round}" if in_place_round else "interrupted"
+                    save_partial(database, recording, temporary_path, attempt_start[0], tag)
+                except Exception:
+                    logger.warning("could not register partial recording; artifact retained", exc_info=True)
+                temporary_path.unlink(missing_ok=True)
+                if not isinstance(exc, OSError):
+                    try:
+                        report_source(database, recording, False)
+                    except Exception:
+                        logger.warning("source recording health update deferred")
+
+                still_owned = database.recordings.find_one({"_id": recording["_id"], "claim_id": claim_id}, {"_id": 1})
+                remaining = (scheduled_end - datetime.now(UTC)).total_seconds()
+                needed = max(min_window_seconds(database), (window_total or 0) * retry_min_fraction(database))
+                if not still_owned or remaining <= needed:
+                    raise
+
+                attempts_on_source = int(recording.get("source_attempts", 0)) + 1
+                switches = int(recording.get("source_switches", 0))
+                retry_count = int(recording.get("retry_count", 0)) + 1
+                maximum = int(load_recording_runtime(database)["max_retries"])
+                tried = list(recording.get("tried_source_ids") or [])
+                if recording.get("source_id") and str(recording["source_id"]) not in tried:
+                    tried.append(str(recording["source_id"]))
+
+                switch_to = None
+                budget_left = attempts_on_source <= same_source_retries(database)
+                if not budget_left and switches < max_source_switches(database):
+                    switch_to = _next_recording_source(database, recording)
+                    budget_left = switch_to is not None
+                if budget_left and (retry_count + switches) > maximum + max_source_switches(database):
+                    budget_left = False
+                if not budget_left:
+                    raise
+
+                in_place_round += 1
+                if switch_to is not None:
+                    source = switch_to
+                    patch = {
+                        "source_id": switch_to.get("source_id"),
+                        "source_url": switch_to["url"],
+                        "source_kind": switch_to.get("kind"),
+                        "source_attempts": 0,
+                        "source_switches": switches + 1,
+                        "tried_source_ids": tried,
+                        "source_switched_at": datetime.now(UTC),
+                        "source_switched_reason": str(exc)[:200],
+                        "retry_count": 0,
+                    }
+                    recording.update(patch)
+                    database.recordings.update_one({"_id": recording["_id"], "claim_id": claim_id}, {"$set": patch})
+                    logger.warning(
+                        "in-place source switch id=%s switch=%s/%s to source=%s",
+                        recording["_id"],
+                        switches + 1,
+                        max_source_switches(database),
+                        switch_to.get("source_id") or switch_to["url"][:60],
+                    )
+                    if IN_PLACE_SWITCH_DELAY > 0:
+                        time.sleep(IN_PLACE_SWITCH_DELAY)
+                else:
+                    patch = {"source_attempts": attempts_on_source, "retry_count": retry_count, "tried_source_ids": tried}
+                    recording.update(patch)
+                    database.recordings.update_one({"_id": recording["_id"], "claim_id": claim_id}, {"$set": patch})
+                    logger.warning(
+                        "in-place source retry id=%s attempt=%s/%s error=%s",
+                        recording["_id"],
+                        attempts_on_source,
+                        same_source_retries(database),
+                        str(exc)[:160],
+                    )
+                    if IN_PLACE_RETRY_DELAY > 0:
+                        time.sleep(IN_PLACE_RETRY_DELAY)
+                attempt_start[0] = datetime.now(UTC)
+
         epg_suspect = False if recording.get("recording_parts") else _epg_deviation_suspect(recording, temporary_path)
         temporary_path.replace(output_path)
         latest = database.recordings.find_one({"_id": recording["_id"], "claim_id": claim_id}, {"recording_parts": 1})

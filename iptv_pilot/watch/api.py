@@ -32,9 +32,10 @@ def router(get_database, serialize, object_id, *, recording_playback=None):
         db = database()
         capture = db.watch_runtime.find_one(
             {"_id": "capture", "lease_until": {"$gt": now}},
-            {"_id": 0, "state": 1, "channel_id": 1, "updated_at": 1},
+            {"_id": 0, "state": 1, "channel_id": 1, "channels": 1, "updated_at": 1},
         )
-        capture = capture or {"state": "offline"}
+        capture = capture or {"state": "offline", "channels": []}
+        storage_cfg = load(db)
         runtime = None
         if capture["state"] == "reuse_recording":
             row = db.recordings.find_one({"channel_id": capture["channel_id"], "status": "recording"},
@@ -62,6 +63,7 @@ def router(get_database, serialize, object_id, *, recording_playback=None):
                           "state": "asr_queue_full" if row.get("asr_reason") == "asr_queue_full" else "asr_gap"})
         gaps = sorted(spans, key=lambda item: item["through"], reverse=True)[:12]
         return serialize({"enabled": True, "capture": capture, "runtime": runtime, "coverage_gaps": gaps,
+                          "max_concurrent_channels": storage_cfg.max_concurrent_channels,
                           "cache_bytes": cache.get("bytes", 0), "evidence_bytes": usage.get("bytes", 0),
                           "queue_lag_seconds": max(0, int((now - oldest["end_at"]).total_seconds())) if oldest else 0})
 
@@ -98,10 +100,15 @@ def router(get_database, serialize, object_id, *, recording_playback=None):
             if len(ids) != len(terms) or any(term.get("channel_id") not in (None, rule["channel_id"]) for term in terms):
                 raise HTTPException(422, "词条不存在或不适用于此频道")
             others = db.watch_rules.find({"enabled": True, "_id": {"$ne": rule_id}}, session=session)
-            overlap = conflict(rule, others, now)
+            max_concurrent = load(db).max_concurrent_channels
+            overlap = conflict(rule, others, now, max_concurrent=max_concurrent)
             if overlap:
                 same_channel = overlap["channel_id"] == rule["channel_id"]
-                detail = "同频道的重叠规则需要使用相同转写语言" if same_channel else "与其他频道的监测时段重叠"
+                detail = (
+                    "同频道的重叠规则需要使用相同转写语言"
+                    if same_channel
+                    else f"同时段并发监测频道数超过上限（当前 {max_concurrent} 路）"
+                )
                 raise HTTPException(409, f"{detail}（{overlap['name']}）")
             match_fields = ("channel_id", "time_rule", "keywords", "term_ids", "exclude", "enabled", "language")
             changed = current is None or any(current.get(key) != rule[key] for key in match_fields)

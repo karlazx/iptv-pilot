@@ -1,4 +1,4 @@
-"""Own one independent capture and yield its connection to scheduled recordings."""
+"""Own bounded independent captures and yield connections to scheduled recordings."""
 
 import csv
 import logging
@@ -33,6 +33,7 @@ LEASE = timedelta(seconds=15)
 RECORDING_LEAD = timedelta(seconds=10)
 SOURCE_RETRY = timedelta(seconds=8)
 SEGMENT_SECONDS = 15
+QUEUE_PER_CHANNEL = 16
 
 
 @dataclass(frozen=True)
@@ -42,41 +43,82 @@ class Plan:
     language: str | None = None
 
 
-def capture_plan(database, now):
-    active = [rule for rule in database.watch_rules.find({"enabled": True}).sort("_id", 1)
-              if active_at(rule, now) and rule["match_since"] <= now]
-    if not active:
-        return Plan("idle")
-    rule = active[0]
-    channel = rule["channel_id"]
-    if is_draining(database, "recorder"):
-        return Plan("paused_maintenance", channel)
-    observed = database.recordings.find_one({"status": "recording", "channel_id": channel},
-        {"asr_enabled": 1, "live_asr_enabled": 1, "live_state": 1, "live_epoch": 1, "claim_id": 1},
-        sort=[("recording_started_at", -1)])
-    if observed:
-        reusing = (load_live_analysis(database)["live_asr_enabled"] and observed.get("asr_enabled", True)
-                   and observed.get("live_asr_enabled", True) and observed.get("live_state") == "streaming"
-                   and observed.get("live_epoch") == observed.get("claim_id") and observed.get("live_epoch")
-                   and not is_draining(database, "asr"))
-        return Plan("reuse_recording" if reusing else "recording_without_live_asr", channel)
+def capture_plans(database, now, limit=None) -> list[Plan]:
+    """Return up to ``limit`` per-channel watch capture plans for active rules."""
+    cap = max(1, int(limit if limit is not None else load(database).max_concurrent_channels))
+    active_by_channel: list[dict] = []
+    seen: set[str] = set()
+    for rule in database.watch_rules.find({"enabled": True}).sort("_id", 1):
+        if not (active_at(rule, now) and rule["match_since"] <= now):
+            continue
+        channel = rule["channel_id"]
+        if channel in seen:
+            continue
+        seen.add(channel)
+        active_by_channel.append(rule)
+        if len(active_by_channel) >= cap:
+            break
+    if not active_by_channel:
+        return [Plan("idle")]
 
+    draining_recorder = is_draining(database, "recorder")
+    draining_asr = is_draining(database, "asr")
+    live_asr_enabled = load_live_analysis(database)["live_asr_enabled"]
     upcoming = now + RECORDING_LEAD
-    if database.recordings.find_one({"$or": [
+    any_recording = bool(database.recordings.find_one({"$or": [
         {"status": "recording"},
         {"status": "queued", "scheduled_start": {"$lte": upcoming},
          "$or": [{"next_attempt_at": None}, {"next_attempt_at": {"$lte": upcoming}}],
          "$expr": {"$gt": [{"$ifNull": ["$scheduled_end", "$end_time"]}, now]}},
-    ]}, {"_id": 1}):
-        return Plan("paused_recording_priority", channel)
-    if is_draining(database, "asr"):
-        return Plan("paused_asr", channel)
-    limit = now - timedelta(seconds=90)
-    if (database.live_chunks.find_one({"state": "ready", "created_at": {"$lt": limit}}, {"_id": 1})
-            or database.recordings.find_one({"status": "completed", "asr_enabled": {"$ne": False},
-                                             "completed_at": {"$lt": limit}}, {"_id": 1})):
-        return Plan("paused_asr_backlog", channel)
-    return Plan("independent", channel, rule["language"])
+    ]}, {"_id": 1}))
+    limit_ts = now - timedelta(seconds=90)
+    asr_backlog = bool(
+        database.live_chunks.find_one({"state": "ready", "created_at": {"$lt": limit_ts}}, {"_id": 1})
+        or database.recordings.find_one(
+            {"status": "completed", "asr_enabled": {"$ne": False}, "completed_at": {"$lt": limit_ts}},
+            {"_id": 1},
+        )
+    )
+
+    plans: list[Plan] = []
+    for rule in active_by_channel:
+        channel = rule["channel_id"]
+        if draining_recorder:
+            plans.append(Plan("paused_maintenance", channel))
+            continue
+        observed = database.recordings.find_one(
+            {"status": "recording", "channel_id": channel},
+            {"asr_enabled": 1, "live_asr_enabled": 1, "live_state": 1, "live_epoch": 1, "claim_id": 1},
+            sort=[("recording_started_at", -1)],
+        )
+        if observed:
+            reusing = (
+                live_asr_enabled
+                and observed.get("asr_enabled", True)
+                and observed.get("live_asr_enabled", True)
+                and observed.get("live_state") == "streaming"
+                and observed.get("live_epoch") == observed.get("claim_id")
+                and observed.get("live_epoch")
+                and not draining_asr
+            )
+            plans.append(Plan("reuse_recording" if reusing else "recording_without_live_asr", channel))
+            continue
+        if any_recording:
+            plans.append(Plan("paused_recording_priority", channel))
+            continue
+        if draining_asr:
+            plans.append(Plan("paused_asr", channel))
+            continue
+        if asr_backlog:
+            plans.append(Plan("paused_asr_backlog", channel))
+            continue
+        plans.append(Plan("independent", channel, rule["language"]))
+    return plans
+
+
+def capture_plan(database, now) -> Plan:
+    """Backward-compatible helper returning the primary channel plan."""
+    return capture_plans(database, now, limit=1)[0]
 
 
 def segment_rows(directory, offset=0):
@@ -141,14 +183,13 @@ class Collector:
         self.binary = binary
         self.root = root.resolve()
         self.token = uuid4().hex
-        self.stream = None
-        self.plan = None
-        self.retry_after = datetime.min.replace(tzinfo=UTC)
-        self.asr_resume_after = self.retry_after
+        self.streams: dict[str, Stream] = {}
+        self.plans: dict[str, Plan] = {}
+        self.retry_after: dict[str, datetime] = {}
+        self.failed_sources: dict[str, set[str]] = {}
+        self.coverages: dict[str, tuple[tuple[str, str | None], str]] = {}
+        self.asr_resume_after = datetime.min.replace(tzinfo=UTC)
         self.disk_paused = False
-        self.failed_channel = None
-        self.failed_sources = set()
-        self.coverage = None
 
     def owner(self, now):
         return {"_id": "capture", "owner": self.token, "lease_until": {"$gt": now}}
@@ -162,25 +203,42 @@ class Collector:
             ],
         }, {"$set": {"owner": self.token, "lease_until": now + LEASE}}).matched_count == 1
 
-    def status(self, plan, now):
+    def status_many(self, plans: list[Plan], now):
+        primary = plans[0] if plans else Plan("idle")
+        channels_payload = [
+            {"channel_id": p.channel_id, "state": p.state}
+            for p in plans if p.channel_id
+        ]
         changed = self.db.watch_runtime.update_one(self.owner(now), {"$set": {
-            "state": plan.state, "channel_id": plan.channel_id, "updated_at": now,
+            "state": primary.state,
+            "channel_id": primary.channel_id,
+            "channels": channels_payload,
+            "updated_at": now,
         }})
         if not changed.matched_count:
             return
-        if plan.state == "idle":
-            self.coverage = None
-            return
-        label = (plan.state, plan.channel_id)
-        if not self.coverage or self.coverage[0] != label:
-            self.coverage = (label, uuid4().hex)
-        self.db.watch_coverage.update_one({"_id": self.coverage[1]}, {"$set": {
-            "state": plan.state, "channel_id": plan.channel_id, "through": now,
-            "expires_at": now + timedelta(days=7),
-        }, "$setOnInsert": {"start_at": now}}, upsert=True)
+        active_channels = {p.channel_id for p in plans if p.channel_id and p.state != "idle"}
+        for stale_ch in list(self.coverages):
+            if stale_ch not in active_channels:
+                self.coverages.pop(stale_ch, None)
+        for plan in plans:
+            if plan.state == "idle" or not plan.channel_id:
+                continue
+            label = (plan.state, plan.channel_id)
+            current = self.coverages.get(plan.channel_id)
+            if not current or current[0] != label:
+                current = (label, uuid4().hex)
+                self.coverages[plan.channel_id] = current
+            self.db.watch_coverage.update_one({"_id": current[1]}, {"$set": {
+                "state": plan.state, "channel_id": plan.channel_id, "through": now,
+                "expires_at": now + timedelta(days=7),
+            }, "$setOnInsert": {"start_at": now}}, upsert=True)
 
-    def publish(self):
-        stream = self.stream
+    def publish(self, channel_id: str, max_queue: int = MAX_QUEUE):
+        stream = self.streams.get(channel_id)
+        plan = self.plans.get(channel_id)
+        if not stream or not plan:
+            return
         for position, seq, path, first, last, size in segment_rows(stream.directory, stream.index_offset):
             def write(session):
                 # A successful write to the owner document fences this transaction
@@ -193,15 +251,15 @@ class Collector:
                 backlog = self.db.watch_segments.count_documents({
                     "asr_state": {"$in": ["ready", "processing"]},
                     "end_at": {"$gte": now - timedelta(minutes=5)},
-                }, limit=MAX_QUEUE, session=session)
+                }, limit=max_queue, session=session)
                 self.db.watch_segments.update_one({"_id": f"{stream.epoch}:{seq}"}, {"$setOnInsert": {
-                    "epoch": stream.epoch, "seq": seq, "channel_id": self.plan.channel_id,
-                    "language": self.plan.language, "relative_path": path.relative_to(self.root).as_posix(),
+                    "epoch": stream.epoch, "seq": seq, "channel_id": plan.channel_id,
+                    "language": plan.language, "relative_path": path.relative_to(self.root).as_posix(),
                     "start_at": stream.started_at + timedelta(seconds=first),
                     "end_at": stream.started_at + timedelta(seconds=last),
                     "media_start": first, "media_end": last, "size_bytes": size,
-                    "asr_state": "ready" if backlog < MAX_QUEUE else "gap",
-                    "asr_reason": None if backlog < MAX_QUEUE else "asr_queue_full", "asr_attempts": 0,
+                    "asr_state": "ready" if backlog < max_queue else "gap",
+                    "asr_reason": None if backlog < max_queue else "asr_queue_full", "asr_attempts": 0,
                 }}, upsert=True, session=session)
                 return True
 
@@ -212,22 +270,27 @@ class Collector:
             stream.highest_sequence = seq
             stream.index_offset = position
 
-    def finish(self, publish=False):
-        if self.stream:
-            stream = self.stream
-            try:
-                stream.stop()
-                if publish:
-                    self.publish()
-            finally:
-                self.stream = None
-                self.plan = None
-                if stream.child.poll() is not None:
-                    for path in stream.directory.glob("part-*.ts"):
-                        if int(path.stem[5:]) > stream.highest_sequence:
-                            path.unlink(missing_ok=True)
+    def finish_channel(self, channel_id: str, publish: bool = False, max_queue: int = MAX_QUEUE):
+        stream = self.streams.get(channel_id)
+        if not stream:
+            return
+        try:
+            stream.stop()
+            if publish:
+                self.publish(channel_id, max_queue=max_queue)
+        finally:
+            self.streams.pop(channel_id, None)
+            self.plans.pop(channel_id, None)
+            if stream.child.poll() is not None:
+                for path in stream.directory.glob("part-*.ts"):
+                    if int(path.stem[5:]) > stream.highest_sequence:
+                        path.unlink(missing_ok=True)
 
-    def trim(self, now, active_epoch):
+    def finish(self, publish: bool = False, max_queue: int = MAX_QUEUE):
+        for channel_id in list(self.streams):
+            self.finish_channel(channel_id, publish=publish, max_queue=max_queue)
+
+    def trim(self, now, active_epochs: set[str]):
         storage = load(self.db)
         cache_bytes = storage.cache_gib * GIB
         max_age = timedelta(minutes=storage.cache_minutes)
@@ -248,7 +311,7 @@ class Collector:
         for directory in self.root.iterdir():
             if (not directory.is_dir() or directory.is_symlink() or len(directory.name) != 32
                     or not all(char in "0123456789abcdef" for char in directory.name)
-                    or directory.name == active_epoch or directory.stat().st_mtime >= cutoff
+                    or directory.name in active_epochs or directory.stat().st_mtime >= cutoff
                     or self.db.watch_segments.find_one({"epoch": directory.name}, {"_id": 1})):
                 continue
             for path in directory.iterdir():
@@ -267,60 +330,113 @@ class Collector:
                 {"$unset": {"owner": "", "lease_until": ""}},
             )
             return
-        plan = capture_plan(self.db, now)
-        if plan.state == "paused_asr_backlog":
+
+        storage = load(self.db)
+        limit = storage.max_concurrent_channels
+        max_queue = max(MAX_QUEUE, QUEUE_PER_CHANNEL * limit)
+        raw_plans = capture_plans(self.db, now, limit=limit)
+
+        if any(p.state == "paused_asr_backlog" for p in raw_plans):
             self.asr_resume_after = now + timedelta(seconds=15)
-        elif plan.state == "independent" and now < self.asr_resume_after:
-            plan = Plan("paused_asr_backlog", plan.channel_id)
-        if self.stream and self.plan != plan:
-            self.finish(publish=True)
-        if self.stream and self.stream.child.poll() is not None:
-            self.failed_channel = self.plan.channel_id
-            self.failed_sources.add(self.stream.source_id)
-            self.finish(publish=True)
-            self.retry_after = now + SOURCE_RETRY
+        plans: list[Plan] = []
+        for p in raw_plans:
+            if p.state == "independent" and now < self.asr_resume_after:
+                plans.append(Plan("paused_asr_backlog", p.channel_id))
+            else:
+                plans.append(p)
+
+        desired_independent = {p.channel_id: p for p in plans if p.state == "independent" and p.channel_id}
+        # Stop streams that are no longer desired or whose plan changed.
+        for ch in list(self.streams):
+            if ch not in desired_independent or self.plans.get(ch) != desired_independent[ch]:
+                self.finish_channel(ch, publish=True, max_queue=max_queue)
+
+        # Detect exited child processes per channel.
+        for ch, stream in list(self.streams.items()):
+            if stream.child.poll() is not None:
+                self.failed_sources.setdefault(ch, set()).add(stream.source_id)
+                self.finish_channel(ch, publish=True, max_queue=max_queue)
+                self.retry_after[ch] = now + SOURCE_RETRY
+
+        # Clean failure state for channels no longer in any active plan.
+        planned_channels = {p.channel_id for p in plans if p.channel_id}
+        for stale in list(self.failed_sources):
+            if stale not in planned_channels:
+                self.failed_sources.pop(stale, None)
+                self.retry_after.pop(stale, None)
+
         free = shutil.disk_usage(self.root).free
         self.disk_paused = free <= RECORDING_RESERVE or (
             self.disk_paused and free <= RECORDING_RESERVE + GIB // 4)
-        if self.disk_paused or plan.state != "independent":
-            self.finish(publish=not self.disk_paused)
-            self.trim(now, None)
-            self.status(plan if plan.state != "independent" else Plan("paused_disk", plan.channel_id), now)
+        if self.disk_paused:
+            self.finish(publish=False, max_queue=max_queue)
+            self.trim(now, set())
+            reported = [
+                Plan("paused_disk", p.channel_id) if p.state == "independent" else p
+                for p in plans
+            ]
+            self.status_many(reported, now)
             return
-        if self.stream:
-            self.publish()
-        active_epoch = self.stream.epoch if self.stream else None
-        used, capacity = self.trim(now, active_epoch)
-        if self.stream:
-            unsealed = sum(path.stat().st_size for path in self.stream.directory.glob("part-*.ts")
-                           if int(path.stem[5:]) > self.stream.highest_sequence)
-            if used + unsealed >= capacity:
-                self.finish()
-                self.retry_after = now + SOURCE_RETRY
-                self.status(Plan("paused_cache_limit", plan.channel_id), now)
+
+        if not desired_independent:
+            self.finish(publish=True, max_queue=max_queue)
+            self.trim(now, set())
+            self.status_many(plans, now)
+            return
+
+        for ch in list(self.streams):
+            self.publish(ch, max_queue=max_queue)
+
+        active_epochs = {s.epoch for s in self.streams.values()}
+        used, capacity = self.trim(now, active_epochs)
+        unsealed = sum(
+            path.stat().st_size
+            for stream in self.streams.values()
+            for path in stream.directory.glob("part-*.ts")
+            if int(path.stem[5:]) > stream.highest_sequence
+        )
+        if used + unsealed >= capacity:
+            self.finish(publish=False, max_queue=max_queue)
+            for ch in desired_independent:
+                self.retry_after[ch] = now + SOURCE_RETRY
+            reported = [
+                Plan("paused_cache_limit", p.channel_id) if p.state == "independent" else p
+                for p in plans
+            ]
+            self.status_many(reported, now)
+            return
+
+        reported: list[Plan] = []
+        for plan in plans:
+            if plan.state != "independent" or not plan.channel_id:
+                reported.append(plan)
+                continue
+            ch = plan.channel_id
+            existing = self.streams.get(ch)
+            if existing:
+                state = "independent" if existing.highest_sequence >= 0 else "starting"
+                reported.append(Plan(state, ch))
+                continue
+            if now < self.retry_after.get(ch, datetime.min.replace(tzinfo=UTC)):
+                reported.append(Plan("source_retry", ch))
+                continue
+            channel = self.db.channels.find_one({"channel_id": ch})
+            sources = candidates(self.db, channel) if channel and channel.get("enabled", True) else []
+            if not sources:
+                reported.append(Plan("source_unavailable", ch))
+                continue
+            failed = self.failed_sources.setdefault(ch, set())
+            source = next((item for item in sources if item["source_id"] not in failed), None)
+            if source is None:
+                failed.clear()
+                source = sources[0]
+            if not self.renew(datetime.now(UTC)):
                 return
-            state = "independent" if self.stream.highest_sequence >= 0 else "starting"
-            self.status(Plan(state, plan.channel_id), now)
-            return
-        if now < self.retry_after:
-            self.status(Plan("source_retry", plan.channel_id), now)
-            return
-        channel = self.db.channels.find_one({"channel_id": plan.channel_id})
-        sources = candidates(self.db, channel) if channel and channel.get("enabled", True) else []
-        if not sources:
-            self.status(Plan("source_unavailable", plan.channel_id), now)
-            return
-        if plan.channel_id != self.failed_channel:
-            self.failed_sources.clear()
-        source = next((item for item in sources if item["source_id"] not in self.failed_sources), None)
-        if source is None:
-            self.failed_sources.clear()
-            source = sources[0]
-        if not self.renew(datetime.now(UTC)):
-            return
-        self.stream = Stream(self.binary, source, self.root / uuid4().hex)
-        self.plan = plan
-        self.status(Plan("starting", plan.channel_id), now)
+            self.streams[ch] = Stream(self.binary, source, self.root / uuid4().hex)
+            self.plans[ch] = plan
+            reported.append(Plan("starting", ch))
+
+        self.status_many(reported, now)
 
     def run(self, stop):
         self.root.mkdir(parents=True, exist_ok=True)
@@ -344,7 +460,7 @@ class Collector:
             self.finish()
             self.db.watch_runtime.update_one({"_id": "capture", "owner": self.token}, {"$unset": {
                 "owner": "", "lease_until": "",
-            }, "$set": {"state": "stopped", "updated_at": datetime.now(UTC)}})
+            }, "$set": {"state": "stopped", "channels": [], "updated_at": datetime.now(UTC)}})
 
 
 def run(database, resolve_binary, stop):
