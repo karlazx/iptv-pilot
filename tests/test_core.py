@@ -52,6 +52,7 @@ def test_mock_summary_shape():
     summary = MockProvider().summarize("hello")
     validate_summary(summary)
     assert summary["key_points"]
+    assert MockProvider().complete_json("sys", {"hello": 1}) == {"mock": True}
 
 
 def test_safe_name():

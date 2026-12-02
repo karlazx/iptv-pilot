@@ -16,6 +16,25 @@ class LLMProvider(ABC):
     def summarize(self, transcript: str) -> dict:
         raise NotImplementedError
 
+    def complete_json(self, system_prompt: str, payload: dict | str, *, temperature: float = 0.2) -> dict:
+        """Send a system prompt and payload and return a parsed JSON object."""
+        raise NotImplementedError
+
+
+def _parse_json_object(content: str) -> dict:
+    text = (content or "").strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    parsed = json.loads(text or "{}")
+    if not isinstance(parsed, dict):
+        raise ValueError("LLM response must be a JSON object")
+    return parsed
+
 
 class OpenAICompatibleProvider(LLMProvider):
     def __init__(self, api_key: str, base_url: str | None, model: str, *, reasoning_effort: str | None = None, timeout: float = 90):
@@ -33,6 +52,20 @@ class OpenAICompatibleProvider(LLMProvider):
         )
         self.model = model
 
+    def complete_json(self, system_prompt: str, payload: dict | str, *, temperature: float = 0.2) -> dict:
+        content = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
+        response = self.client.chat.completions.create(
+            model=self.model,
+            temperature=temperature,
+            response_format={"type": "json_object"},
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": content},
+            ],
+            **({"reasoning_effort": self.reasoning_effort} if self.reasoning_effort else {}),
+        )
+        return _parse_json_object(response.choices[0].message.content or "{}")
+
     def summarize(self, transcript: str) -> dict:
         return self._summarize(transcript, SYSTEM_PROMPT)
 
@@ -41,18 +74,7 @@ class OpenAICompatibleProvider(LLMProvider):
         return self._summarize(json.dumps(payload, ensure_ascii=False), prompt)
 
     def _summarize(self, transcript: str, prompt: str) -> dict:
-        response = self.client.chat.completions.create(
-            model=self.model,
-            temperature=0.2,
-            response_format={"type": "json_object"},
-            messages=[
-                {"role": "system", "content": prompt},
-                {"role": "user", "content": transcript},
-            ],
-            **({"reasoning_effort": self.reasoning_effort} if self.reasoning_effort else {}),
-        )
-        content = response.choices[0].message.content or "{}"
-        result = json.loads(content)
+        result = self.complete_json(prompt, transcript, temperature=0.2)
         if "follow_up" in result:
             follow_up = result["follow_up"]
             if follow_up is None:
@@ -64,6 +86,10 @@ class OpenAICompatibleProvider(LLMProvider):
 
 
 class MockProvider(LLMProvider):
+    def complete_json(self, system_prompt: str, payload: dict | str, *, temperature: float = 0.2) -> dict:
+        del system_prompt, payload, temperature
+        return {"mock": True}
+
     def summarize_grounded(self, payload: dict) -> dict:
         source = payload["segments"][0] if payload["segments"] else {"id": "", "text": ""}
         result = self.summarize(source["text"])
