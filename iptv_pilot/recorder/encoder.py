@@ -4,6 +4,10 @@ The recorder captures MPEG-TS and this worker can publish H.264/AAC MP4 while
 ASR continues reading its immutable source. Original retirement waits for ASR
 to finish and for cross-process reader leases to drain.
 
+Supports Intel VAAPI hardware transcoding (full HW decode+scale+encode with
+automatic fallback to SW decode + VAAPI encode and bounded-thread CPU libx264),
+off-peak schedule windows, POSIX nice deprioritization, and anti-bloat guards.
+
 Claiming uses the same fencing pattern as the recorder: a ``claim_id`` guards
 every terminal update, and a stale ``encode_heartbeat_at`` lets another worker
 take over if this one dies mid-transcode.
@@ -29,11 +33,19 @@ from pymongo import ReturnDocument
 from iptv_pilot.common.db import configure_logging, connect_database
 from iptv_pilot.common.ffmpeg import ffmpeg_environment
 from iptv_pilot.common.media_refs import MediaReader, reap_originals
-from iptv_pilot.recorder.encoding import load_settings
+from iptv_pilot.recorder.encoding import (
+    DEFAULT_CPU_THREADS,
+    DEFAULT_NICE,
+    DEFAULT_VAAPI_DEVICE,
+    encode_window_label,
+    in_encode_window,
+    load_settings,
+)
 from iptv_pilot.settings import load_recording_runtime
 
 logger = logging.getLogger(__name__)
 WORKER_ID = f"{socket.gethostname()}:{os.getpid()}"
+_VAAPI_PROBE_CACHE: dict[tuple[str, str], bool] = {}
 
 
 def _env_int(name: str, default: int, minimum: int = 1, maximum: int | None = None) -> int:
@@ -61,18 +73,246 @@ def _ffmpeg_executable() -> str:
     configured = os.getenv("FFMPEG_BIN", "auto").strip()
     if configured not in {"", "auto"}:
         return configured
+    system_ffmpeg = shutil.which("ffmpeg")
+    if system_ffmpeg:
+        return system_ffmpeg
     import imageio_ffmpeg
 
     return imageio_ffmpeg.get_ffmpeg_exe()
 
 
-def encode_command(source: Path, output: Path, settings: dict) -> list[str]:
+def _vaapi_available(executable: str, device: str) -> bool:
+    key = (executable, device)
+    cached = _VAAPI_PROBE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    if not device or not os.path.exists(device) or not os.access(device, os.R_OK | os.W_OK):
+        _VAAPI_PROBE_CACHE[key] = False
+        return False
+    try:
+        completed = subprocess.run(
+            [executable, "-hide_banner", "-encoders"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            env=ffmpeg_environment(executable),
+        )
+        available = completed.returncode == 0 and "h264_vaapi" in (completed.stdout or "")
+    except Exception:
+        available = False
+    _VAAPI_PROBE_CACHE[key] = available
+    return available
+
+
+def resolve_encode_modes(settings: dict, executable: str | None = None) -> list[str]:
+    """Return ordered transcode modes to attempt for a job."""
+    backend = str(settings.get("backend") or "auto").strip().lower()
+    if backend == "cpu":
+        return ["cpu"]
+    exe = executable or _ffmpeg_executable()
+    device = str(settings.get("vaapi_device") or DEFAULT_VAAPI_DEVICE).strip()
+    if _vaapi_available(exe, device):
+        return ["vaapi_full", "vaapi_swdec", "cpu"]
+    if backend == "vaapi":
+        logger.warning(
+            "VAAPI backend requested but unavailable (device=%s ffmpeg=%s); falling back to CPU",
+            device,
+            exe,
+        )
+    return ["cpu"]
+
+
+def _cpu_threads_from(settings: dict) -> int:
+    raw = settings.get("cpu_threads")
+    if raw is None:
+        return DEFAULT_CPU_THREADS
+    try:
+        return max(0, min(16, int(raw)))
+    except (TypeError, ValueError):
+        return DEFAULT_CPU_THREADS
+
+
+def _nice_from(settings: dict) -> int:
+    raw = settings.get("nice")
+    if raw is None:
+        return DEFAULT_NICE
+    try:
+        return max(0, min(19, int(raw)))
+    except (TypeError, ValueError):
+        return DEFAULT_NICE
+
+
+def _nice_preexec(nice_value: int):
+    if nice_value <= 0 or not hasattr(os, "nice"):
+        return None
+
+    def _apply() -> None:
+        try:
+            os.nice(nice_value)
+        except OSError:
+            pass
+
+    return _apply
+
+
+def encode_command(source: Path, output: Path, settings: dict, *, mode: str = "cpu") -> list[str]:
     """Build the ffmpeg command for a capped-resolution MP4 rewrite.
 
     Audio is always re-encoded to AAC: IPTV transport streams commonly carry
     MP2 audio, which cannot be muxed into MP4.
     """
+    exe = _ffmpeg_executable()
+    height = int(settings.get("height") or 0)
+    crf = int(settings.get("crf") or 26)
+    threads = _cpu_threads_from(settings)
+    device = str(settings.get("vaapi_device") or DEFAULT_VAAPI_DEVICE).strip()
+
+    if mode == "vaapi_full":
+        vf = f"scale_vaapi=w=-2:h=min({height}\\,ih):format=nv12" if height > 0 else "scale_vaapi=format=nv12"
+        return [
+            exe,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-y",
+            "-hwaccel",
+            "vaapi",
+            "-hwaccel_device",
+            device,
+            "-hwaccel_output_format",
+            "vaapi",
+            "-i",
+            str(source),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0?",
+            "-vf",
+            vf,
+            "-c:v",
+            "h264_vaapi",
+            "-rc_mode",
+            "CQP",
+            "-qp",
+            str(crf),
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-max_muxing_queue_size",
+            "4096",
+            "-movflags",
+            "+faststart",
+            "-f",
+            "mp4",
+            str(output),
+        ]
+
+    if mode == "vaapi_swdec":
+        vf = (
+            f"format=nv12,hwupload,scale_vaapi=w=-2:h=min({height}\\,ih):format=nv12"
+            if height > 0
+            else "format=nv12,hwupload"
+        )
+        command = [
+            exe,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-y",
+            "-vaapi_device",
+            device,
+        ]
+        if threads > 0:
+            command += ["-threads", str(threads)]
+        command += [
+            "-i",
+            str(source),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0?",
+            "-vf",
+            vf,
+            "-c:v",
+            "h264_vaapi",
+            "-rc_mode",
+            "CQP",
+            "-qp",
+            str(crf),
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-max_muxing_queue_size",
+            "4096",
+            "-movflags",
+            "+faststart",
+            "-f",
+            "mp4",
+            str(output),
+        ]
+        return command
+
     command = [
+        exe,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-y",
+    ]
+    if threads > 0:
+        command += ["-threads", str(threads)]
+    command += [
+        "-i",
+        str(source),
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a:0?",
+    ]
+    if height > 0:
+        # -2 keeps the width even (required by yuv420p). `min(...,ih)` caps the
+        # height without upscaling SD channels, which would only cost bitrate.
+        # The comma is escaped because ffmpeg parses the filtergraph itself.
+        command += ["-vf", f"scale=-2:min({height}\\,ih)"]
+    command += [
+        "-c:v",
+        "libx264",
+    ]
+    if threads > 0:
+        # Output-side -threads bounds libx264 worker threads; input-side only
+        # bounds decoding.
+        command += ["-threads", str(threads)]
+    command += [
+        "-preset",
+        settings.get("preset") or "veryfast",
+        "-crf",
+        str(crf),
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        # IPTV transport streams often interleave badly damaged packets; ffmpeg
+        # aborts with "Too many packets buffered for output stream" unless the
+        # muxing queue is allowed to grow.
+        "-max_muxing_queue_size",
+        "4096",
+        "-movflags",
+        "+faststart",
+        "-f",
+        "mp4",
+        str(output),
+    ]
+    return command
+
+
+def remux_command(source: Path, output: Path) -> list[str]:
+    """Copy video untouched and re-encode audio to AAC for browser MP4 playback."""
+    return [
         _ffmpeg_executable(),
         "-hide_banner",
         "-loglevel",
@@ -85,28 +325,12 @@ def encode_command(source: Path, output: Path, settings: dict) -> list[str]:
         "0:v:0",
         "-map",
         "0:a:0?",
-    ]
-    height = int(settings.get("height") or 0)
-    if height > 0:
-        # -2 keeps the width even (required by yuv420p). `min(...,ih)` caps the
-        # height without upscaling SD channels, which would only cost bitrate.
-        # The comma is escaped because ffmpeg parses the filtergraph itself.
-        command += ["-vf", f"scale=-2:min({height}\\,ih)"]
-    command += [
         "-c:v",
-        "libx264",
-        "-preset",
-        settings.get("preset") or "veryfast",
-        "-crf",
-        str(int(settings.get("crf") or 26)),
+        "copy",
         "-c:a",
         "aac",
         "-b:a",
         "128k",
-        # IPTV transport streams often interleave badly damaged packets; ffmpeg
-        # aborts with "Too many packets buffered for output stream" unless the
-        # muxing queue is allowed to grow. 64 packets is ffmpeg's own default
-        # recommendation for remuxing variable streams.
         "-max_muxing_queue_size",
         "4096",
         "-movflags",
@@ -115,7 +339,26 @@ def encode_command(source: Path, output: Path, settings: dict) -> list[str]:
         "mp4",
         str(output),
     ]
-    return command
+
+
+def _run_ffmpeg(command: list[str], *, timeout: int, nice_value: int) -> None:
+    kwargs: dict = {
+        "check": True,
+        "capture_output": True,
+        "text": True,
+        "timeout": timeout,
+        "env": ffmpeg_environment(command[0]),
+    }
+    preexec = _nice_preexec(nice_value)
+    if preexec is not None:
+        kwargs["preexec_fn"] = preexec
+    try:
+        subprocess.run(command, **kwargs)
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or "").strip()
+        if detail:
+            raise RuntimeError(f"ffmpeg exit {exc.returncode}: {detail[-600:]}") from exc
+        raise
 
 
 def probe_duration(path: Path) -> float | None:
@@ -236,6 +479,38 @@ def encode_recording(database, recording: dict, settings: dict) -> None:
     reap_originals(database)
 
 
+def _run_with_fallback(
+    recording_id,
+    source: Path,
+    temporary: Path,
+    settings: dict,
+    *,
+    timeout: int,
+) -> str:
+    modes = resolve_encode_modes(settings)
+    nice_value = _nice_from(settings)
+    last_error: Exception | None = None
+    for index, mode in enumerate(modes):
+        temporary.unlink(missing_ok=True)
+        command = encode_command(source, temporary, settings, mode=mode)
+        try:
+            _run_ffmpeg(command, timeout=timeout, nice_value=nice_value)
+            return mode
+        except Exception as exc:
+            last_error = exc
+            temporary.unlink(missing_ok=True)
+            if index + 1 < len(modes):
+                logger.warning(
+                    "encoding mode=%s failed id=%s, falling back to mode=%s: %s",
+                    mode,
+                    recording_id,
+                    modes[index + 1],
+                    exc,
+                )
+    assert last_error is not None
+    raise last_error
+
+
 def _encode_recording(database, recording: dict, settings: dict) -> None:
     claim_id = recording.get("encode_claim_id")
     source = Path(recording["file_path"])
@@ -261,13 +536,16 @@ def _encode_recording(database, recording: dict, settings: dict) -> None:
             f"not enough free space: need ~{estimated} bytes, free {available}",
         )
         return
+    modes = resolve_encode_modes(settings)
     logger.info(
-        "encoding started id=%s worker=%s source=%s height=%s crf=%s",
+        "encoding started id=%s worker=%s source=%s height=%s crf=%s mode=%s threads=%s",
         recording["_id"],
         WORKER_ID,
         source,
         settings.get("height"),
         settings.get("crf"),
+        modes[0],
+        _cpu_threads_from(settings),
     )
     # Historical rows stored the requested window in ``duration_sec``, which can
     # be far longer than the media if the upstream ended early. Validate against
@@ -276,12 +554,14 @@ def _encode_recording(database, recording: dict, settings: dict) -> None:
     if not expected:
         expected = float(recording.get("duration_sec") or 0)
     started = time.monotonic()
+    timeout = max(600, int(expected or recording.get("duration_sec") or 0) * 30)
     try:
-        subprocess.run(
-            encode_command(source, temporary, settings),
-            check=True,
-            timeout=max(600, int(expected or recording.get("duration_sec") or 0) * 30),
-            env=ffmpeg_environment(_ffmpeg_executable()),
+        backend_used = _run_with_fallback(
+            recording["_id"],
+            source,
+            temporary,
+            settings,
+            timeout=timeout,
         )
     except Exception as exc:
         temporary.unlink(missing_ok=True)
@@ -291,7 +571,8 @@ def _encode_recording(database, recording: dict, settings: dict) -> None:
     # Re-encoding drops trailing partial frames, and the container duration is
     # rounded to whole seconds, so a healthy output can be a few percent short.
     # A truncated or failed transcode loses far more than this.
-    if expected and actual and actual < expected * duration_tolerance(database):
+    tolerance = duration_tolerance(database)
+    if expected and actual and actual < expected * tolerance:
         temporary.unlink(missing_ok=True)
         _fail(
             database,
@@ -302,20 +583,73 @@ def _encode_recording(database, recording: dict, settings: dict) -> None:
         return
     encoded_size = temporary.stat().st_size
     original_size = source.stat().st_size
+    if settings.get("skip_if_larger", True) and encoded_size >= original_size:
+        temporary.unlink(missing_ok=True)
+        remux_temp = output.with_suffix(".remuxing.mp4")
+        remux_temp.unlink(missing_ok=True)
+        adopted_remux = False
+        try:
+            _run_ffmpeg(
+                remux_command(source, remux_temp),
+                timeout=max(300, int(expected or 0) * 4),
+                nice_value=_nice_from(settings),
+            )
+            remux_actual = probe_duration(remux_temp)
+            remux_size = remux_temp.stat().st_size if remux_temp.is_file() else 0
+            duration_ok = not (expected and remux_actual and remux_actual < expected * tolerance)
+            if remux_size > 1024 and remux_size < original_size and duration_ok:
+                remux_temp.replace(temporary)
+                encoded_size = remux_size
+                actual = remux_actual or actual
+                backend_used = "remux_smaller"
+                adopted_remux = True
+        except Exception:
+            logger.debug("smaller-remux fallback failed id=%s", recording["_id"], exc_info=True)
+        finally:
+            remux_temp.unlink(missing_ok=True)
+        if not adopted_remux:
+            elapsed = int(time.monotonic() - started)
+            database.recordings.update_one(
+                {"_id": recording["_id"], "encode_claim_id": claim_id},
+                {
+                    "$set": {
+                        "encode_status": "skipped",
+                        "encode_reason": "encoded_larger_than_source",
+                        "encode_backend_used": backend_used,
+                        "encode_seconds": elapsed,
+                        "original_size_bytes": original_size,
+                        "encoded_size_bytes": encoded_size,
+                        "keep_original": True,
+                        "next_encode_attempt_at": None,
+                        "encode_error": None,
+                    }
+                },
+            )
+            logger.info(
+                "encoding skipped (larger than source) id=%s backend=%s original_bytes=%s encoded_bytes=%s seconds=%s",
+                recording["_id"],
+                backend_used,
+                original_size,
+                encoded_size,
+                elapsed,
+            )
+            return
     try:
         temporary.replace(output)
     except OSError as exc:
         temporary.unlink(missing_ok=True)
         _fail(database, recording, claim_id, f"could not publish encoded file: {exc}")
         return
+    elapsed = int(time.monotonic() - started)
     result = database.recordings.update_one(
         {"_id": recording["_id"], "encode_claim_id": claim_id},
         {
             "$set": {
                 "file_path": str(output),
                 "encode_status": "done",
+                "encode_backend_used": backend_used,
                 "encoded_at": datetime.now(UTC),
-                "encode_seconds": int(time.monotonic() - started),
+                "encode_seconds": elapsed,
                 "encoded_size_bytes": encoded_size,
                 "original_size_bytes": original_size,
                 "size_bytes": encoded_size,
@@ -324,6 +658,8 @@ def _encode_recording(database, recording: dict, settings: dict) -> None:
                     "height": settings.get("height"),
                     "crf": settings.get("crf"),
                     "preset": settings.get("preset"),
+                    "backend": settings.get("backend"),
+                    "cpu_threads": _cpu_threads_from(settings),
                 },
                 "next_encode_attempt_at": None,
                 "encode_error": None,
@@ -336,11 +672,12 @@ def _encode_recording(database, recording: dict, settings: dict) -> None:
         return
     # Deferred retirement is guarded by reader leases and ASR's terminal state.
     logger.info(
-        "encoding finished id=%s original_bytes=%s encoded_bytes=%s seconds=%s",
+        "encoding finished id=%s backend=%s original_bytes=%s encoded_bytes=%s seconds=%s",
         recording["_id"],
+        backend_used,
         original_size,
         encoded_size,
-        int(time.monotonic() - started),
+        elapsed,
     )
 
 
@@ -428,10 +765,12 @@ def heartbeat_loop(database, stop: threading.Event) -> None:
             logger.warning("encode heartbeat failed", exc_info=True)
 
 
-def run_once(database) -> bool:
+def run_once(database, *, now: datetime | None = None) -> bool:
     reap_originals(database)
     settings = load_settings(database)
     if not settings.get("enabled"):
+        return False
+    if not in_encode_window(settings, now=now):
         return False
     job = claim_job(database)
     if not job:
@@ -444,7 +783,16 @@ def main() -> None:
     configure_logging()
     database = connect_database()
     concurrency = encode_concurrency(database)
-    logger.info("encoder starting worker=%s concurrency=%s", WORKER_ID, concurrency)
+    startup_settings = load_settings(database)
+    modes = resolve_encode_modes(startup_settings)
+    logger.info(
+        "encoder starting worker=%s concurrency=%s backend=%s resolved_modes=%s schedule=%s",
+        WORKER_ID,
+        concurrency,
+        startup_settings.get("backend"),
+        modes,
+        encode_window_label(startup_settings) if startup_settings.get("schedule_enabled") else "always",
+    )
     if load_recording_runtime(database)["encode_backlog"]:
         queued = requeue_pending(database)
         if queued:
@@ -455,6 +803,7 @@ def main() -> None:
     stop = threading.Event()
     heartbeat = threading.Thread(target=heartbeat_loop, args=(database, stop), daemon=True)
     heartbeat.start()
+    deferred_logged = False
     with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="encode") as pool:
         futures = set()
         while not stop.is_set():
@@ -463,8 +812,24 @@ def main() -> None:
                 futures = {future for future in futures if not future.done()}
                 settings = load_settings(database)
                 if not settings.get("enabled"):
+                    deferred_logged = False
                     stop.wait(encode_poll_seconds(database))
                     continue
+                if not in_encode_window(settings):
+                    if not deferred_logged:
+                        logger.info(
+                            "encoder outside scheduled window (%s); deferring new jobs",
+                            encode_window_label(settings),
+                        )
+                        deferred_logged = True
+                    stop.wait(encode_poll_seconds(database))
+                    continue
+                if deferred_logged:
+                    logger.info(
+                        "encoder entered scheduled window (%s); resuming job claims",
+                        encode_window_label(settings),
+                    )
+                    deferred_logged = False
                 while len(futures) < concurrency:
                     job = claim_job(database)
                     if not job:

@@ -403,6 +403,13 @@ class RecordingEncodeUpdate(BaseModel):
     crf: int = Field(default=26, ge=18, le=34)
     preset: Literal["ultrafast", "veryfast", "faster", "fast", "medium", "slow"] = "veryfast"
     keep_original: bool = False
+    backend: Literal["auto", "vaapi", "cpu"] = "auto"
+    schedule_enabled: bool = False
+    schedule_start: str = Field(default="01:00", pattern=r"^\d{1,2}:\d{2}$")
+    schedule_end: str = Field(default="06:30", pattern=r"^\d{1,2}:\d{2}$")
+    cpu_threads: int = Field(default=2, ge=0, le=16)
+    nice: int = Field(default=15, ge=0, le=19)
+    skip_if_larger: bool = True
 
 
 def serialize(value: Any) -> Any:
@@ -1785,7 +1792,7 @@ def get_recording_encoding() -> dict:
 
 @app.patch("/api/settings/recording")
 def set_recording_encoding(payload: RecordingEncodeUpdate) -> dict:
-    return serialize(recording_encoding.save_settings(database, payload.model_dump()))
+    return serialize(recording_encoding.save_settings(database, payload.model_dump(exclude_unset=True)))
 
 
 class TranscriptDisplayUpdate(BaseModel):

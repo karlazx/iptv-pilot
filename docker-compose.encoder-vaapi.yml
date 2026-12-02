@@ -1,0 +1,25 @@
+# Optional Intel VAAPI hardware encoder runtime. CPU-only deployments do not need this override.
+# Reuses the system-FFmpeg + intel-media-va-driver image variant (-live-normalizer).
+# The directory bind is allowed to be empty on machines without DRM devices;
+# encoder automatically falls back to bounded-thread CPU libx264 when VAAPI is unavailable.
+services:
+  encoder:
+    image: ${IPTV_PILOT_ENCODER_VAAPI_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${ENCODER_VAAPI_TAG:-local-live-normalizer}
+    build:
+      args:
+        INSTALL_AI_DEPS: "0"
+        INSTALL_FFMPEG: "0"
+        INSTALL_SYSTEM_FFMPEG: "1"
+        INSTALL_EMBEDDING_DEPS: "0"
+    environment:
+      RECORDING_ENCODE_BACKEND: ${RECORDING_ENCODE_BACKEND:-auto}
+      RECORDING_ENCODE_VAAPI_DEVICE: ${RECORDING_ENCODE_VAAPI_DEVICE:-/dev/dri/renderD128}
+      FFMPEG_BIN: ${ENCODER_FFMPEG_BIN:-/usr/bin/ffmpeg}
+    volumes:
+      - type: bind
+        source: ${ENCODER_DRI_PATH:-/dev/dri}
+        target: /dev/dri
+        bind:
+          create_host_path: true
+    device_cgroup_rules:
+      - 'c 226:* rmw'

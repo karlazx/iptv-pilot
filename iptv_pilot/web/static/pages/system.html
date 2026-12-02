@@ -5,7 +5,7 @@
   <p>摘要、EPG、推送、出站代理、源流探测、调度间隔：当前这一轮结束后按新值执行，不用重启。</p>
   <p>录制窗口、重试、切源和时长判定：下一档录制读取。录制并发在 recorder 启动时决定线程数，改完要重建 recorder。</p>
   <p>转写的模型、backend、device：下一轮转写重新加载。加载失败或显卡会话卡住时，再重建 asr。模型目录仍只在 .env。</p>
-  <p>转码队列参数已经可以保存，但当前 encoder 仍是旧镜像，要更新 encoder 并重建后才会被读取。</p>
+  <p>转码压缩参数（后端、时段窗口、线程上限、画质）保存后对下一条任务生效；若改转码并发或挂载核显 `/dev/dri`，需重建 encoder 容器。</p>
   <p>播放缓存、直播 Token 和代理超时：下一次播放请求生效，已经打开的播放器不变。直播规范化只影响之后新开的路。</p>
 </section>
 <div class="detail-stack">
@@ -56,12 +56,18 @@
     <div class="panel-body">
       <form id="encoding-form" class="form-grid">
         <label class="field"><span>转码</span><select class="select" name="enabled"><option value="true">开启（录制后转 MP4）</option><option value="false">关闭（保留原始 TS）</option></select></label>
+        <label class="field"><span>编码后端</span><select class="select" name="backend"><option value="auto">自动（优先核显硬编，失败回退 CPU）</option><option value="vaapi">Intel VAAPI 核显硬编</option><option value="cpu">CPU 软编（libx264）</option></select></label>
         <label class="field"><span>分辨率</span><select class="select" name="height"><option value="0">保持原分辨率</option><option value="1080">1080p</option><option value="720">720p（推荐）</option><option value="540">540p</option><option value="480">480p</option></select></label>
-        <label class="field"><span>画质 CRF</span><input class="input" name="crf" type="number" min="18" max="34"><small class="form-hint">数值越小画质越好、体积越大；推荐 26。</small></label>
-        <label class="field"><span>编码速度</span><select class="select" name="preset"><option>ultrafast</option><option>veryfast</option><option>faster</option><option>fast</option><option>medium</option><option>slow</option></select></label>
+        <label class="field"><span>画质 CRF / QP</span><input class="input" name="crf" type="number" min="18" max="34"><small class="form-hint">数值越小画质越好、体积越大；推荐 26（VAAPI 对应 CQP QP 值）。</small></label>
+        <label class="field"><span>软编速度</span><select class="select" name="preset"><option>ultrafast</option><option>veryfast</option><option>faster</option><option>fast</option><option>medium</option><option>slow</option></select><small class="form-hint">仅 CPU 软编使用。</small></label>
+        <label class="field"><span>软编线程上限</span><input class="input" name="cpu_threads" type="number" min="0" max="16"><small class="form-hint">0 为不限制；推荐 2，避免软编占满全部核心。</small></label>
+        <label class="field"><span>定时空闲窗口</span><select class="select" name="schedule_enabled"><option value="false">全天（录完立即转码）</option><option value="true">仅在指定时段转码</option></select></label>
+        <label class="field"><span>窗口开始</span><input class="input" name="schedule_start" type="time" value="01:00"><small class="form-hint">按容器本地时区（TZ），支持跨午夜如 23:00–06:30。</small></label>
+        <label class="field"><span>窗口结束</span><input class="input" name="schedule_end" type="time" value="06:30"><small class="form-hint">窗口外白天回放会自动秒级封装播放，不影响观看。</small></label>
         <label class="field"><span>原文件</span><select class="select" name="keep_original"><option value="false">转码后删除 TS</option><option value="true">保留 TS</option></select></label>
+        <label class="field"><span>防体积膨胀</span><select class="select" name="skip_if_larger"><option value="true">开启（变大则封装或保留原片）</option><option value="false">关闭</option></select></label>
         <div class="button-row wide"><button class="button" type="submit">保存压缩配置</button></div>
-        <p class="form-hint wide">录制仍以原画质保存为 TS，避免源不稳定导致丢流；转码在后台进行，完成后替换为 MP4。压缩在有 ASR 的录像完成摘要后进行。</p>
+        <p class="form-hint wide">录制仍以原画质保存为 TS，避免源不稳定导致丢流；转码在后台进行，完成后替换为 MP4，且不阻塞 ASR 转写与摘要。</p>
       </form>
     </div>
   </section>
