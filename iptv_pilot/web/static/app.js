@@ -1231,7 +1231,10 @@ async function loadExtensionNav() {
     const link = document.createElement("a");
     link.href = `#/${page.route}`;
     link.dataset.route = page.route;
-    link.innerHTML = `<span aria-hidden="true">${page.icon || "✦"}</span>${page.title}`;
+    const icon = document.createElement("span");
+    icon.setAttribute("aria-hidden", "true");
+    icon.textContent = page.icon || "✦";
+    link.append(icon, document.createTextNode(String(page.title)));
     if (settings) settings.before(link);
     else desktop?.append(link);
     const mobileLink = link.cloneNode(true);

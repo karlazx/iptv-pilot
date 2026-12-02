@@ -110,3 +110,39 @@ def test_changed_reasoning_setting_recomputes_notes_and_default_reuses_legacy_ca
     high = traceable.cached_note(database, recording, segments, provider)
     assert high["_id"] != low["_id"]
     assert calls == ["low", "high"]
+
+
+def test_complete_json_parses_fenced_object_and_rejects_non_object(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "custom")
+    monkeypatch.setenv("LLM_MODEL", "synthetic-model")
+    monkeypatch.setenv("LLM_API_KEY", "synthetic-key")
+    monkeypatch.setenv("LLM_BASE_URL", "https://llm.example/v1")
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "low")
+    responses = ["```json\n{\"answer\": \"ok\", \"items\": [1]}\n```", "[1, 2]"]
+    captured, clients = [], []
+
+    def respond(request):
+        captured.append(json.loads(request.content))
+        content = responses.pop(0)
+        return httpx.Response(200, json={
+            "id": "synthetic", "object": "chat.completion", "created": 0, "model": "synthetic-model",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+        })
+
+    def client(**kwargs):
+        instance = OpenAI(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(respond)))
+        clients.append(instance)
+        return instance
+
+    monkeypatch.setattr(providers, "OpenAI", client)
+    try:
+        provider = providers.create_provider()
+        assert provider.complete_json("system prompt", {"q": "hello"}, temperature=0.1) == {"answer": "ok", "items": [1]}
+        assert captured[0]["reasoning_effort"] == "low"
+        assert captured[0]["response_format"] == {"type": "json_object"}
+        with pytest.raises(ValueError, match="JSON object"):
+            provider.complete_json("system prompt", "hello")
+        assert providers.MockProvider().complete_json("sys", "hi") == {"mock": True}
+    finally:
+        for instance in clients:
+            instance.close()
