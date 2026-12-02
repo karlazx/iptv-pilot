@@ -59,7 +59,7 @@ function managedPanelsHtml(managed) {
       managedInput("刷新分钟", "refresh_minutes", epg.refresh_minutes, "number"),
       managedInput("请求超时秒", "request_timeout", epg.request_timeout, "number", 'step="0.1"'),
     ].join("")),
-    managedPanel("recording_runtime", "调度与录制行为", "窗口和重试对下一档录制生效。并发要重建 recorder。转码队列要等 encoder 镜像更新。", [
+    managedPanel("recording_runtime", "调度与录制行为", "窗口和重试对下一档录制生效。录制并发和转码并发需重建对应容器。", [
       managedInput("调度间隔秒", "scheduler_interval_seconds", recordingRuntime.scheduler_interval_seconds, "number", "", "多久扫描一次节目表并生成预约。当前这一轮结束后生效。"),
       managedInput("调度前瞻分钟", "scheduler_horizon_minutes", recordingRuntime.scheduler_horizon_minutes, "number", "", "提前多久把节目放进录制队列。"),
       managedInput("前置缓冲秒", "pre_roll_seconds", recordingRuntime.pre_roll_seconds, "number", "", "节目开始前多录的秒数。"),
@@ -82,12 +82,12 @@ function managedPanelsHtml(managed) {
       managedInput("最小时长比例", "min_duration_ratio", recordingRuntime.min_duration_ratio, "number", 'step="0.01"', "成品短于节目时长的这个比例时，记为不完整。"),
       managedInput("主源重试秒", "source_primary_retry_seconds", recordingRuntime.source_primary_retry_seconds, "number", 'step="0.1"', "切到备用源后，隔多久再试回主源。"),
       managedInput("主源失败阈值", "source_primary_fail_threshold", recordingRuntime.source_primary_fail_threshold, "number", "", "主源连续失败这么多次后才切备用源。"),
-      managedInput("转码并发", "encode_concurrency", recordingRuntime.encode_concurrency, "number", "", "当前 encoder 镜像尚未更新，保存后暂不生效。"),
-      managedInput("转码轮询秒", "encode_poll_seconds", recordingRuntime.encode_poll_seconds, "number", 'step="0.1"', "当前 encoder 镜像尚未更新，保存后暂不生效。"),
-      managedInput("转码租约秒", "encode_lease_seconds", recordingRuntime.encode_lease_seconds, "number", "", "当前 encoder 镜像尚未更新，保存后暂不生效。"),
-      managedInput("转码重试", "encode_max_retries", recordingRuntime.encode_max_retries, "number", "", "当前 encoder 镜像尚未更新，保存后暂不生效。"),
-      managedInput("转码时长比例", "encode_min_duration_ratio", recordingRuntime.encode_min_duration_ratio, "number", 'step="0.01"', "压缩结果短于原片的这个比例时视为失败。当前 encoder 尚未读取。"),
-      managedSelect("处理积压转码", "encode_backlog", recordingRuntime.encode_backlog ? "true" : "false", [["true", "是"], ["false", "否"]], "打开后会压缩升级前积压的录像。当前 encoder 尚未读取。").replace('<select class="select"', '<select class="select" data-bool="1"'),
+      managedInput("转码并发", "encode_concurrency", recordingRuntime.encode_concurrency, "number", "", "同时转码的任务数，改完需重建 encoder 容器。"),
+      managedInput("转码轮询秒", "encode_poll_seconds", recordingRuntime.encode_poll_seconds, "number", 'step="0.1"', "encoder 多久检查一次待转码队列，下一轮生效。"),
+      managedInput("转码租约秒", "encode_lease_seconds", recordingRuntime.encode_lease_seconds, "number", "", "转码任务心跳超时后允许重新领取。"),
+      managedInput("转码重试", "encode_max_retries", recordingRuntime.encode_max_retries, "number", "", "单条录像转码失败后的最大重试次数。"),
+      managedInput("转码时长比例", "encode_min_duration_ratio", recordingRuntime.encode_min_duration_ratio, "number", 'step="0.01"', "压缩结果短于原片的这个比例时视为失败。"),
+      managedSelect("处理积压转码", "encode_backlog", recordingRuntime.encode_backlog ? "true" : "false", [["true", "是"], ["false", "否"]], "打开后在 encoder 启动时补齐历史未标记的录像。").replace('<select class="select"', '<select class="select" data-bool="1"'),
     ].join("")),
     managedPanel("live_analysis", "直播分析", "下一轮直播分析读取。", [
       managedSelect("启用实时转写", "live_asr_enabled", liveAnalysis.live_asr_enabled ? "true" : "false", [["true", "是"], ["false", "否"]], "关闭后不再为正在看的直播做实时转写。").replace('<select class="select"', '<select class="select" data-bool="1"'),
@@ -179,11 +179,19 @@ async function renderSystem() {
   $("#push-provider-badge").textContent = push?.provider === "email" ? "邮件" : "已关闭";
   const encodingForm = $("#encoding-form");
   setFormValue(encodingForm, "enabled", encoding?.enabled === false ? "false" : "true");
+  setFormValue(encodingForm, "backend", encoding?.backend || "auto");
   setFormValue(encodingForm, "height", String(encoding?.height ?? 720));
   setFormValue(encodingForm, "crf", encoding?.crf ?? 26);
   setFormValue(encodingForm, "preset", encoding?.preset || "veryfast");
+  setFormValue(encodingForm, "cpu_threads", encoding?.cpu_threads ?? 2);
+  setFormValue(encodingForm, "schedule_enabled", encoding?.schedule_enabled === true ? "true" : "false");
+  setFormValue(encodingForm, "schedule_start", encoding?.schedule_start || "01:00");
+  setFormValue(encodingForm, "schedule_end", encoding?.schedule_end || "06:30");
   setFormValue(encodingForm, "keep_original", encoding?.keep_original === true ? "true" : "false");
-  $("#encoding-badge").textContent = encoding?.enabled === false ? "已关闭" : "已开启";
+  setFormValue(encodingForm, "skip_if_larger", encoding?.skip_if_larger === false ? "false" : "true");
+  const backendText = encoding?.backend === "vaapi" ? "VAAPI" : encoding?.backend === "cpu" ? "CPU" : "自动";
+  const windowText = encoding?.schedule_enabled ? ` · ${encoding.schedule_start || "01:00"}–${encoding.schedule_end || "06:30"}` : "";
+  $("#encoding-badge").textContent = encoding?.enabled === false ? "已关闭" : `已开启 · ${backendText}${windowText}`;
   $("#managed-panels").innerHTML = managedPanelsHtml(managed);
   $("#api-token").value = sessionStorage.getItem("iptv_api_token") || "";
   $("#buffer-profile-select").addEventListener("change", async event => {
@@ -237,10 +245,16 @@ async function renderSystem() {
     try {
       await api("/api/settings/recording", { method: "PATCH", body: {
         enabled: data.get("enabled") === "true",
+        backend: data.get("backend") || "auto",
         height: Number(data.get("height")),
         crf: Number(data.get("crf")),
         preset: data.get("preset"),
+        cpu_threads: Number(data.get("cpu_threads") || 0),
+        schedule_enabled: data.get("schedule_enabled") === "true",
+        schedule_start: (data.get("schedule_start") || "01:00").trim(),
+        schedule_end: (data.get("schedule_end") || "06:30").trim(),
         keep_original: data.get("keep_original") === "true",
+        skip_if_larger: data.get("skip_if_larger") === "true",
       }});
       toast("压缩配置已保存"); renderRoute();
     } catch (error) { toast(error.message, "error"); }

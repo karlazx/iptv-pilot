@@ -24,8 +24,20 @@ function fillPipeline(view, pipeline) {
     $("[data-col='blocked']", node).textContent = String(row.blocked || 0);
     $("[data-col='failed']", node).textContent = String(row.failed ?? 0);
     const badge = $("[data-col='state-badge']", node);
-    badge.classList.add(row.stalled ? "danger" : "success");
-    badge.textContent = row.draining ? "等待维护" : row.stalled ? "进度异常" : "正常";
+    if (row.stalled) {
+      badge.classList.add("danger");
+      badge.textContent = "进度异常";
+    } else if (row.draining) {
+      badge.classList.add("success");
+      badge.textContent = "等待维护";
+    } else if (row.disabled) {
+      badge.textContent = "已关闭";
+    } else if (row.window_deferred) {
+      badge.textContent = row.window_label ? `等待时段（${row.window_label}）` : "等待时段";
+    } else {
+      badge.classList.add("success");
+      badge.textContent = "正常";
+    }
     $("[data-col='last']", node).textContent = formatDateTime(row.last_success_at);
     body.append(node);
   }
