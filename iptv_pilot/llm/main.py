@@ -43,6 +43,7 @@ def run_once(database) -> None:
         {
             "llm_enabled": {"$ne": False},
             "analysis_edit_lease": {"$not": {"$gt": now}},
+            "aux_pending_until": {"$not": {"$gt": now}},
             "$or": [
                 {"status": "asr_done", "summary_state": {"$nin": ["done", "failed", "finalizing"]}, **retry_ready},
                 {"status": {"$in": ["recording", "completed"]}, "asr_state": "done", "live_state": "done",

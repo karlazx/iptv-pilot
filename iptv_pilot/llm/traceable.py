@@ -2,7 +2,88 @@
 
 import hashlib
 import json
+import logging
+import re
 from datetime import UTC, datetime
+
+logger = logging.getLogger(__name__)
+
+SCREEN_TEXT_COLLECTION = "screen_text_tracks"
+SCREEN_TEXT_SCHEMA_VERSION = 1
+MAX_SCREEN_TEXT_ITEMS = 25
+MAX_SCREEN_TEXT_CHARS = 900
+MAX_SCREEN_TEXT_ITEM_CHARS = 120
+_SAFE_SCREEN_TEXT_RE = re.compile(r"[^\w\u3400-\u9fff\u3000-\u303f\uff00-\uffef\s.,:;!?/%+()\-—·•'\"，。：；！？（）《》“”‘’、]")
+
+
+def _sanitize_screen_text(raw) -> str:
+    if not isinstance(raw, str):
+        return ""
+    cleaned = _SAFE_SCREEN_TEXT_RE.sub(" ", raw)
+    cleaned = " ".join(cleaned.split()).strip()
+    if len(cleaned) < 2:
+        return ""
+    return cleaned[:MAX_SCREEN_TEXT_ITEM_CHARS]
+
+
+def load_screen_text_track(database, recording_id) -> list[dict]:
+    """Load optional generic screen_text_tracks (schema_version=1) for a recording."""
+    collection = getattr(database, SCREEN_TEXT_COLLECTION, None)
+    if collection is None:
+        return []
+    doc = collection.find_one({"_id": recording_id})
+    if not isinstance(doc, dict):
+        return []
+    version = doc.get("schema_version")
+    if version != SCREEN_TEXT_SCHEMA_VERSION:
+        logger.warning(
+            "ignoring screen_text_tracks with unsupported schema_version=%r recording_id=%s",
+            version,
+            recording_id,
+        )
+        return []
+    if doc.get("state") not in {"done", "partial"}:
+        return []
+    if doc.get("summary_hints_enabled", True) is False:
+        return []
+    spans = []
+    for item in doc.get("spans") or []:
+        if not isinstance(item, dict):
+            continue
+        text = _sanitize_screen_text(item.get("text"))
+        if not text:
+            continue
+        try:
+            start = float(item.get("start", 0.0))
+            end = float(item.get("end", start))
+        except (TypeError, ValueError):
+            continue
+        spans.append({"start": start, "end": max(start, end), "text": text})
+    return spans
+
+
+def window_screen_texts(spans: list[dict], segments: list[dict]) -> list[str]:
+    """Select deduplicated, bounded screen texts overlapping a segment window."""
+    if not spans or not segments:
+        return []
+    win_start = min(float(s.get("start", 0.0)) for s in segments) - 5.0
+    win_end = max(float(s.get("end", s.get("start", 0.0))) for s in segments) + 5.0
+    selected: list[str] = []
+    seen: set[str] = set()
+    used_chars = 0
+    for span in spans:
+        if span["end"] < win_start or span["start"] > win_end:
+            continue
+        text = span["text"]
+        norm = text.casefold()
+        if norm in seen:
+            continue
+        if len(selected) >= MAX_SCREEN_TEXT_ITEMS or used_chars + len(text) > MAX_SCREEN_TEXT_CHARS:
+            break
+        seen.add(norm)
+        selected.append(text)
+        used_chars += len(text)
+    return selected
 
 
 def identify(segments):
@@ -24,11 +105,13 @@ def setup(database):
     database.source_recording_events.create_index("created_at", expireAfterSeconds=7776000)
 
 
-def grounded(provider, segments, notes=None):
+def grounded(provider, segments, notes=None, *, screen_texts=None):
     segments = identify(segments)
     payload = {"segments": [{"id": s["id"], "text": s["text"]} for s in segments]}
     if notes:
         payload["notes"] = [{k: n[k] for k in ("summary_text", "key_points", "entities")} for n in notes]
+    if screen_texts:
+        payload["screen_texts"] = list(screen_texts)
     raw = provider.summarize_grounded(payload) if hasattr(provider, "summarize_grounded") else provider.summarize(json.dumps(payload, ensure_ascii=False))
     result = {k: raw[k] for k in ("summary_text", "key_points", "entities", "follow_up")}
     known = {s["id"]: s for s in segments}
@@ -51,21 +134,23 @@ def grounded(provider, segments, notes=None):
     return result
 
 
-def cached_note(database, recording, segments, provider):
+def cached_note(database, recording, segments, provider, *, screen_texts=None):
     from iptv_pilot.settings import load_llm
 
     segments = identify(segments)
     llm = load_llm(database)
     configuration = [[(s["id"], s["text"]) for s in segments], llm["provider"], llm["model"], "evidence-v1"]
-    # Keep existing cache identities when the optional setting is not used.
+    # Keep existing cache identities when optional settings or screen texts are not used.
     if effort := getattr(provider, "reasoning_effort", None):
         configuration.append({"reasoning_effort": effort})
+    if screen_texts:
+        configuration.append({"screen_texts": list(screen_texts)})
     digest = hashlib.sha256(json.dumps(configuration, ensure_ascii=False).encode()).hexdigest()
     identity = f"{recording['_id']}:{digest}"
     saved = database.analysis_notes.find_one({"_id": identity})
     if saved:
         return saved
-    note = {"_id": identity, "recording_id": recording["_id"], "source_ids": [s["id"] for s in segments], **grounded(provider, segments), "created_at": datetime.now(UTC)}
+    note = {"_id": identity, "recording_id": recording["_id"], "source_ids": [s["id"] for s in segments], **grounded(provider, segments, screen_texts=screen_texts), "created_at": datetime.now(UTC)}
     database.analysis_notes.update_one({"_id": identity}, {"$setOnInsert": note}, upsert=True)
     return database.analysis_notes.find_one({"_id": identity})
 
@@ -93,7 +178,23 @@ def final_summary(database, recording, transcript, provider):
 
     segments = identify(transcript.get("segments") or [{"start": 0, "end": recording.get("duration_sec", 0), "text": transcript["full_text"]}])
     budget = max(2000, int(load_llm(database)["max_input_chars"]))
-    notes = [cached_note(database, recording, group, provider) for group in groups(segments, budget//2)]
+    track_spans = load_screen_text_track(database, recording["_id"])
+    notes = []
+    windows_with_hints = 0
+    total_hints = 0
+    for group in groups(segments, budget//2):
+        hints = window_screen_texts(track_spans, group) if track_spans else []
+        if hints:
+            windows_with_hints += 1
+            total_hints += len(hints)
+        notes.append(cached_note(database, recording, group, provider, screen_texts=hints or None))
+    if windows_with_hints:
+        logger.info(
+            "summary_screen_texts recording_id=%s windows=%d hints=%d",
+            recording["_id"],
+            windows_with_hints,
+            total_hints,
+        )
     known = {s["id"]: s for s in segments}
 
     def sources(part):

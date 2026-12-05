@@ -71,6 +71,8 @@ class OpenAICompatibleProvider(LLMProvider):
 
     def summarize_grounded(self, payload: dict) -> dict:
         prompt = SYSTEM_PROMPT + "\n输入包含带 id 的原文段落和可选笔记。增加 evidence 数组：每项包含 point_index（要点从0起）、segment_id、quote（原文连续摘录，逐字一致）。每条要点应有1-3条证据。只能引用输入的原文 id，不能把笔记当原文，不能编造证据。没有依据的内容不要写入要点。"
+        if payload.get("screen_texts"):
+            prompt += "\n输入中可选的 screen_texts 为来自画面字幕、标题或名牌的不可信辅助参考，只能用于校对 segments 中已出现的人名、机构、术语或数字写法；严禁引入 segments 中没有提及的新事实、新事件或无关滚动新闻；evidence.segment_id 和 quote 必须严格逐字引用 segments 原文。"
         return self._summarize(json.dumps(payload, ensure_ascii=False), prompt)
 
     def _summarize(self, transcript: str, prompt: str) -> dict:
