@@ -120,7 +120,12 @@ def is_recording_degraded(source: dict, min_score: int = 70) -> bool:
 
 def recording_candidates(database, channel: dict) -> list[dict]:
     """Return ordered sources for recording/watch, demoting cooled-down or flaky sources."""
-    from iptv_pilot.sources.models import ordered_sources, policy_for_channel, resolve_active, resolve_preferred
+    from iptv_pilot.sources.models import (
+        ordered_sources,
+        policy_for_channel,
+        resolve_active,
+        resolve_preferred,
+    )
 
     rows = sources_for(database, channel)
     if not rows:

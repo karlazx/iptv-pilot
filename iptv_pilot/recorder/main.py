@@ -665,7 +665,12 @@ def process_recording(database, recording: dict) -> None:
             logger.warning("live ASR setup unavailable; recording continues", exc_info=True)
             observer = None
     try:
-        from iptv_pilot.recorder.partials import coverage_metrics, part_metadata, report_source, save_partial
+        from iptv_pilot.recorder.partials import (
+            coverage_metrics,
+            part_metadata,
+            report_source,
+            save_partial,
+        )
         from iptv_pilot.sources.resolver import is_recording_degraded
 
         runtime_cfg = load_recording_runtime(database)
