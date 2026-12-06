@@ -6,15 +6,81 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlparse
 
 import httpx
 
 from iptv_pilot.common.db import connect_database
 from scripts.channels.diagnose_live_quality import HEADERS, benchmark
+
+RECORDING_LEAD_SECONDS = 120
+_MULTICAST_PROXY_RE = re.compile(
+    r"/(?:rtp|udp)/|/(?:hls|ts)/2(?:2[4-9]|3\d)\.\d+\.\d+\.\d+[:/]",
+    re.IGNORECASE,
+)
+
+
+def is_udpxy_source(row: dict) -> bool:
+    """Detect local multicast/udpxy proxy sources that should not be swept in parallel."""
+    if str(row.get("kind") or "").lower() == "udpxy":
+        return True
+    url = str(row.get("url") or "")
+    return bool(_MULTICAST_PROXY_RE.search(url))
+
+
+def recording_busy(database, now: datetime | None = None, lead_seconds: int = RECORDING_LEAD_SECONDS) -> bool:
+    """Return True when any recording is running or about to start within ``lead_seconds``."""
+    now = now or datetime.now(UTC)
+    upcoming = now + timedelta(seconds=max(0, lead_seconds))
+    recordings = getattr(database, "recordings", None)
+    if recordings is None:
+        return False
+    if recordings.find_one({"status": "recording"}, {"_id": 1}):
+        return True
+    for row in recordings.find({"status": "queued"}, {"scheduled_start": 1, "scheduled_end": 1, "end_time": 1}):
+        start = row.get("scheduled_start")
+        end = row.get("scheduled_end") or row.get("end_time")
+        if start and start <= upcoming and (end is None or end > now):
+            return True
+    return False
+
+
+class _HostRateLimiter:
+    """Serialize probes to the same host:port with a minimum cooldown between calls."""
+
+    def __init__(self, delay_seconds: float = 2.0) -> None:
+        self.delay_seconds = max(0.0, float(delay_seconds))
+        self._guard = threading.Lock()
+        self._locks: dict[str, threading.Lock] = {}
+        self._last_finished: dict[str, float] = {}
+
+    def _lock_for(self, host: str) -> threading.Lock:
+        with self._guard:
+            lock = self._locks.get(host)
+            if lock is None:
+                lock = threading.Lock()
+                self._locks[host] = lock
+            return lock
+
+    def run(self, url: str, func, *args, **kwargs):
+        host = urlparse(url).netloc.lower() or "default"
+        lock = self._lock_for(host)
+        with lock:
+            if self.delay_seconds > 0:
+                last = self._last_finished.get(host)
+                if last is not None:
+                    wait = self.delay_seconds - (time.monotonic() - last)
+                    if wait > 0:
+                        time.sleep(wait)
+            try:
+                return func(*args, **kwargs)
+            finally:
+                self._last_finished[host] = time.monotonic()
 
 
 def safe_error(exc: Exception) -> str:
@@ -84,11 +150,39 @@ def should_switch(current: dict | None, best: dict) -> bool:
     )
 
 
-def evaluate_channel(channel: dict, urls: list[str], sample_count: int, timeout: float) -> tuple[dict, list[dict]]:
-    return channel, [assess(url, sample_count, timeout) for url in urls]
+def evaluate_channel(
+    channel: dict,
+    urls: list[str],
+    sample_count: int,
+    timeout: float,
+    *,
+    limiter: _HostRateLimiter | None = None,
+    should_abort=None,
+) -> tuple[dict, list[dict] | None]:
+    results: list[dict] = []
+    for url in urls:
+        if should_abort and should_abort():
+            return channel, None
+        if limiter is not None:
+            result = limiter.run(url, assess, url, sample_count, timeout)
+        else:
+            result = assess(url, sample_count, timeout)
+        results.append(result)
+    return channel, results
 
 
-def run_once(sample_count: int, timeout: float, workers: int, database=None) -> tuple[int, int]:
+def run_once(
+    sample_count: int,
+    timeout: float,
+    workers: int,
+    database=None,
+    *,
+    enabled: bool = True,
+    pause_during_recording: bool = True,
+    only_auto_channels: bool = True,
+    skip_udpxy: bool = True,
+    per_host_delay_seconds: float = 2.0,
+) -> tuple[int, int]:
     from iptv_pilot.sources import store
     from iptv_pilot.sources.models import (
         ordered_sources,
@@ -96,8 +190,14 @@ def run_once(sample_count: int, timeout: float, workers: int, database=None) -> 
         resolve_active,
     )
 
+    if not enabled:
+        logging.info("stream quality skipped: disabled by settings")
+        return 0, 0
     if database is None:
         database = connect_database()
+    if pause_during_recording and recording_busy(database):
+        logging.info("stream quality deferred: recording active or imminent")
+        return 0, 0
     channel_rows = list(
         database.channels.find(
             {"enabled": True, "m3u_url": {"$exists": True}},
@@ -115,16 +215,44 @@ def run_once(sample_count: int, timeout: float, workers: int, database=None) -> 
     )
     plans: list[tuple[dict, list[dict]]] = []
     for channel in channel_rows:
+        if only_auto_channels and policy_for_channel(channel) != "auto":
+            continue
         rows = ordered_sources(list(database.sources.find({"channel_id": channel["channel_id"]})))
+        if skip_udpxy:
+            rows = [row for row in rows if not is_udpxy_source(row)]
         if rows:
             plans.append((channel, rows))
+    if not plans:
+        logging.info("stream quality skipped: no eligible channels (only_auto=%s skip_udpxy=%s)",
+                     only_auto_channels, skip_udpxy)
+        return 0, 0
 
+    abort_event = threading.Event()
+
+    def should_abort() -> bool:
+        if abort_event.is_set():
+            return True
+        if pause_during_recording and recording_busy(database):
+            abort_event.set()
+            logging.info("stream quality aborted mid-sweep: recording became active")
+            return True
+        return False
+
+    limiter = _HostRateLimiter(per_host_delay_seconds)
     checked = 0
     switched = 0
     measured_at = datetime.now(UTC)
     with ThreadPoolExecutor(max_workers=max(1, workers)) as executor:
         futures = {
-            executor.submit(evaluate_channel, channel, [row["url"] for row in rows], sample_count, timeout): (channel, rows)
+            executor.submit(
+                evaluate_channel,
+                channel,
+                [row["url"] for row in rows],
+                sample_count,
+                timeout,
+                limiter=limiter,
+                should_abort=should_abort,
+            ): (channel, rows)
             for channel, rows in plans
         }
         for future in as_completed(futures):
@@ -133,6 +261,8 @@ def run_once(sample_count: int, timeout: float, workers: int, database=None) -> 
                 _, results = future.result()
             except Exception:
                 logging.exception("quality benchmark failed channel=%s", channel["channel_id"])
+                continue
+            if results is None:
                 continue
             sources = list(database.sources.find({"channel_id": channel["channel_id"]}))
             by_id = {row.get("source_id"): row for row in sources}
@@ -187,6 +317,8 @@ def run_once(sample_count: int, timeout: float, workers: int, database=None) -> 
                 None,
             )
             if best_index is None or best_index == active_index:
+                continue
+            if active and active_index is None and skip_udpxy and is_udpxy_source(active):
                 continue
             recording_active = database.recordings.count_documents(
                 {"channel_id": channel["channel_id"], "status": {"$in": ["queued", "recording"]}},

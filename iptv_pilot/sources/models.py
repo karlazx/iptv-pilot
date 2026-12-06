@@ -200,5 +200,6 @@ def source_public(row: dict) -> dict:
         "fail_count": row.get("fail_count", 0),
         "recording_health": row.get("recording_health"),
         "recording_failures_total": row.get("recording_failures_total", 0),
+        "early_exit_cooldown_until": row.get("early_exit_cooldown_until"),
         "created_at": row.get("created_at"),
     }

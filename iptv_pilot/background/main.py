@@ -53,8 +53,19 @@ def jobs(database):
 
     def stream_quality_once():
         sq = load_stream_quality(database)
-        quality(int(sq["sample_count"]), float(sq["timeout_seconds"]),
-                int(sq["workers"]), database=database)
+        if not sq.get("enabled", True):
+            return
+        quality(
+            int(sq["sample_count"]),
+            float(sq["timeout_seconds"]),
+            int(sq["workers"]),
+            database=database,
+            enabled=bool(sq.get("enabled", True)),
+            pause_during_recording=bool(sq.get("pause_during_recording", True)),
+            only_auto_channels=bool(sq.get("only_auto_channels", True)),
+            skip_udpxy=bool(sq.get("skip_udpxy", True)),
+            per_host_delay_seconds=float(sq.get("per_host_delay_seconds", 2.0)),
+        )
 
     available = {
         "scheduler": (lambda: schedule_once(database),

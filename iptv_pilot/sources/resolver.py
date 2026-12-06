@@ -89,6 +89,9 @@ def candidates(database, channel: dict) -> list[dict]:
     return head
 
 
+MIN_HEALTH_SAMPLES = 4
+
+
 def _in_early_exit_cooldown(source: dict) -> bool:
     cooldown = source.get("early_exit_cooldown_until")
     if not cooldown:
@@ -99,28 +102,75 @@ def _in_early_exit_cooldown(source: dict) -> bool:
         return False
 
 
-def resolve_recording_source(database, channel: dict) -> dict:
-    """Return the source a recording should pin at start time.
+def _health_stats(source: dict) -> tuple[int, int]:
+    health = source.get("recording_health") or {}
+    attempts = int(health.get("attempts") or 0)
+    if attempts <= 0 or health.get("score") is None:
+        return 0, 80
+    return attempts, int(health["score"])
 
-    When the active source is in early-exit cooldown (repeated mid-stream drops)
-    and the channel is not manually pinned, prefer the highest-ranked healthy
-    alternative source.
-    """
-    from iptv_pilot.sources.models import ordered_sources, policy_for_channel, resolve_active
+
+def is_recording_degraded(source: dict, min_score: int = 70) -> bool:
+    """True when a source is in early-exit cooldown or has sustained low recording health."""
+    if _in_early_exit_cooldown(source):
+        return True
+    attempts, score = _health_stats(source)
+    return attempts >= MIN_HEALTH_SAMPLES and score < min_score
+
+
+def recording_candidates(database, channel: dict) -> list[dict]:
+    """Return ordered sources for recording/watch, demoting cooled-down or flaky sources."""
+    from iptv_pilot.sources.models import ordered_sources, policy_for_channel, resolve_active, resolve_preferred
 
     rows = sources_for(database, channel)
     if not rows:
+        return []
+    policy = policy_for_channel(channel)
+    if policy == "manual":
+        preferred = resolve_preferred(rows, channel)
+        return [preferred] if preferred else []
+
+    active = resolve_active(rows, channel)
+    ordered = ordered_sources(rows)
+    if not ordered:
+        return [active] if active else []
+
+    min_score = int(load_recording_runtime(database)["source_min_health_score"])
+    active_id = active.get("source_id") if active else None
+    ranked = [active] if active else []
+    for row in ordered:
+        if row.get("source_id") != active_id:
+            ranked.append(row)
+
+    healthy: list[dict] = []
+    degraded: list[dict] = []
+    for index, row in enumerate(ranked):
+        if is_recording_degraded(row, min_score):
+            degraded.append((index, row))
+        else:
+            healthy.append(row)
+
+    degraded.sort(
+        key=lambda item: (
+            1 if _in_early_exit_cooldown(item[1]) else 0,
+            -_health_stats(item[1])[1],
+            item[0],
+        )
+    )
+    return healthy + [row for _, row in degraded]
+
+
+def resolve_recording_source(database, channel: dict) -> dict:
+    """Return the source a recording should pin at start time.
+
+    When the active source is in early-exit cooldown or has sustained low
+    recording health and the channel is not manually pinned, prefer the
+    highest-ranked healthy alternative source.
+    """
+    ordered = recording_candidates(database, channel)
+    if not ordered:
         raise SourceUnavailable("该频道没有可用的直播源")
-    source = resolve_active(rows, channel)
-    if not source:
-        raise SourceUnavailable("该频道没有可用的直播源")
-    if policy_for_channel(channel) != "manual" and _in_early_exit_cooldown(source):
-        for candidate in ordered_sources(rows):
-            if candidate.get("source_id") == source.get("source_id"):
-                continue
-            if not _in_early_exit_cooldown(candidate):
-                return candidate
-    return source
+    return ordered[0]
 
 
 def mark_active(database, channel: dict, source: dict, state: str) -> None:

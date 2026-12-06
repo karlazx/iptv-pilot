@@ -16,7 +16,7 @@ from iptv_pilot.common import media_refs
 from iptv_pilot.common.ffmpeg import ffmpeg_environment
 from iptv_pilot.common.runtime import is_draining
 from iptv_pilot.settings import load_live_analysis
-from iptv_pilot.sources.resolver import candidates
+from iptv_pilot.sources.resolver import recording_candidates
 from iptv_pilot.watch import prepare_lock
 from iptv_pilot.watch.asr import MAX_QUEUE
 from iptv_pilot.watch.rules import active_at
@@ -423,7 +423,7 @@ class Collector:
                 reported.append(Plan("source_retry", ch))
                 continue
             channel = self.db.channels.find_one({"channel_id": ch})
-            sources = candidates(self.db, channel) if channel and channel.get("enabled", True) else []
+            sources = recording_candidates(self.db, channel) if channel and channel.get("enabled", True) else []
             if not sources:
                 reported.append(Plan("source_unavailable", ch))
                 continue

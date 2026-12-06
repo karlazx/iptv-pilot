@@ -7,17 +7,34 @@ from pathlib import Path
 
 from iptv_pilot.settings import load_recording_runtime
 
-EARLY_EXIT_COOLDOWN_MINUTES = 30
+EARLY_EXIT_COOLDOWN_MINUTES = 120
+EARLY_EXIT_MAX_COOLDOWN_MINUTES = 1440
 EARLY_EXIT_WINDOW = 5
 EARLY_EXIT_THRESHOLD = 2
 
 
-def report_source(database, recording, success, duration=0):
+def _cooldown_minutes(base_minutes: int, streak: int) -> int:
+    """Stepped backoff: base (e.g. 2h) -> 3x (6h) -> 12x (24h), capped at 24h."""
+    if streak <= EARLY_EXIT_THRESHOLD:
+        multiplier = 1
+    elif streak == EARLY_EXIT_THRESHOLD + 1:
+        multiplier = 3
+    else:
+        multiplier = 12
+    return min(EARLY_EXIT_MAX_COOLDOWN_MINUTES, max(5, base_minutes) * multiplier)
+
+
+def report_source(database, recording, success, duration=0, *, attempt_key=None):
     source_id = recording.get("source_id")
     if not source_id:
         return
     now = datetime.now(UTC)
+    runtime = load_recording_runtime(database)
+    base_cooldown = int(runtime["source_early_exit_cooldown_minutes"])
+    clear_min_seconds = int(runtime["source_cooldown_clear_min_seconds"])
     identity = f"{recording['_id']}:{recording.get('claim_id')}:{source_id}:{int(bool(success))}"
+    if attempt_key:
+        identity = f"{identity}:{attempt_key}"
     result = database.source_recording_events.update_one({"_id": identity}, {"$setOnInsert": {
         "source_id": source_id, "success": success, "duration": duration, "created_at": now}}, upsert=True)
     if not result.upserted_id:
@@ -26,15 +43,24 @@ def report_source(database, recording, success, duration=0):
     failures = sum(not e["success"] for e in events)
     recent = events[:EARLY_EXIT_WINDOW]
     recent_failures = sum(not e["success"] for e in recent)
+    streak = 0
+    for event in events:
+        if not event.get("success"):
+            streak += 1
+        else:
+            break
     update = {"recording_health": {"attempts": len(events), "failures": failures,
                                    "score": round(100*(len(events)-failures)/len(events)),
                                    "last_observed_at": now}}
     if not success:
-        update.update(last_fail_at=now, last_error="recording stream interrupted or incomplete")
+        update.update(last_fail_at=now, last_error="recording stream interrupted or incomplete",
+                      early_exit_streak=streak)
         if recent_failures >= EARLY_EXIT_THRESHOLD:
-            update["early_exit_cooldown_until"] = now + timedelta(minutes=EARLY_EXIT_COOLDOWN_MINUTES)
-    else:
+            cooldown_minutes = _cooldown_minutes(base_cooldown, streak)
+            update["early_exit_cooldown_until"] = now + timedelta(minutes=cooldown_minutes)
+    elif float(duration or 0) >= clear_min_seconds:
         update["early_exit_cooldown_until"] = None
+        update["early_exit_streak"] = 0
     database.sources.update_one({"source_id": source_id}, {"$set": update,
         "$inc": {"recording_failures_total": int(not success)}})
 
@@ -94,6 +120,22 @@ def save_partial(database, recording, path, started, method="interrupted"):
     return None
 
 
+def coverage_metrics(recording) -> dict:
+    """Summarize total coverage ratio and missing seconds for list/detail views."""
+    cov = coverage(recording)
+    start = recording.get("start_time")
+    end = recording.get("end_time")
+    expected = (end - start).total_seconds() if start and end else cov["timeline_seconds"]
+    expected = max(1.0, float(expected or 0))
+    covered = float(cov["covered_seconds"] or 0)
+    missing = round(sum(max(0.0, float(g["end"]) - float(g["start"])) for g in cov["missing_intervals"]), 1)
+    return {
+        "parts_count": len(recording.get("recording_parts") or []),
+        "coverage_ratio": min(1.0, round(covered / expected, 4)),
+        "missing_seconds": missing,
+    }
+
+
 def publish_partial(database, recording, reason):
     row = database.recordings.find_one({"_id": recording["_id"], "claim_id": recording.get("claim_id")})
     if not row or not row.get("recording_parts"):
@@ -103,11 +145,15 @@ def publish_partial(database, recording, reason):
     if not readable:
         return False
     latest = readable[-1]
+    metrics = coverage_metrics(row)
     database.recordings.update_one({"_id": recording["_id"], "claim_id": recording.get("claim_id")}, {"$set": {
         "status": "completed", "capture_state": "partial", "capture_error": str(reason)[:500],
         "partial": True, "has_saved_parts": True, "file_path": latest["path"],
         "asr_source_path": latest["path"], "duration_sec": round(sum(p["duration"] for p in readable)),
-        "size_bytes": sum(p["size_bytes"] for p in readable), "live_state": "fallback", "asr_state": "waiting",
+        "size_bytes": sum(p["size_bytes"] for p in readable),
+        "parts_count": metrics["parts_count"], "coverage_ratio": metrics["coverage_ratio"],
+        "missing_seconds": metrics["missing_seconds"],
+        "live_state": "fallback", "asr_state": "waiting",
         "summary_state": "waiting", "completed_at": datetime.now(UTC), "next_asr_attempt_at": None,
         "encode_status": "pending", "next_encode_attempt_at": None, "keep_original": True}})
     return True
