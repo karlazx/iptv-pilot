@@ -128,11 +128,16 @@ def test_recording_failure_is_fenced_by_claim_id(monkeypatch):
 def test_ffmpeg_capture_uses_read_timeout_without_unbounded_reconnect(monkeypatch, tmp_path):
     captured = {}
 
-    def fake_run(command, **_kwargs):
+    class FakeProc:
+        def poll(self):
+            return 0
+
+    def fake_popen(command, **_kwargs):
         captured["command"] = command
+        return FakeProc()
 
     monkeypatch.setattr("iptv_pilot.recorder.main._ffmpeg_executable", lambda: "ffmpeg")
-    monkeypatch.setattr("iptv_pilot.recorder.main.subprocess.run", fake_run)
+    monkeypatch.setattr("iptv_pilot.recorder.main.subprocess.Popen", fake_popen)
     _capture_with_ffmpeg("http://example.test/live.m3u8", tmp_path / "out.ts", 10)
     command = captured["command"]
     assert "-rw_timeout" in command

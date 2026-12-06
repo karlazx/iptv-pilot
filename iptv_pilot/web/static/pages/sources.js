@@ -112,6 +112,15 @@ async function renderSources() {
             health.textContent = `录制稳定性 ${row.recording_health.score}% · 最近 ${row.recording_health.attempts} 次`;
             address.append(health);
           }
+          if (row.early_exit_cooldown_until) {
+            const untilMs = Date.parse(row.early_exit_cooldown_until);
+            if (Number.isFinite(untilMs) && untilMs > Date.now()) {
+              const cool = document.createElement("small");
+              cool.className = "warning";
+              cool.textContent = `录制冷却中（至 ${formatDateTime(row.early_exit_cooldown_until)}）`;
+              address.append(cool);
+            }
+          }
           setCol(node, "kind", SOURCE_KIND_LABELS[row.kind] || "线路");
           setCol(node, "enabled", row.enabled ? "启用" : "禁用");
           setCol(node, "quality", (streamQualityLabel(row.quality) || "").replace(/^ · /, "") || "—");

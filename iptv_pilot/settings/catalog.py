@@ -198,6 +198,10 @@ def _recording_defaults() -> dict[str, Any]:
         "partial_min_seconds": store.env_float("RECORDING_PARTIAL_MIN_SECONDS", 5),
         "source_primary_retry_seconds": store.env_float("SOURCE_PRIMARY_RETRY_SECONDS", 60),
         "source_primary_fail_threshold": store.env_int("SOURCE_PRIMARY_FAIL_THRESHOLD", 3),
+        "source_early_exit_cooldown_minutes": store.env_int("SOURCE_EARLY_EXIT_COOLDOWN_MINUTES", 120),
+        "source_cooldown_clear_min_seconds": store.env_int("SOURCE_COOLDOWN_CLEAR_MIN_SECONDS", 300),
+        "source_min_health_score": store.env_int("SOURCE_MIN_HEALTH_SCORE", 70),
+        "capture_stall_timeout_seconds": store.env_int("RECORDING_CAPTURE_STALL_TIMEOUT_SECONDS", 45),
         "encode_concurrency": store.env_int("RECORDING_ENCODE_CONCURRENCY", 1),
         "encode_poll_seconds": store.env_float("RECORDING_ENCODE_POLL_SECONDS", 15),
         "encode_lease_seconds": store.env_int("RECORDING_ENCODE_LEASE_SECONDS", 3600),
@@ -233,6 +237,10 @@ def _recording_normalize(value: dict[str, Any], base: dict[str, Any]) -> dict[st
         "partial_min_seconds": store.clamp_float(value.get("partial_min_seconds", base["partial_min_seconds"]), base["partial_min_seconds"], 0, 600),
         "source_primary_retry_seconds": store.clamp_float(value.get("source_primary_retry_seconds", base["source_primary_retry_seconds"]), base["source_primary_retry_seconds"], 10, 3600),
         "source_primary_fail_threshold": store.clamp_int(value.get("source_primary_fail_threshold", base["source_primary_fail_threshold"]), base["source_primary_fail_threshold"], 1, 50),
+        "source_early_exit_cooldown_minutes": store.clamp_int(value.get("source_early_exit_cooldown_minutes", base["source_early_exit_cooldown_minutes"]), base["source_early_exit_cooldown_minutes"], 5, 1440),
+        "source_cooldown_clear_min_seconds": store.clamp_int(value.get("source_cooldown_clear_min_seconds", base["source_cooldown_clear_min_seconds"]), base["source_cooldown_clear_min_seconds"], 0, 3600),
+        "source_min_health_score": store.clamp_int(value.get("source_min_health_score", base["source_min_health_score"]), base["source_min_health_score"], 0, 100),
+        "capture_stall_timeout_seconds": store.clamp_int(value.get("capture_stall_timeout_seconds", base["capture_stall_timeout_seconds"]), base["capture_stall_timeout_seconds"], 15, 300),
         "encode_concurrency": store.clamp_int(value.get("encode_concurrency", base["encode_concurrency"]), base["encode_concurrency"], 1, 16),
         "encode_poll_seconds": store.clamp_float(value.get("encode_poll_seconds", base["encode_poll_seconds"]), base["encode_poll_seconds"], 1, 600),
         "encode_lease_seconds": store.clamp_int(value.get("encode_lease_seconds", base["encode_lease_seconds"]), base["encode_lease_seconds"], 60, 86400),
@@ -286,6 +294,11 @@ def public_live_analysis(database) -> dict[str, Any]:
 
 def _stream_defaults() -> dict[str, Any]:
     return {
+        "enabled": store.env_bool("STREAM_QUALITY_ENABLED", True),
+        "pause_during_recording": store.env_bool("STREAM_QUALITY_PAUSE_DURING_RECORDING", True),
+        "only_auto_channels": store.env_bool("STREAM_QUALITY_ONLY_AUTO_CHANNELS", True),
+        "skip_udpxy": store.env_bool("STREAM_QUALITY_SKIP_UDPXY", True),
+        "per_host_delay_seconds": store.env_float("STREAM_QUALITY_PER_HOST_DELAY_SECONDS", 2.0),
         "sample_count": store.env_int("STREAM_QUALITY_SAMPLE_COUNT", 2),
         "timeout_seconds": store.env_float("STREAM_QUALITY_TIMEOUT_SECONDS", 20),
         "workers": store.env_int("STREAM_QUALITY_WORKERS", 3),
@@ -295,6 +308,11 @@ def _stream_defaults() -> dict[str, Any]:
 
 def _stream_normalize(value: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
     return {
+        "enabled": bool(value.get("enabled", base["enabled"])),
+        "pause_during_recording": bool(value.get("pause_during_recording", base["pause_during_recording"])),
+        "only_auto_channels": bool(value.get("only_auto_channels", base["only_auto_channels"])),
+        "skip_udpxy": bool(value.get("skip_udpxy", base["skip_udpxy"])),
+        "per_host_delay_seconds": store.clamp_float(value.get("per_host_delay_seconds", base["per_host_delay_seconds"]), base["per_host_delay_seconds"], 0, 60),
         "sample_count": store.clamp_int(value.get("sample_count", base["sample_count"]), base["sample_count"], 1, 20),
         "timeout_seconds": store.clamp_float(value.get("timeout_seconds", base["timeout_seconds"]), base["timeout_seconds"], 1, 300),
         "workers": store.clamp_int(value.get("workers", base["workers"]), base["workers"], 1, 32),

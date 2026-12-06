@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -27,6 +28,12 @@ RECORDING_ROOT = Path("/data/recordings")
 WORKER_ID = f"{socket.gethostname()}:{os.getpid()}"
 IN_PLACE_RETRY_DELAY = 3
 IN_PLACE_SWITCH_DELAY = 2
+_CAPTURE_POLL_SECONDS = 1.0
+_CAPTURE_LOCAL = threading.local()
+
+
+class StreamStalledError(RuntimeError):
+    """Raised when ffmpeg stops writing bytes for longer than the stall timeout."""
 
 
 def safe_name(value: str) -> str:
@@ -387,8 +394,29 @@ def _epg_deviation_suspect(recording: dict, output_path: Path) -> bool:
     return False
 
 
-def _capture_with_ffmpeg(source_url: str, output_path: Path, duration: int) -> None:
-    command = [
+def _terminate_ffmpeg(proc: subprocess.Popen, *, graceful: bool) -> None:
+    if proc.poll() is not None:
+        return
+    if graceful and os.name != "nt":
+        try:
+            proc.send_signal(signal.SIGINT)
+            proc.wait(timeout=8)
+            return
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    try:
+        proc.terminate()
+        proc.wait(timeout=3)
+    except (OSError, subprocess.TimeoutExpired):
+        try:
+            proc.kill()
+            proc.wait(timeout=3)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
+def _build_ffmpeg_command(source_url: str, output_path: Path, duration: int) -> list[str]:
+    return [
         _ffmpeg_executable(),
         "-hide_banner",
         "-loglevel",
@@ -405,7 +433,65 @@ def _capture_with_ffmpeg(source_url: str, output_path: Path, duration: int) -> N
         "copy",
         str(output_path),
     ]
-    subprocess.run(command, check=True, timeout=duration + 180, env=ffmpeg_environment(command[0]))
+
+
+def _capture_with_ffmpeg(
+    source_url: str,
+    output_path: Path,
+    duration: int,
+    *,
+    stall_timeout: float | None = None,
+    wall_clock_grace: float = 10.0,
+) -> None:
+    command = _build_ffmpeg_command(source_url, output_path, duration)
+    effective_stall = float(
+        stall_timeout
+        if stall_timeout is not None
+        else getattr(_CAPTURE_LOCAL, "stall_timeout", 45.0)
+    )
+    startup_limit = min(30.0, max(5.0, effective_stall))
+    proc = subprocess.Popen(command, env=ffmpeg_environment(command[0]))
+    started = time.monotonic()
+    last_growth = started
+    last_size = -1
+    wall_deadline = started + max(1, int(duration)) + max(0.0, float(wall_clock_grace))
+    try:
+        while True:
+            rc = proc.poll()
+            if rc is not None:
+                if rc != 0:
+                    raise subprocess.CalledProcessError(rc, command)
+                return
+            now_mono = time.monotonic()
+            try:
+                current_size = output_path.stat().st_size if output_path.is_file() else 0
+            except OSError:
+                current_size = 0
+            if current_size > last_size:
+                last_size = current_size
+                last_growth = now_mono
+            if now_mono >= wall_deadline:
+                logger.warning(
+                    "ffmpeg reached wall-clock deadline; requesting graceful stop output=%s size=%s",
+                    output_path,
+                    max(0, last_size),
+                )
+                _terminate_ffmpeg(proc, graceful=True)
+                return
+            if last_size <= 0 and (now_mono - started) >= startup_limit:
+                _terminate_ffmpeg(proc, graceful=False)
+                raise StreamStalledError(
+                    f"ffmpeg produced no data for {now_mono - started:.1f}s"
+                )
+            if last_size > 0 and (now_mono - last_growth) >= effective_stall:
+                _terminate_ffmpeg(proc, graceful=False)
+                raise StreamStalledError(
+                    f"ffmpeg output stalled for {now_mono - last_growth:.1f}s at {last_size} bytes"
+                )
+            time.sleep(min(_CAPTURE_POLL_SECONDS, max(0.01, wall_deadline - now_mono)))
+    finally:
+        if proc.poll() is None:
+            _terminate_ffmpeg(proc, graceful=False)
 
 
 def _capture_with_pyav(source_url: str, output_path: Path, duration: int) -> None:
@@ -486,13 +572,12 @@ def max_source_switches(database=None) -> int:
 
 
 def _next_recording_source(database, recording: dict) -> dict | None:
-    """Return an untried enabled source for the channel, or None.
+    """Return an untried enabled source for the channel, ordered by recording health.
 
-    Sources are offered in priority order and each one is tried once; the
-    recorder never falls back to a source it already failed on.
+    Sources are offered in health-adjusted priority order and each one is tried
+    once; the recorder never falls back to a source it already failed on.
     """
     from iptv_pilot.sources import resolver
-    from iptv_pilot.sources.models import ordered_sources
 
     channel = database.channels.find_one({"channel_id": recording["channel_id"]})
     if not channel:
@@ -501,7 +586,7 @@ def _next_recording_source(database, recording: dict) -> dict | None:
     if recording.get("source_id"):
         tried.add(str(recording["source_id"]))
     current_url = recording.get("source_url")
-    for row in ordered_sources(resolver.sources_for(database, channel)):
+    for row in resolver.recording_candidates(database, channel):
         if str(row.get("source_id")) in tried:
             continue
         if row.get("url") and row.get("url") == current_url:
@@ -580,8 +665,16 @@ def process_recording(database, recording: dict) -> None:
             logger.warning("live ASR setup unavailable; recording continues", exc_info=True)
             observer = None
     try:
-        from iptv_pilot.recorder.partials import part_metadata, report_source, save_partial
+        from iptv_pilot.recorder.partials import (
+            coverage_metrics,
+            part_metadata,
+            report_source,
+            save_partial,
+        )
+        from iptv_pilot.sources.resolver import is_recording_degraded
 
+        runtime_cfg = load_recording_runtime(database)
+        _CAPTURE_LOCAL.stall_timeout = float(runtime_cfg["capture_stall_timeout_seconds"])
         attempt_start = [now]
         in_place_round = 0
         window_total = recording.get("window_seconds")
@@ -598,7 +691,7 @@ def process_recording(database, recording: dict) -> None:
             tag = f"{method}:{in_place_round}" if in_place_round else method
             save_partial(database, recording, path, attempt_start[0], tag)
             try:
-                report_source(database, recording, False)
+                report_source(database, recording, False, attempt_key=tag)
             except Exception:
                 logger.warning("source recording health update deferred")
             attempt_start[0] = datetime.now(UTC)
@@ -629,15 +722,15 @@ def process_recording(database, recording: dict) -> None:
                     except Exception:
                         logger.warning("live ASR abort failed", exc_info=True)
                     observer = None
+                tag = f"interrupted:{in_place_round}" if in_place_round else "interrupted"
                 try:
-                    tag = f"interrupted:{in_place_round}" if in_place_round else "interrupted"
                     save_partial(database, recording, temporary_path, attempt_start[0], tag)
                 except Exception:
                     logger.warning("could not register partial recording; artifact retained", exc_info=True)
                 temporary_path.unlink(missing_ok=True)
                 if not isinstance(exc, OSError):
                     try:
-                        report_source(database, recording, False)
+                        report_source(database, recording, False, attempt_key=tag)
                     except Exception:
                         logger.warning("source recording health update deferred")
 
@@ -650,16 +743,25 @@ def process_recording(database, recording: dict) -> None:
                 attempts_on_source = int(recording.get("source_attempts", 0)) + 1
                 switches = int(recording.get("source_switches", 0))
                 retry_count = int(recording.get("retry_count", 0)) + 1
-                maximum = int(load_recording_runtime(database)["max_retries"])
+                runtime_now = load_recording_runtime(database)
+                maximum = int(runtime_now["max_retries"])
                 tried = list(recording.get("tried_source_ids") or [])
                 if recording.get("source_id") and str(recording["source_id"]) not in tried:
                     tried.append(str(recording["source_id"]))
 
                 switch_to = None
-                budget_left = attempts_on_source <= same_source_retries(database)
+                skip_same_source = isinstance(exc, StreamStalledError)
+                if not skip_same_source and recording.get("source_id"):
+                    current_doc = database.sources.find_one({"source_id": recording["source_id"]})
+                    if current_doc and is_recording_degraded(current_doc, int(runtime_now["source_min_health_score"])):
+                        skip_same_source = True
+                budget_left = (not skip_same_source) and (attempts_on_source <= same_source_retries(database))
                 if not budget_left and switches < max_source_switches(database):
                     switch_to = _next_recording_source(database, recording)
                     budget_left = switch_to is not None
+                if not budget_left and skip_same_source and attempts_on_source <= same_source_retries(database):
+                    # No healthier alternative available; fall back to same-source retry.
+                    budget_left = True
                 if budget_left and (retry_count + switches) > maximum + max_source_switches(database):
                     budget_left = False
                 if not budget_left:
@@ -710,10 +812,20 @@ def process_recording(database, recording: dict) -> None:
         latest = database.recordings.find_one({"_id": recording["_id"], "claim_id": claim_id}, {"recording_parts": 1})
         if latest and latest.get("recording_parts"):
             recording["recording_parts"] = latest["recording_parts"]
+        final_duration_sec = int(round(actual_duration)) if actual_duration else duration
+        final_size_bytes = size
+        extra_part_fields: dict = {}
         if recording.get("recording_parts"):
             part = part_metadata(recording, output_path, attempt_start[0], actual_duration or duration, capture_method)
             database.recordings.update_one({"_id": recording["_id"], "claim_id": claim_id},
                                           {"$push": {"recording_parts": part}})
+            recording["recording_parts"] = [*recording["recording_parts"], part]
+            readable = [p for p in recording["recording_parts"] if p.get("path") and Path(p["path"]).is_file()]
+            if not readable:
+                readable = list(recording["recording_parts"])
+            final_duration_sec = int(round(sum(float(p.get("duration") or 0) for p in readable)))
+            final_size_bytes = sum(int(p.get("size_bytes") or 0) for p in readable)
+            extra_part_fields = coverage_metrics(recording)
         owned = database.recordings.update_one(
             {"_id": recording["_id"], "claim_id": claim_id},
             [{
@@ -727,8 +839,9 @@ def process_recording(database, recording: dict) -> None:
                     "capture_state": "partial" if recording.get("recording_parts") else "completed",
                     "file_path": str(output_path),
                     "asr_source_path": str(output_path),
-                    "duration_sec": int(round(actual_duration)) if actual_duration else duration,
-                    "size_bytes": size,
+                    "duration_sec": final_duration_sec,
+                    "size_bytes": final_size_bytes,
+                    **extra_part_fields,
                     "capture_method": capture_method,
                     "capture_started_at": now,
                     "capture_ended_at": datetime.now(UTC),
@@ -768,6 +881,9 @@ def process_recording(database, recording: dict) -> None:
         except Exception:
             logger.warning("could not register partial recording; artifact retained", exc_info=True)
         raise
+    finally:
+        if hasattr(_CAPTURE_LOCAL, "stall_timeout"):
+            delattr(_CAPTURE_LOCAL, "stall_timeout")
 
 
 def handle_failure(database, recording: dict, error: Exception) -> None:
