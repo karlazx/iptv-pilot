@@ -155,7 +155,7 @@ def publish_partial(database, recording, reason):
         "missing_seconds": metrics["missing_seconds"],
         "live_state": "fallback", "asr_state": "waiting",
         "summary_state": "waiting", "completed_at": datetime.now(UTC), "next_asr_attempt_at": None,
-        "encode_status": "pending", "next_encode_attempt_at": None, "keep_original": True}})
+        "encode_status": "pending", "next_encode_attempt_at": None}})
     return True
 
 

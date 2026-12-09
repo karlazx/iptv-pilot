@@ -468,15 +468,325 @@ def _fail(database, recording: dict, claim_id: str | None, error: str) -> None:
 
 
 def encode_recording(database, recording: dict, settings: dict) -> None:
+    if recording.get("recording_parts"):
+        _encode_multipart_recording(database, recording, settings)
+        reap_originals(database)
+        return
     source = recording["file_path"]
     if Path(source).suffix.lower() not in {".mp4", ".m4v"}:
         database.recordings.update_one({"_id": recording["_id"], "encode_claim_id": recording.get("encode_claim_id")},
             [{"$set": {"asr_source_path": {"$ifNull": ["$asr_source_path", source]},
                        "original_file_path": {"$ifNull": ["$original_file_path", source]},
-                       "keep_original": bool(settings.get("keep_original") or recording.get("recording_parts"))}}])
+                       "keep_original": bool(settings.get("keep_original"))}}])
     with MediaReader(database, source):
         _encode_recording(database, recording, settings)
     reap_originals(database)
+
+
+def _encode_part(
+    database,
+    recording_id,
+    source: Path,
+    settings: dict,
+    *,
+    fallback_duration: float = 0.0,
+    existing_mp4: Path | None = None,
+) -> dict:
+    """Encode a single part file to MP4, or reuse a valid sibling MP4."""
+    if source.suffix.lower() in {".mp4", ".m4v"}:
+        size = source.stat().st_size
+        return {
+            "status": "already_mp4",
+            "path": source,
+            "size_bytes": size,
+            "original_size_bytes": size,
+            "duration": fallback_duration or probe_duration(source) or 0.0,
+            "backend": "already_mp4",
+            "seconds": 0,
+        }
+
+    output = output_path_for(source)
+    original_size = source.stat().st_size
+    expected = probe_duration(source) or float(fallback_duration or 0.0)
+    tolerance = duration_tolerance(database)
+
+    if output.is_file() and output.stat().st_size > 1024:
+        existing_actual = probe_duration(output)
+        same_as_published = existing_mp4 is not None and output.resolve() == existing_mp4.resolve()
+        duration_ok = not expected or not existing_actual or existing_actual >= expected * tolerance
+        if same_as_published or duration_ok:
+            return {
+                "status": "done",
+                "path": output,
+                "original_path": source,
+                "size_bytes": output.stat().st_size,
+                "original_size_bytes": original_size,
+                "encoded_size_bytes": output.stat().st_size,
+                "duration": existing_actual or expected or fallback_duration,
+                "backend": "reused_mp4",
+                "seconds": 0,
+            }
+
+    temporary = output.with_suffix(".encoding.mp4")
+    temporary.unlink(missing_ok=True)
+    available = shutil.disk_usage(source.parent).free
+    estimated = int(original_size * 1.2)
+    if available < estimated:
+        raise RuntimeError(f"not enough free space: need ~{estimated} bytes, free {available}")
+
+    started = time.monotonic()
+    timeout = max(600, int(expected or fallback_duration or 0) * 30)
+    try:
+        backend_used = _run_with_fallback(
+            recording_id,
+            source,
+            temporary,
+            settings,
+            timeout=timeout,
+        )
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+
+    actual = probe_duration(temporary)
+    if expected and actual and actual < expected * tolerance:
+        temporary.unlink(missing_ok=True)
+        raise RuntimeError(f"encoded duration {actual:.0f}s is shorter than source {expected:.0f}s")
+
+    encoded_size = temporary.stat().st_size
+    if settings.get("skip_if_larger", True) and encoded_size >= original_size:
+        temporary.unlink(missing_ok=True)
+        remux_temp = output.with_suffix(".remuxing.mp4")
+        remux_temp.unlink(missing_ok=True)
+        adopted_remux = False
+        try:
+            _run_ffmpeg(
+                remux_command(source, remux_temp),
+                timeout=max(300, int(expected or 0) * 4),
+                nice_value=_nice_from(settings),
+            )
+            remux_actual = probe_duration(remux_temp)
+            remux_size = remux_temp.stat().st_size if remux_temp.is_file() else 0
+            duration_ok = not (expected and remux_actual and remux_actual < expected * tolerance)
+            if remux_size > 1024 and remux_size < original_size and duration_ok:
+                remux_temp.replace(temporary)
+                encoded_size = remux_size
+                actual = remux_actual or actual
+                backend_used = "remux_smaller"
+                adopted_remux = True
+        except Exception:
+            logger.debug("smaller-remux fallback failed id=%s part=%s", recording_id, source, exc_info=True)
+        finally:
+            remux_temp.unlink(missing_ok=True)
+        if not adopted_remux:
+            elapsed = int(time.monotonic() - started)
+            return {
+                "status": "skipped",
+                "reason": "encoded_larger_than_source",
+                "path": source,
+                "size_bytes": original_size,
+                "original_size_bytes": original_size,
+                "encoded_size_bytes": encoded_size,
+                "duration": expected or fallback_duration,
+                "backend": backend_used,
+                "seconds": elapsed,
+            }
+
+    try:
+        temporary.replace(output)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        raise
+    elapsed = int(time.monotonic() - started)
+    return {
+        "status": "done",
+        "path": output,
+        "original_path": source,
+        "size_bytes": encoded_size,
+        "original_size_bytes": original_size,
+        "encoded_size_bytes": encoded_size,
+        "duration": actual or expected or fallback_duration,
+        "backend": backend_used,
+        "seconds": elapsed,
+    }
+
+
+def _encode_multipart_recording(database, recording: dict, settings: dict) -> None:
+    claim_id = recording.get("encode_claim_id")
+    parts = [dict(part) for part in (recording.get("recording_parts") or [])]
+    if not parts:
+        _encode_recording(database, recording, settings)
+        return
+
+    current_main = str(recording.get("file_path") or "")
+    existing_main = (
+        Path(current_main)
+        if current_main and Path(current_main).suffix.lower() in {".mp4", ".m4v"}
+        else None
+    )
+    original_main = str(recording.get("original_file_path") or "")
+    total_elapsed = 0
+    last_backend_used = str(recording.get("encode_backend_used") or "")
+    encoded_count = 0
+    reused_count = 0
+    skipped_count = 0
+
+    modes = resolve_encode_modes(settings)
+    logger.info(
+        "multipart encoding started id=%s worker=%s parts=%s height=%s crf=%s mode=%s",
+        recording["_id"],
+        WORKER_ID,
+        len(parts),
+        settings.get("height"),
+        settings.get("crf"),
+        modes[0],
+    )
+
+    for index, part in enumerate(parts):
+        raw_path = str(part.get("path") or "")
+        if not raw_path:
+            continue
+        part_source = Path(raw_path)
+        if part_source.suffix.lower() in {".mp4", ".m4v"}:
+            if part_source.is_file():
+                part["size_bytes"] = part_source.stat().st_size
+            part.setdefault("encode_status", "done")
+            continue
+        if part.get("encode_status") == "skipped" and part_source.is_file():
+            skipped_count += 1
+            continue
+        if not part_source.is_file():
+            sibling = output_path_for(part_source)
+            if sibling.is_file() and sibling.stat().st_size > 1024:
+                part["original_path"] = str(part_source)
+                part["path"] = str(sibling)
+                part["size_bytes"] = sibling.stat().st_size
+                part["encode_status"] = "done"
+                part["original_retired"] = True
+                reused_count += 1
+                continue
+            _fail(database, recording, claim_id, f"recording part file is missing: {part_source}")
+            return
+
+        try:
+            with MediaReader(database, str(part_source)):
+                result = _encode_part(
+                    database,
+                    recording["_id"],
+                    part_source,
+                    settings,
+                    fallback_duration=float(part.get("duration") or 0),
+                    existing_mp4=existing_main,
+                )
+        except Exception as exc:
+            _fail(
+                database,
+                recording,
+                claim_id,
+                f"part {part.get('id', index)} encode failed: {exc}",
+            )
+            return
+
+        if result["status"] == "done":
+            part["original_path"] = str(part_source)
+            part["path"] = str(result["path"])
+            part["size_bytes"] = int(result["size_bytes"])
+            part["original_size_bytes"] = int(result["original_size_bytes"])
+            part["encode_status"] = "done"
+            part["encode_backend_used"] = result["backend"]
+            part["original_retired"] = False
+            if result["backend"] == "reused_mp4":
+                reused_count += 1
+            else:
+                encoded_count += 1
+            total_elapsed += int(result.get("seconds") or 0)
+            if result["backend"] != "reused_mp4" or not last_backend_used:
+                last_backend_used = result["backend"]
+        elif result["status"] == "skipped":
+            part["encode_status"] = "skipped"
+            part["encode_reason"] = result.get("reason") or "encoded_larger_than_source"
+            part["size_bytes"] = int(result["size_bytes"])
+            part["original_size_bytes"] = int(result["original_size_bytes"])
+            part["encoded_size_bytes"] = int(result.get("encoded_size_bytes") or 0)
+            skipped_count += 1
+            total_elapsed += int(result.get("seconds") or 0)
+            if not last_backend_used:
+                last_backend_used = result["backend"]
+
+        progress = database.recordings.update_one(
+            {"_id": recording["_id"], "encode_claim_id": claim_id},
+            {"$set": {"recording_parts": parts, "encode_heartbeat_at": datetime.now(UTC)}},
+        )
+        if progress.matched_count == 0:
+            logger.warning("encode claim lost mid-multipart id=%s claim=%s", recording["_id"], claim_id)
+            return
+
+    final_file_path = ""
+    for part in parts:
+        if original_main and part.get("original_path") == original_main and part.get("path"):
+            final_file_path = str(part["path"])
+            break
+        if current_main and part.get("path") == current_main:
+            final_file_path = str(part["path"])
+            break
+    if not final_file_path:
+        for part in reversed(parts):
+            if part.get("path"):
+                final_file_path = str(part["path"])
+                break
+    final_file_path = final_file_path or current_main
+
+    total_size_bytes = sum(int(part.get("size_bytes") or 0) for part in parts)
+    total_original_bytes = sum(
+        int(part.get("original_size_bytes") or part.get("size_bytes") or 0) for part in parts
+    )
+    total_duration_sec = int(round(sum(float(part.get("duration") or 0) for part in parts)))
+    all_skipped = bool(parts) and all(part.get("encode_status") == "skipped" for part in parts)
+    keep_original = bool(settings.get("keep_original")) or all_skipped
+
+    result = database.recordings.update_one(
+        {"_id": recording["_id"], "encode_claim_id": claim_id},
+        {
+            "$set": {
+                "recording_parts": parts,
+                "file_path": final_file_path,
+                "encode_status": "skipped" if all_skipped else "done",
+                "encode_reason": "encoded_larger_than_source" if all_skipped else None,
+                "encode_backend_used": last_backend_used or modes[0],
+                "encoded_at": datetime.now(UTC),
+                "encode_seconds": total_elapsed,
+                "encoded_size_bytes": total_size_bytes,
+                "original_size_bytes": total_original_bytes,
+                "size_bytes": total_size_bytes,
+                "duration_sec": total_duration_sec or recording.get("duration_sec"),
+                "keep_original": keep_original,
+                "original_retired": False,
+                "encode_settings": {
+                    "height": settings.get("height"),
+                    "crf": settings.get("crf"),
+                    "preset": settings.get("preset"),
+                    "backend": settings.get("backend"),
+                    "cpu_threads": _cpu_threads_from(settings),
+                },
+                "next_encode_attempt_at": None,
+                "encode_error": None,
+            }
+        },
+    )
+    if result.matched_count == 0:
+        logger.warning("encode claim lost id=%s claim=%s", recording["_id"], claim_id)
+        return
+    logger.info(
+        "multipart encoding finished id=%s parts=%s encoded=%s reused=%s skipped=%s original_bytes=%s encoded_bytes=%s seconds=%s",
+        recording["_id"],
+        len(parts),
+        encoded_count,
+        reused_count,
+        skipped_count,
+        total_original_bytes,
+        total_size_bytes,
+        total_elapsed,
+    )
 
 
 def _run_with_fallback(
@@ -684,19 +994,57 @@ def _encode_recording(database, recording: dict, settings: dict) -> None:
 def requeue_pending(database) -> int:
     """Mark recordings the encoder has not seen yet.
 
-    Covers rows created before rc.6 (no ``encode_status``) and rows recorded
-    while compression was disabled.  Rows already marked ``done``/``skipped``
-    are left alone so a restart never re-encodes the archive.
+    Covers rows created before rc.6 (no ``encode_status``), rows recorded while
+    compression was disabled, and historical multi-part recordings that still
+    carry unencoded ``.ts`` parts.  Rows already marked ``done``/``skipped``
+    with no remaining unencoded parts are left alone so a restart never
+    re-encodes the archive.
     """
-    result = database.recordings.update_many(
+    terminal_statuses = [
+        "completed",
+        "asr_processing",
+        "asr_done",
+        "summarizing",
+        "summarized",
+        "asr_failed",
+        "summary_failed",
+    ]
+    missing_status = database.recordings.update_many(
         {
             "encode_status": {"$exists": False},
             "file_path": {"$exists": True},
-            "status": {"$in": ["completed", "asr_processing", "asr_done", "summarizing", "summarized", "asr_failed", "summary_failed"]},
+            "status": {"$in": terminal_statuses},
         },
         {"$set": {"encode_status": "pending"}},
     )
-    return result.modified_count
+    multipart_unencoded = database.recordings.update_many(
+        {
+            "encode_status": "done",
+            "status": {"$in": terminal_statuses},
+            "recording_parts": {
+                "$elemMatch": {
+                    "path": {"$regex": r"\.ts$", "$options": "i"},
+                    "encode_status": {"$ne": "skipped"},
+                }
+            },
+        },
+        {"$set": {"encode_status": "pending", "next_encode_attempt_at": None}},
+    )
+    return missing_status.modified_count + multipart_unencoded.modified_count
+
+
+def _temporary_encode_paths(recording: dict) -> list[Path]:
+    paths: list[Path] = []
+    raw_main = recording.get("file_path")
+    if raw_main:
+        paths.append(Path(raw_main).with_suffix(".encoding.mp4"))
+    for part in recording.get("recording_parts") or []:
+        raw_part = part.get("path")
+        if raw_part:
+            candidate = Path(raw_part).with_suffix(".encoding.mp4")
+            if candidate not in paths:
+                paths.append(candidate)
+    return paths
 
 
 def reclaim_orphans(database, apply: bool = True) -> int:
@@ -713,16 +1061,16 @@ def reclaim_orphans(database, apply: bool = True) -> int:
     for recording in database.recordings.find(
         {"encode_status": "encoding", "encode_heartbeat_at": {"$lt": cutoff}}
     ):
-        source = Path(recording.get("file_path") or "")
-        temporary = source.with_suffix(".encoding.mp4")
+        temporaries = _temporary_encode_paths(recording)
         logger.warning(
             "reclaiming orphaned encode id=%s worker=%s temporary=%s",
             recording["_id"],
             recording.get("encode_worker"),
-            temporary,
+            temporaries[0] if temporaries else "",
         )
         if apply:
-            temporary.unlink(missing_ok=True)
+            for temporary in temporaries:
+                temporary.unlink(missing_ok=True)
             database.recordings.update_one(
                 {"_id": recording["_id"], "encode_status": "encoding"},
                 {
@@ -755,11 +1103,15 @@ def heartbeat_loop(database, stop: threading.Event) -> None:
             for recording in database.recordings.find(
                 {"encode_status": "encoding", "encode_worker": WORKER_ID}
             ):
-                temporary = Path(recording["file_path"]).with_suffix(".encoding.mp4")
-                if temporary.is_file():
+                mtimes = [
+                    temp.stat().st_mtime
+                    for temp in _temporary_encode_paths(recording)
+                    if temp.is_file()
+                ]
+                if mtimes:
                     database.recordings.update_one(
                         {"_id": recording["_id"], "encode_claim_id": recording["encode_claim_id"]},
-                        {"$set": {"encode_progress_at": datetime.fromtimestamp(temporary.stat().st_mtime, UTC)}},
+                        {"$set": {"encode_progress_at": datetime.fromtimestamp(max(mtimes), UTC)}},
                     )
         except Exception:
             logger.warning("encode heartbeat failed", exc_info=True)

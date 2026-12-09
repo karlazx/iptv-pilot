@@ -79,22 +79,91 @@ def retire_file(database, path, root=None):
 
 def reap_originals(database):
     """AI keeps its immutable source until done; LLM no longer needs media."""
-    for row in database.recordings.find({"encode_status": "done", "original_file_path": {"$exists": True},
-                                        "original_retired": {"$ne": True}, "keep_original": {"$ne": True}}).limit(50):
+    query = {
+        "encode_status": "done",
+        "original_retired": {"$ne": True},
+        "keep_original": {"$ne": True},
+        "$or": [
+            {"original_file_path": {"$exists": True}},
+            {"recording_parts.original_path": {"$exists": True}},
+        ],
+    }
+    for row in database.recordings.find(query).limit(50):
         if row.get("asr_enabled", True) and row.get("asr_state") not in {"done", "failed"} and row.get("status") not in {
             "asr_done", "summarizing", "summarized", "asr_failed", "summary_failed"
         }:
             continue
-        original, current = row["original_file_path"], row.get("file_path")
-        if not current or original == current:
+        current = row.get("file_path")
+        parts = row.get("recording_parts") or []
+        active_paths = set()
+        if current:
+            active_paths.add(str(Path(current).resolve()))
+        for part in parts:
+            if part.get("path"):
+                active_paths.add(str(Path(part["path"]).resolve()))
+
+        candidates = []
+        seen_resolved = set()
+        original = row.get("original_file_path")
+        if original:
+            orig_resolved = str(Path(original).resolve())
+            if orig_resolved not in active_paths:
+                candidates.append(original)
+                seen_resolved.add(orig_resolved)
+        for part in parts:
+            part_orig = part.get("original_path")
+            if not part_orig or part.get("original_retired"):
+                continue
+            part_resolved = str(Path(part_orig).resolve())
+            if part_resolved not in active_paths and part_resolved not in seen_resolved:
+                candidates.append(part_orig)
+                seen_resolved.add(part_resolved)
+
+        if not candidates:
+            if current and original and str(Path(current).resolve()) == str(Path(original).resolve()):
+                continue
+            if current:
+                database.recordings.update_one(
+                    {"_id": row["_id"], "file_path": current},
+                    {"$set": {"original_retired": True}},
+                )
             continue
+
         # Future re-transcription will use the published MP4. Existing readers
         # still hold their own lease on the old TS and prevent retirement.
-        database.recordings.update_one({"_id": row["_id"], "file_path": current},
-                                       {"$set": {"asr_source_path": current}})
-        if retire_file(database, original):
-            database.recordings.update_one({"_id": row["_id"], "file_path": current},
-                                           {"$set": {"original_retired": True}})
+        if current:
+            database.recordings.update_one(
+                {"_id": row["_id"], "file_path": current},
+                {"$set": {"asr_source_path": current}},
+            )
+        retired_resolved = set()
+        all_retired = True
+        for path in candidates:
+            if retire_file(database, path):
+                retired_resolved.add(str(Path(path).resolve()))
+            else:
+                all_retired = False
+
+        update_fields = {}
+        if parts and retired_resolved:
+            updated_parts = []
+            changed = False
+            for part in parts:
+                item = dict(part)
+                part_orig = item.get("original_path")
+                if part_orig and str(Path(part_orig).resolve()) in retired_resolved and not item.get("original_retired"):
+                    item["original_retired"] = True
+                    changed = True
+                updated_parts.append(item)
+            if changed:
+                update_fields["recording_parts"] = updated_parts
+        if all_retired:
+            update_fields["original_retired"] = True
+        if update_fields and current:
+            database.recordings.update_one(
+                {"_id": row["_id"], "file_path": current},
+                {"$set": update_fields},
+            )
 
 
 def retire_files(database, paths, root=None):
