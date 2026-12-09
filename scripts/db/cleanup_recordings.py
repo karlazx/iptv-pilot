@@ -23,7 +23,11 @@ def main() -> None:
         if recording.get("asr_enabled", True) and recording.get("status") == "completed":
             continue
         paths = [recording.get(k) for k in ["file_path", "asr_source_path", "original_file_path"]]
-        paths.extend(p["path"] for p in recording.get("recording_parts", []))
+        for part in recording.get("recording_parts", []):
+            if part.get("path"):
+                paths.append(part["path"])
+            if part.get("original_path"):
+                paths.append(part["original_path"])
         if not retire_files(database, paths):
             continue
         database.recordings.delete_one({"_id": recording["_id"]})
