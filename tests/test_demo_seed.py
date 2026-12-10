@@ -1,0 +1,124 @@
+"""Unit tests for the royalty-free synthetic demo stream and database seeder."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+from scripts import demo_seed, demo_stream
+
+
+class _MemoryCollection:
+    def __init__(self) -> None:
+        self.rows: list[dict] = []
+
+    def _matches(self, row: dict, query: dict) -> bool:
+        return all(row.get(k) == v for k, v in query.items())
+
+    def replace_one(self, query: dict, doc: dict, upsert: bool = False):
+        for idx, row in enumerate(self.rows):
+            if self._matches(row, query):
+                self.rows[idx] = dict(doc)
+                return SimpleNamespace(matched_count=1, modified_count=1)
+        if upsert:
+            self.rows.append(dict(doc))
+        return SimpleNamespace(matched_count=0, modified_count=0)
+
+    def delete_many(self, query: dict):
+        before = len(self.rows)
+        self.rows = [row for row in self.rows if not self._matches(row, query)]
+        return SimpleNamespace(deleted_count=before - len(self.rows))
+
+
+class _MemoryDB:
+    def __init__(self) -> None:
+        self._collections: dict[str, _MemoryCollection] = {}
+
+    def __getitem__(self, name: str) -> _MemoryCollection:
+        return self._collections.setdefault(name, _MemoryCollection())
+
+
+def test_demo_seed_is_idempotent_and_satisfies_traceable_evidence_contract(tmp_path: Path):
+    db = _MemoryDB()
+    fixed_now = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
+
+    first = demo_seed.seed_demo_database(
+        db,
+        recordings_root=tmp_path / "rec",
+        watch_media_root=tmp_path / "watch",
+        skip_media=True,
+        now=fixed_now,
+    )
+    second = demo_seed.seed_demo_database(
+        db,
+        recordings_root=tmp_path / "rec",
+        watch_media_root=tmp_path / "watch",
+        skip_media=True,
+        now=fixed_now,
+    )
+
+    assert first == second
+    assert len(db["channels"].rows) == 3
+    assert len(db["sources"].rows) == 6
+    assert len(db["recordings"].rows) == 3
+    assert len(db["transcripts"].rows) == 2
+    assert len(db["summaries"].rows) == 2
+    assert len(db["watch_rules"].rows) == 2
+    assert len(db["watch_events"].rows) == 3
+
+    # Every summary evidence quote must be a verbatim substring of its referenced transcript segment.
+    transcripts_by_rec = {row["recording_id"]: row for row in db["transcripts"].rows}
+    for summary in db["summaries"].rows:
+        assert summary["unlocated_points"] == []
+        seg_by_id = {seg["id"]: seg for seg in transcripts_by_rec[summary["recording_id"]]["segments"]}
+        assert len(summary["evidence"]) >= 3
+        for ev in summary["evidence"]:
+            assert ev["segment_id"] in seg_by_id
+            assert ev["quote"] in seg_by_id[ev["segment_id"]]["text"]
+
+    # Every watch hit must expose available evidence clip + screenshots with future expiry.
+    for event in db["watch_events"].rows:
+        ev = event["evidence"]
+        assert ev["state"] == "available"
+        assert ev["expires_at"] > fixed_now
+        assert ev["clip"]["relative_path"].startswith("evidence/")
+        assert len(ev["screenshots"]) >= 1
+
+    # At least one backup source demonstrates tiered failover cooldown.
+    cooldown_sources = [s for s in db["sources"].rows if s.get("early_exit_cooldown_until")]
+    assert len(cooldown_sources) == 1
+    assert cooldown_sources[0]["early_exit_cooldown_until"] > fixed_now
+
+
+def test_demo_seed_contains_zero_real_broadcasters_or_private_endpoints():
+    dataset = demo_seed.build_demo_dataset()
+    serialized = json.dumps(dataset, default=str, ensure_ascii=False)
+    forbidden = (
+        "CCTV",
+        "东方卫视",
+        "湖南卫视",
+        "凤凰卫视",
+        "udpxy",
+        "192.168.",
+        "10.0.",
+        "6v1.cn",
+        "iptv-pilot-private",
+        "qdrant",
+    )
+    for token in forbidden:
+        assert token.lower() not in serialized.lower(), f"Unexpected non-generic token in demo seed: {token}"
+
+
+def test_demo_stream_m3u_and_ffmpeg_command_are_self_contained(tmp_path: Path):
+    m3u = demo_stream.render_demo_m3u("http://demo-streams:8099")
+    assert m3u.startswith("#EXTM3U\n")
+    assert "http://demo-streams:8099/demo-tech-live/index.m3u8" in m3u
+    assert "http://demo-streams:8099/demo-science-brief/index.m3u8" in m3u
+    assert "http://demo-streams:8099/demo-campus-lecture/index.m3u8" in m3u
+
+    cmd = demo_stream.build_ffmpeg_hls_command("ffmpeg", demo_stream.DEMO_STREAMS[0], tmp_path, font_path=None)
+    assert "-f" in cmd and "lavfi" in cmd
+    assert "testsrc2=size=1280x720:rate=25" in cmd
+    assert str(tmp_path / "index.m3u8") == cmd[-1]

@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IPTVPilot — Self-hosted AI Live Stream DVR &amp; Content Monitor for your NAS</title>
+  <meta name="description" content="Reliably record authorized HLS/M3U streams with multi-source failover, transcribe locally on Intel iGPU, catch real-time keyword hits with evidence clips, and jump straight from traceable AI digests to the exact video timestamp.">
+  <link rel="canonical" href="https://karlazx.github.io/iptv-pilot/">
+  <link rel="alternate" hreflang="en" href="https://karlazx.github.io/iptv-pilot/">
+  <link rel="alternate" hreflang="zh-CN" href="https://karlazx.github.io/iptv-pilot/zh/">
+  <link rel="alternate" hreflang="x-default" href="https://karlazx.github.io/iptv-pilot/">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="IPTVPilot">
+  <meta property="og:title" content="IPTVPilot — Self-hosted AI Live Stream DVR &amp; Content Monitor for your NAS">
+  <meta property="og:description" content="Reliable multi-source HLS/M3U recording, Intel OpenVINO iGPU Whisper ASR, 19.3x VAAPI hardware encoding, real-time keyword Live Watch, and timestamp-linked AI digests.">
+  <meta property="og:url" content="https://karlazx.github.io/iptv-pilot/">
+  <meta property="og:image" content="https://karlazx.github.io/iptv-pilot/assets/images/social-preview.png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="IPTVPilot — Self-hosted AI Live Stream DVR &amp; Content Monitor for your NAS">
+  <meta name="twitter:description" content="Self-hosted NAS live stream DVR with Intel OpenVINO ASR, 19.3x VAAPI encoding, real-time keyword Live Watch, traceable AI digests, and 4 open-core plugin hooks.">
+  <meta name="twitter:image" content="https://karlazx.github.io/iptv-pilot/assets/images/social-preview.png">
+
+  <link rel="stylesheet" href="assets/style.css">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "IPTVPilot",
+    "applicationCategory": "MultimediaApplication",
+    "operatingSystem": "Linux (linux/amd64, Docker Compose)",
+    "license": "https://www.apache.org/licenses/LICENSE-2.0",
+    "softwareVersion": "0.1.0-rc.30",
+    "url": "https://karlazx.github.io/iptv-pilot/",
+    "codeRepository": "https://github.com/karlazx/iptv-pilot",
+    "description": "Self-hosted AI Live Stream DVR & Content Monitor for personal NAS: multi-source HLS/M3U recording, Intel OpenVINO iGPU ASR, VAAPI hardware encoding, real-time keyword monitoring with evidence clips, and traceable AI digests.",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    }
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "Does IPTVPilot bundle IPTV playlists, stream URLs, or EPG feeds?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "No. IPTVPilot is a neutral self-hosted software tool for trusted private networks. A fresh installation starts with zero channels by design. You must provide your own self-owned or properly authorized HLS/M3U streams."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "What hardware is required to run IPTVPilot?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Any linux/amd64 host or NAS running Docker Engine and Docker Compose 2.21+. Intel iGPU acceleration (OpenVINO Whisper ASR and VAAPI hardware encoding) is optional via /dev/dri/renderD128, and CPU fallback works automatically when no Intel iGPU is present."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How is IPTVPilot different from traditional DVRs like Tvheadend or Jellyfin DVR?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Traditional DVRs mainly save raw video files. IPTVPilot adds unattended multi-source failover with a 45s stall watchdog, standalone no-EPG schedules, multi-stream Live Watch keyword monitoring with evidence clips and snapshots, live dual-channel transcription, traceable AI digests anchored to exact video seconds, and 4 lightweight open-core plugin hooks."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Does my media or transcript data leave my local network?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Recordings, live buffers, and Whisper transcription run 100% locally on your NAS. For AI summaries, you can connect a local OpenAI-compatible LLM, a cloud provider of your choice, or run LLM_PROVIDER=mock completely offline."
+        }
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="#">
+        <span class="brand-mark">IP</span>
+        <span>IPTVPilot</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#extensibility">Extensibility</a>
+        <a href="#quickstart">Quick Start</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="lang-switch" href="zh/" lang="zh-CN">中文</a>
+        <a class="btn btn-primary btn-sm" href="https://github.com/karlazx/iptv-pilot" target="_blank" rel="noopener">★ Star on GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <div class="hero-top">
+          <div class="pill-row">
+            <span class="pill">Apache-2.0 Open Source</span>
+            <span class="pill">linux/amd64 · Docker Compose</span>
+            <span class="pill green">Intel OpenVINO + VAAPI Verified</span>
+          </div>
+          <h1>Self-hosted AI Live Stream DVR &amp; Content Monitor for your NAS</h1>
+          <p class="hero-sub">
+            Reliably record authorized HLS/M3U streams with multi-source failover, transcribe locally on Intel iGPU, catch real-time keyword hits with evidence clips, and jump straight from traceable AI digests to the exact video timestamp.
+          </p>
+          <div class="hero-cta">
+            <a class="btn btn-primary" href="https://github.com/karlazx/iptv-pilot" target="_blank" rel="noopener">★ Star on GitHub</a>
+            <a class="btn btn-dark-ghost" href="#demo">Try 60s Local Demo</a>
+            <a class="btn btn-dark-ghost" href="https://6v1.cn/content/iptv-pilot" target="_blank" rel="noopener">Read Engineering Blog (6v1.cn)</a>
+          </div>
+        </div>
+
+        <div class="browser-frame">
+          <div class="browser-bar">
+            <span class="dot r"></span>
+            <span class="dot y"></span>
+            <span class="dot g"></span>
+            <span class="browser-url">http://localhost:5190 · Royalty-Free Synthetic Stream Demo</span>
+          </div>
+          <img src="assets/images/demo-hero.gif" alt="IPTVPilot 30-second end-to-end walkthrough on royalty-free synthetic test streams" width="960">
+          <div class="browser-caption">
+            Multi-stream Live Watch &rarr; Keyword hit with evidence clips &amp; snapshots &rarr; Click any AI digest quote to jump directly to the exact video second.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">Why IPTVPilot</span>
+          <h2>Stop scrubbing through hours of raw recordings</h2>
+          <p>IPTVPilot is a self-hosted live stream archiving, real-time monitoring, and traceable information digest system built for unattended personal NAS operation.</p>
+        </div>
+
+        <div class="grid-2">
+          <article class="card">
+            <span class="card-tag">Reliability</span>
+            <h3>Multi-Source Failover &amp; No-EPG Schedules</h3>
+            <p>Maintain multiple candidate lines per channel with primary locking or automatic failover, 45s FFmpeg stall watchdog, tiered cooldown against bad sources, XMLTV subscriptions, and standalone clock-based recurring schedules without EPG.</p>
+          </article>
+          <article class="card">
+            <span class="card-tag emerald">Real-Time Monitoring</span>
+            <h3>Multi-Stream Live Watch with Evidence</h3>
+            <p>Watch multiple authorized streams simultaneously (1–8 configurable; 3 concurrent streams verified on Intel N305) using rolling buffers. Keyword/glossary matches automatically save surrounding evidence video clips and keyframe snapshots.</p>
+          </article>
+          <article class="card">
+            <span class="card-tag">Traceable AI</span>
+            <h3>Live Transcription &amp; Timestamped AI Digests</h3>
+            <p>Local audio tap feeds isolated 30s live previews and 300s formal transcripts without slowing recording. Every formal summary point carries a verbatim <code>evidence.quote</code> linked directly to the playback second.</p>
+          </article>
+          <article class="card">
+            <span class="card-tag emerald">Low-Power NAS</span>
+            <h3>Intel iGPU Acceleration &amp; Auto Space Reclaim</h3>
+            <p>Optional OpenVINO iGPU Whisper ASR + VAAPI hardware encoding (<code>vaapi_full &rarr; vaapi_swdec &rarr; cpu</code> fallback), overnight transcode windows (<code>01:00–06:30</code>), native multi-part MP4 compression, and safe original <code>.ts</code> retirement.</p>
+          </article>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Dimension</th>
+                <th>Generic Players / Scripts</th>
+                <th>Traditional Open-Source DVRs</th>
+                <th class="highlight-col">IPTVPilot</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Unattended Reliability</strong></td>
+                <td>Fragile; sync overwrites edits</td>
+                <td>Playback &amp; basic timers</td>
+                <td class="highlight-col">Rename guard, multi-source health scores, 45s stall watchdog, tiered cooldown</td>
+              </tr>
+              <tr>
+                <td><strong>No-EPG Scheduling</strong></td>
+                <td>Manual start/stop</td>
+                <td>Heavily EPG-dependent</td>
+                <td class="highlight-col">XMLTV rules <strong>plus</strong> standalone clock-based recurring schedules</td>
+              </tr>
+              <tr>
+                <td><strong>Fast Retrieval</strong></td>
+                <td>Manual scrubbing</td>
+                <td>Raw video archive only</td>
+                <td class="highlight-col">Live dual-channel transcription + traceable AI digests anchored to exact seconds</td>
+              </tr>
+              <tr>
+                <td><strong>Lightweight Watch</strong></td>
+                <td>Not supported</td>
+                <td>Not supported</td>
+                <td class="highlight-col">Multi-stream rolling buffer, keyword hits auto-save evidence clips &amp; snapshots</td>
+              </tr>
+              <tr>
+                <td><strong>NAS Efficiency</strong></td>
+                <td>CPU-bound software encode</td>
+                <td>DIY external transcode scripts</td>
+                <td class="highlight-col">Intel OpenVINO ASR + 19.3x VAAPI encode + overnight window &amp; auto <code>.ts</code> reclaim</td>
+              </tr>
+              <tr>
+                <td><strong>Extensibility</strong></td>
+                <td>Hard to extend</td>
+                <td>Heavy plugins or core forks</td>
+                <td class="highlight-col">4 lightweight plugin hooks (routes, jobs, settings, dynamic pages) — no fork needed</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section subtle" id="benchmarks">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">Real NAS Benchmarks</span>
+          <h2>Measured on a single low-power Intel N305 NAS</h2>
+          <p>All numbers below come from public release verification on <code>linux/amd64</code> Docker Compose. Actual throughput varies by hardware, bitrate, and model choice.</p>
+        </div>
+
+        <div class="grid-4">
+          <div class="metric-card">
+            <div class="metric-value green">19.3x</div>
+            <div class="metric-label">Intel VAAPI Hardware Encode</div>
+            <p class="metric-desc">30s clip encoded in 1.56s with avg CPU &lt; 1 core (<code>vaapi_full</code> on <code>/dev/dri/renderD128</code>).</p>
+          </div>
+          <div class="metric-card">
+            <div class="metric-value">-49%</div>
+            <div class="metric-label">OpenVINO iGPU Whisper ASR</div>
+            <p class="metric-desc">316s &rarr; 162s on 100 verified Mandarin clips; 118-min recording done in ~15 min within 3 GiB RAM, zero OOM.</p>
+          </div>
+          <div class="metric-card">
+            <div class="metric-value green">~151 GiB</div>
+            <div class="metric-label">Multi-Part Space Reclaimed</div>
+            <p class="metric-desc">Single 2.71 GB multi-part recording compressed to 518.3 MB in 86s with safe original <code>.ts</code> cleanup.</p>
+          </div>
+          <div class="metric-card">
+            <div class="metric-value">0.2s / 4.1 MB</div>
+            <div class="metric-label">Malformed Media OOM Guard</div>
+            <p class="metric-desc">Unexpected 1.85 GB MP4 probe rejected in 0.2s at 4.1 MB peak RAM to keep unattended NAS safe.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="previews">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">Interface Previews</span>
+          <h2>Captured from built-in royalty-free synthetic test streams</h2>
+          <p>Click any screenshot to inspect full-size details. The Web UI is currently maintained in Simplified Chinese.</p>
+        </div>
+
+        <div class="grid-2">
+          <figure class="shot-card" data-zoom-src="assets/images/01-live-watch-evidence.png" data-zoom-alt="Live Watch keyword hit with evidence clips and snapshots">
+            <img src="assets/images/01-live-watch-evidence.png" alt="Live Watch keyword hit with evidence clips and snapshots" loading="lazy">
+            <figcaption class="shot-caption">
+              <strong>1. Live Watch Keyword Hits &amp; Evidence</strong>
+              Automatic rolling-buffer evidence clips and keyframe snapshots on keyword matches.
+            </figcaption>
+          </figure>
+          <figure class="shot-card" data-zoom-src="assets/images/02-traceable-digest-player.png" data-zoom-alt="Traceable AI digest with clickable video timestamp jump">
+            <img src="assets/images/02-traceable-digest-player.png" alt="Traceable AI digest with clickable video timestamp jump" loading="lazy">
+            <figcaption class="shot-caption">
+              <strong>2. Traceable AI Digests &amp; Verbatim Quotes</strong>
+              Click any timestamped quote button to jump directly to that exact second in playback.
+            </figcaption>
+          </figure>
+          <figure class="shot-card" data-zoom-src="assets/images/03-sources-failover-health.png" data-zoom-alt="Multi-source channel management and tiered cooldown">
+            <img src="assets/images/03-sources-failover-health.png" alt="Multi-source channel management and tiered cooldown" loading="lazy">
+            <figcaption class="shot-caption">
+              <strong>3. Multi-Source Health &amp; Tiered Cooldown</strong>
+              Primary locking, recording stability scores, and automatic failover cooldowns.
+            </figcaption>
+          </figure>
+          <figure class="shot-card" data-zoom-src="assets/images/04-status-vaapi-window.png" data-zoom-alt="System status and Intel VAAPI overnight transcode window">
+            <img src="assets/images/04-status-vaapi-window.png" alt="System status and Intel VAAPI overnight transcode window" loading="lazy">
+            <figcaption class="shot-caption">
+              <strong>4. Pipeline Status &amp; Overnight VAAPI Window</strong>
+              Queue visibility across ASR, live ASR, LLM digest, and scheduled VAAPI encoding (01:00–06:30).
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="section subtle" id="extensibility">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">Open-Core Extensibility</span>
+          <h2>Build your own private AI workflows without forking core</h2>
+          <p>Load any Python extension package via <code>IPTV_PILOT_EXTENSIONS</code> atop official GHCR images using 4 lightweight, versioned extension points.</p>
+        </div>
+
+        <div class="hook-diagram">
+          <div class="hook-box">
+            <h3>4 Lightweight Extension Hooks</h3>
+            <ul class="hook-list">
+              <li><strong>1. FastAPI Router Mounting</strong>Expose custom <code>/api/*</code> endpoints alongside core routes.</li>
+              <li><strong>2. Background Worker Registration</strong>Schedule incremental or event-driven tasks inside <code>background</code>.</li>
+              <li><strong>3. Managed Settings Sections</strong>Render hot-reloaded runtime parameters in the Web UI settings page.</li>
+              <li><strong>4. Dynamic Web Page Manifest</strong>Mount new navigation tabs and HTML/JS page fragments cleanly.</li>
+            </ul>
+          </div>
+
+          <div class="case-card">
+            <div>
+              <span class="pill green">Maintainer Extension Case Study (Architecture Reference)</span>
+              <h3>Zero-Fork Private Local RAG &amp; Screen-Text Hint Stack</h3>
+              <p>Without modifying a single line of public core code, the author layers two private workflows directly onto official GHCR images using these 4 hooks plus the core <code>complete_json()</code> and optional <code>screen_text_tracks</code> v1 contracts:</p>
+              <p>&bull; An isolated <strong>ONNX + Qdrant local Hybrid RAG Q&amp;A service</strong> delivering cross-recording cited answers with jump-to-timestamp links.<br>
+              &bull; A lightweight <strong>subprocess screen-text hint pipeline</strong> normalizing proper nouns in digests while strictly preserving verbatim transcript quotes.</p>
+              <p>Use the exact same hooks to plug in your own local RAG, Telegram/Slack/Feishu bots, or domain-specific analyzers.</p>
+            </div>
+            <div class="case-chips">
+              <span>IPTV_PILOT_EXTENSIONS</span>
+              <span>complete_json()</span>
+              <span>screen_text_tracks v1</span>
+              <span>Zero Core Fork</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="quickstart">
+      <div class="container">
+        <div class="section-head" id="demo">
+          <span class="eyebrow">Quick Start</span>
+          <h2>Try in 60 seconds with synthetic streams, or deploy to your NAS</h2>
+          <p>Prebuilt GHCR images include SBOM and build provenance attestations — no slow local builds required.</p>
+        </div>
+
+        <div class="grid-2">
+          <div class="code-card">
+            <div class="code-head">
+              <span>Option A · 60-Second Local Demo (No IPTV Stream / No LLM Key)</span>
+              <button type="button" class="copy-btn" data-copy-target="cmd-demo" data-copied-label="Copied!">Copy</button>
+            </div>
+            <pre id="cmd-demo">git clone https://github.com/karlazx/iptv-pilot.git
+cd iptv-pilot
+docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d
+# Open http://localhost:5190</pre>
+          </div>
+
+          <div class="code-card">
+            <div class="code-head">
+              <span>Option B · Production NAS Deploy (Official GHCR Images)</span>
+              <button type="button" class="copy-btn" data-copy-target="cmd-prod" data-copied-label="Copied!">Copy</button>
+            </div>
+            <pre id="cmd-prod">git clone https://github.com/karlazx/iptv-pilot.git
+cd iptv-pilot
+cp .env.example .env
+# Set IPTV_PILOT_IMAGE=ghcr.io/karlazx/iptv-pilot &amp; APP_TAG=0.1.0-rc.30
+docker compose pull &amp;&amp; docker compose up -d</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section subtle" id="faq">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">FAQ &amp; Compliance</span>
+          <h2>Common questions</h2>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq" open>
+            <summary>What hardware is required? Does it work without an Intel iGPU?</summary>
+            <p>Any <code>linux/amd64</code> host or NAS with Docker Compose 2.21+. Intel OpenVINO ASR and VAAPI hardware encoding are optional overlays via <code>/dev/dri/renderD128</code>; CPU fallback works out of the box when no Intel iGPU is available.</p>
+          </details>
+          <details class="faq">
+            <summary>Is my video and transcript data kept private?</summary>
+            <p>Yes. Recording, rolling Live Watch buffers, and Whisper speech-to-text run 100% locally inside your trusted LAN. For AI digests, connect any local OpenAI-compatible LLM (e.g., Ollama/vLLM), a cloud endpoint of your choice, or keep <code>LLM_PROVIDER=mock</code> offline.</p>
+          </details>
+          <details class="faq">
+            <summary>What language is the Web UI in?</summary>
+            <p>While the GitHub README and this landing page are bilingual (English &amp; Simplified Chinese), the Web UI, API prompts, and detailed operations guides are currently maintained in Simplified Chinese. Community PRs and feedback are welcome.</p>
+          </details>
+          <details class="faq">
+            <summary>How is IPTVPilot different from short-video clipping tools?</summary>
+            <p>IPTVPilot is a live-first self-hosted DVR, real-time keyword monitor, and traceable information archiving pipeline — built for reliable unattended stream capture and timestamp-linked research digests on personal NAS hardware, not social media video editing.</p>
+          </details>
+        </div>
+
+        <div class="compliance-box" role="note">
+          <strong>Legal &amp; Compliance Notice</strong>
+          IPTVPilot is a neutral, self-hosted software tool for recording, transcribing, and organizing live streams in a trusted private network. It does <strong>not</strong> include, host, link to, or provide any IPTV playlists, stream URLs, EPG feeds, or DRM-bypass functionality. Users are solely responsible for ensuring that all configured streams and recordings are self-owned or properly authorized and comply with applicable copyright laws and provider terms of service.
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>&copy; 2026 karlazx &middot; Apache-2.0 License</div>
+      <div class="footer-links">
+        <a href="https://github.com/karlazx/iptv-pilot" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/karlazx/iptv-pilot/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://6v1.cn/content/iptv-pilot" target="_blank" rel="noopener">Engineering Blog</a>
+        <a href="llms.txt">llms.txt</a>
+        <a href="zh/" lang="zh-CN">简体中文</a>
+      </div>
+    </div>
+  </footer>
+
+  <div class="lightbox" id="lightbox" hidden>
+    <img id="lightbox-img" alt="">
+  </div>
+  <script src="assets/app.js"></script>
+</body>
+</html>

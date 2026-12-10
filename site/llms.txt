@@ -1,0 +1,49 @@
+# IPTVPilot
+
+> Self-hosted AI Live Stream DVR & Content Monitor for your NAS.
+
+IPTVPilot is an Apache-2.0 open-source, self-hosted live stream archiving, real-time keyword monitoring, and traceable AI digest pipeline built for low-power Linux/NAS hosts (`linux/amd64`, Docker Compose). It is designed for authorized personal/LAN live streams (such as local hardware tuners, authorized LAN feeds, or public conference/campus streams) — not as a short-video clipping tool, and it never bundles or links to any IPTV playlists, stream URLs, EPG feeds, or DRM-bypass tools.
+
+## Core Capabilities
+
+- **Multi-Source Reliable Recording**: Candidate URLs per channel, primary locking or automatic failover, 45-second FFmpeg stall watchdog, tiered early-exit cooldown, and multi-part partial preservation.
+- **With or Without EPG**: Supports XMLTV keyword/program subscriptions and standalone clock-based recurring schedules for streams without EPG.
+- **Multi-Stream Live Watch**: Monitor 1–8 authorized streams concurrently (3 concurrent streams verified on Intel N305) using rolling buffers. Keyword/glossary matches automatically retain surrounding evidence video clips and keyframe snapshots, with deduplication and daily alert budgets.
+- **Live Transcription & Traceable AI Digests**: Local audio tap feeds dual-channel transcription (30s preview drafts strictly isolated from 300s formal transcripts). Every formal summary point carries a verbatim `evidence.quote` linked to the exact playback timestamp.
+- **Low-Power NAS Efficiency**: Optional Intel OpenVINO iGPU Whisper ASR with CPU fallback, Intel VAAPI hardware encoding (`vaapi_full -> vaapi_swdec -> cpu`), configurable overnight transcode windows (`01:00–06:30`), native multi-part MP4 compression, and safe `.ts` original reclamation.
+- **100% Local-First & OpenAI-Compatible**: Media and transcripts stay inside your trusted private network. Plug in any local or cloud OpenAI-compatible LLM, or run `LLM_PROVIDER=mock` offline.
+
+## Verified Intel N305 NAS Benchmarks (`linux/amd64`)
+
+- **Intel VAAPI Hardware Encode**: `19.3x` real-time (`1.56s` for a `30s` clip, avg CPU `< 1 core`, `vaapi_full` on `/dev/dri/renderD128`).
+- **Multi-Part Encode & Auto-Reclaim**: `2.71 GB -> 518.3 MB` in `86s`; `~151 GiB` reclaimed across 89 historical multi-part backlog items.
+- **Intel OpenVINO iGPU ASR**: `-49%` latency (`316s -> 162s`), CER `12.05%` vs CPU `11.83%` on 100 verified Mandarin clips (19.4 min).
+- **Long-Form Bounded ASR**: `118 min` recording transcribed in `~15 min` inside a `3 GiB` RAM cap (24 GPU windows, zero OOM, zero CPU fallback).
+- **Malformed Media OOM Guard**: Unexpected `1.85 GB` MP4 probe rejected in `0.2s` at `4.1 MB` peak RAM.
+
+## Open-Core Extensibility
+
+Extend IPTVPilot without forking core via `IPTV_PILOT_EXTENSIONS`:
+1. FastAPI Router Mounting (`/api/*`)
+2. Background Worker Registration
+3. Managed Settings Sections (Web UI hot configuration)
+4. Dynamic Web Page Manifest (HTML/JS fragments)
+
+Plus core contracts (`LLMProvider.complete_json()` and optional `screen_text_tracks` v1). As an architectural reference, the maintainer layers a private local ONNX + Qdrant Hybrid RAG cited Q&A service and a lightweight subprocess screen-text hint pipeline atop official GHCR images without modifying a single line of public core code.
+
+## 60-Second Local Demo (No Stream / No LLM Key)
+
+```bash
+git clone https://github.com/karlazx/iptv-pilot.git
+cd iptv-pilot
+docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d
+# Open http://localhost:5190
+```
+
+## Links
+
+- Repository: https://github.com/karlazx/iptv-pilot
+- Releases & GHCR Images: https://github.com/karlazx/iptv-pilot/releases
+- Chinese Landing Page: https://karlazx.github.io/iptv-pilot/zh/
+- Engineering Log: https://6v1.cn/content/iptv-pilot
+- License: Apache-2.0

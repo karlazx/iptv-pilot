@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IPTVPilot — 运行在个人 NAS 上的开源自托管 AI 直播录播与实时关注系统</title>
+  <meta name="description" content="面向自有或已获授权的 HLS/M3U 直播流，提供多源容灾录制、Intel 核显本地语音转写与 19.3x 硬编压制、多路实时关键词关注与可追溯 AI 摘要，并内置 4 类轻量扩展挂点。">
+  <link rel="canonical" href="https://karlazx.github.io/iptv-pilot/zh/">
+  <link rel="alternate" hreflang="zh-CN" href="https://karlazx.github.io/iptv-pilot/zh/">
+  <link rel="alternate" hreflang="en" href="https://karlazx.github.io/iptv-pilot/">
+  <link rel="alternate" hreflang="x-default" href="https://karlazx.github.io/iptv-pilot/">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="IPTVPilot">
+  <meta property="og:title" content="IPTVPilot — 个人 NAS 开源自托管 AI 直播录播与实时关注系统">
+  <meta property="og:description" content="多源容灾录制、Intel OpenVINO 核显转写、19.3x VAAPI 硬编、多路实时关键词关注（自动留存证据片段与截图）、点击引文秒跳原片的可追溯 AI 摘要。">
+  <meta property="og:url" content="https://karlazx.github.io/iptv-pilot/zh/">
+  <meta property="og:image" content="https://karlazx.github.io/iptv-pilot/assets/images/social-preview.png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="IPTVPilot — 个人 NAS 开源自托管 AI 直播录播与实时关注系统">
+  <meta name="twitter:description" content="开源自托管 NAS 直播录播与 AI 信息整理系统：容灾录制、核显本地转写/硬编、实时关键词关注、可追溯摘要与开放扩展挂点。">
+  <meta name="twitter:image" content="https://karlazx.github.io/iptv-pilot/assets/images/social-preview.png">
+
+  <link rel="stylesheet" href="../assets/style.css">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "IPTVPilot",
+    "inLanguage": "zh-CN",
+    "applicationCategory": "MultimediaApplication",
+    "operatingSystem": "Linux (linux/amd64, Docker Compose)",
+    "license": "https://www.apache.org/licenses/LICENSE-2.0",
+    "softwareVersion": "0.1.0-rc.30",
+    "url": "https://karlazx.github.io/iptv-pilot/zh/",
+    "codeRepository": "https://github.com/karlazx/iptv-pilot",
+    "description": "运行在个人 NAS 上的开源自托管 AI 直播录播与实时关注系统：多源容灾录制、Intel 核显本地语音转写与 19.3x 硬编压制、实时关键词关注与带原文时间锚点的可追溯 AI 摘要。",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    }
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "IPTVPilot 是否内置直播源、IPTV 订阅或 EPG 节目单？",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "不内置。IPTVPilot 是面向可信局域网个人自托管的中立开源软件工具，全新部署默认 0 个频道，不提供、不索引任何直播源或第三方 EPG，也不包含任何加密破解或 DRM 绕过功能。"
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "部署需要什么硬件？没有 Intel 核显也能运行吗？",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "支持任意运行 Docker Engine 与 Docker Compose 2.21+ 的 linux/amd64 主机或 NAS。Intel OpenVINO 核显语音转写与 VAAPI 硬编通过可选 Overlay 按需启用，无核显环境会自动回退 CPU 运行。"
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "和 Tvheadend / Jellyfin DVR 等传统开源 DVR 有什么区别？",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "传统 DVR 主要解决把视频录下来，IPTVPilot 在高可靠容灾录制（45 秒停滞看门狗、多源健康评分、无 EPG 独立时段录制）基础上，进一步提供多路实时关键词关注（自动留存证据片段与截图）、边录边转写、点击引文秒跳原片的可追溯 AI 摘要，以及 4 类轻量开放扩展挂点。"
+        }
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="#">
+        <span class="brand-mark">IP</span>
+        <span>IPTVPilot</span>
+      </a>
+      <nav class="nav-links" aria-label="主导航">
+        <a href="#features">核心能力</a>
+        <a href="#benchmarks">实测性能</a>
+        <a href="#extensibility">开放扩展</a>
+        <a href="#quickstart">快速开始</a>
+        <a href="#faq">常见问题</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="lang-switch" href="../" lang="en">EN</a>
+        <a class="btn btn-primary btn-sm" href="https://github.com/karlazx/iptv-pilot" target="_blank" rel="noopener">★ Star on GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <div class="hero-top">
+          <div class="pill-row">
+            <span class="pill">Apache-2.0 开源协议</span>
+            <span class="pill">linux/amd64 · Docker Compose</span>
+            <span class="pill green">Intel OpenVINO + VAAPI 实测</span>
+          </div>
+          <h1>运行在个人 NAS 上的开源自托管 AI 直播录播与实时关注系统</h1>
+          <p class="hero-sub">
+            面向自有或已获授权的 HLS/M3U 直播流，提供多源容灾录制、Intel 核显本地语音转写与 19.3x 硬编压制、多路实时关键词关注（自动留存证据片段与截图）及点击引文秒跳原片的可追溯 AI 摘要。
+          </p>
+          <div class="hero-cta">
+            <a class="btn btn-primary" href="https://github.com/karlazx/iptv-pilot" target="_blank" rel="noopener">★ Star on GitHub</a>
+            <a class="btn btn-dark-ghost" href="#demo">60 秒无源本地体验</a>
+            <a class="btn btn-dark-ghost" href="https://6v1.cn/content/iptv-pilot" target="_blank" rel="noopener">阅读长期工程实录 (6v1.cn)</a>
+          </div>
+        </div>
+
+        <div class="browser-frame">
+          <div class="browser-bar">
+            <span class="dot r"></span>
+            <span class="dot y"></span>
+            <span class="dot g"></span>
+            <span class="browser-url">http://localhost:5190 · 无版权合成测试流 Demo</span>
+          </div>
+          <img src="../assets/images/demo-hero.gif" alt="IPTVPilot 30 秒端到端演示（基于无版权合成测试流）" width="960">
+          <div class="browser-caption">
+            多路实时关注监测 &rarr; 词表命中自动切证据片段与关键帧截图 &rarr; 点击 AI 摘要原话，秒跳回原视频对应时间点。
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">核心价值</span>
+          <h2>告别几小时原片里手工拉进度条找重点</h2>
+          <p>IPTVPilot 聚焦个人 NAS 上的无人值守直播流留存、实时关键词监测与可追溯 AI 信息整理（绝非短视频切片剪辑工具）。</p>
+        </div>
+
+        <div class="grid-2">
+          <article class="card">
+            <span class="card-tag">高可靠录播</span>
+            <h3>多源容灾与无 EPG 独立时段录制</h3>
+            <p>单频道维护多条候选线路，支持锁定主源或自动切源；FFmpeg 45 秒停滞看门狗原地秒切、阶梯冷却防坏源洗白；支持 XMLTV 节目单预约及无 EPG 独立钟点循环录制。</p>
+          </article>
+          <article class="card">
+            <span class="card-tag emerald">轻量化监测</span>
+            <h3>多路实时内容关注（Live Watch）</h3>
+            <p>通过滚动缓存同时监测多路授权流（可配 1–8 路，Intel N305 实测稳跑 3 路并发），无需录下全天原片；命中自定义词表自动截留前后证据片段与关键帧截图，内置去重与每日提醒预算。</p>
+          </article>
+          <article class="card">
+            <span class="card-tag">可追溯摘要</span>
+            <h3>边录边转写 + 点击引文秒跳原片</h3>
+            <p>本地音频旁路追读不拖慢录制；30s 预览草稿与 300s 正式长窗物理隔离；每条正式摘要附逐字原文引文 <code>evidence.quote</code> 与精确时间锚点，点击即跳原视频对应秒数。</p>
+          </article>
+          <article class="card">
+            <span class="card-tag emerald">低功耗 NAS 优化</span>
+            <h3>Intel 核显加速与凌晨窗口空间回收</h3>
+            <p>支持 OpenVINO 核显 Whisper 转写（自动回退 CPU）与 VAAPI 硬编（<code>vaapi_full &rarr; vaapi_swdec &rarr; cpu</code>）；支持管理台热配凌晨转码窗口（<code>01:00–06:30</code>）、多段原生压制与原 <code>.ts</code> 自动安全回收。</p>
+          </article>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>维度</th>
+                <th>普通播放器 / 手工脚本</th>
+                <th>传统开源 DVR</th>
+                <th class="highlight-col">IPTVPilot</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>无人值守容灾</strong></td>
+                <td>断流即废；同步易覆盖编辑</td>
+                <td>偏重观看与基础预约</td>
+                <td class="highlight-col">频道改名保护 + 多候选源健康评分 + 45s 停滞看门狗 + 阶梯冷却</td>
+              </tr>
+              <tr>
+                <td><strong>无节目单支持</strong></td>
+                <td>需手工起停</td>
+                <td>强依赖 EPG</td>
+                <td class="highlight-col">支持 XMLTV，同时原生支持<strong>无 EPG 独立时段循环录制</strong></td>
+              </tr>
+              <tr>
+                <td><strong>信息检索效率</strong></td>
+                <td>人工快进找片段</td>
+                <td>只存原始视频文件</td>
+                <td class="highlight-col">边录边转写（双通道隔离）+ 逐句锚定时间点的可追溯 AI 摘要</td>
+              </tr>
+              <tr>
+                <td><strong>轻量化盯守</strong></td>
+                <td>不支持</td>
+                <td>不支持</td>
+                <td class="highlight-col">多路实时关注（滚动缓存 + 词表命中自动存证据片段与截图）</td>
+              </tr>
+              <tr>
+                <td><strong>低功耗 NAS 友好</strong></td>
+                <td>软编占满 CPU、撑爆硬盘</td>
+                <td>需外挂手工转码脚本</td>
+                <td class="highlight-col">Intel OpenVINO ASR + 19.3x VAAPI 硬编 + 凌晨窗口与自动回收 <code>.ts</code></td>
+              </tr>
+              <tr>
+                <td><strong>二次开发扩展</strong></td>
+                <td>难以扩展</td>
+                <td>插件偏重或需改核心</td>
+                <td class="highlight-col">4 类轻量扩展挂点（路由、后台任务、设置节、前端页面），零分叉叠加 AI 服务</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section subtle" id="benchmarks">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">Intel N305 NAS 实测数据</span>
+          <h2>低功耗家用 NAS 真实负载压测读数</h2>
+          <p>所有读数均来自公开 Release Notes 中单台 Intel N305（<code>linux/amd64</code>，Docker Compose）实测，具体表现随硬件、码率与模型不同而异。</p>
+        </div>
+
+        <div class="grid-4">
+          <div class="metric-card">
+            <div class="metric-value green">19.3x</div>
+            <div class="metric-label">Intel VAAPI 核显硬编</div>
+            <p class="metric-desc">30 秒录像 1.56 秒压完，平均 CPU 占用 &lt; 1 核（<code>/dev/dri/renderD128</code> 全硬编）。</p>
+          </div>
+          <div class="metric-card">
+            <div class="metric-value">-49%</div>
+            <div class="metric-label">OpenVINO 核显语音转写</div>
+            <p class="metric-desc">100 条人工参考样本 316s &rarr; 162s；118 分钟长录像约 15 分钟完成，3 GiB 内存零 OOM。</p>
+          </div>
+          <div class="metric-card">
+            <div class="metric-value green">~151 GiB</div>
+            <div class="metric-label">多段原生压制与自动回收</div>
+            <p class="metric-desc">单条 2.71 GB 多段录像 86 秒瘦身至 518.3 MB，89 条积压自动消化预计释放 ~151 GiB。</p>
+          </div>
+          <div class="metric-card">
+            <div class="metric-value">0.2s / 4.1 MB</div>
+            <div class="metric-label">异常大文件防 OOM 护栏</div>
+            <p class="metric-desc">误导入 1.85 GB 非法 MP4 时 0.2 秒拦截，峰值内存仅 4.1 MB，保障无人值守稳态。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="previews">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">界面预览</span>
+          <h2>全部基于内置无版权合成测试流截取</h2>
+          <p>点击任意截图可放大查看高清细节。管理台界面当前统一使用简体中文。</p>
+        </div>
+
+        <div class="grid-2">
+          <figure class="shot-card" data-zoom-src="../assets/images/01-live-watch-evidence.png" data-zoom-alt="实时关注命中与证据片段截图">
+            <img src="../assets/images/01-live-watch-evidence.png" alt="实时关注命中与证据片段截图" loading="lazy">
+            <figcaption class="shot-caption">
+              <strong>1. 多路实时关注命中与证据截图</strong>
+              词表命中自动切出前后证据视频片段与关键帧截图，支持一键回看。
+            </figcaption>
+          </figure>
+          <figure class="shot-card" data-zoom-src="../assets/images/02-traceable-digest-player.png" data-zoom-alt="可追溯 AI 摘要与点击跳回播放">
+            <img src="../assets/images/02-traceable-digest-player.png" alt="可追溯 AI 摘要与点击跳回播放" loading="lazy">
+            <figcaption class="shot-caption">
+              <strong>2. 可追溯 AI 摘要与原文时间锚点</strong>
+              每条要点附逐字原文引文与精确时间按钮，点击直达原录像对应画面。
+            </figcaption>
+          </figure>
+          <figure class="shot-card" data-zoom-src="../assets/images/03-sources-failover-health.png" data-zoom-alt="多候选直播源健康度与冷却管理">
+            <img src="../assets/images/03-sources-failover-health.png" alt="多候选直播源健康度与冷却管理" loading="lazy">
+            <figcaption class="shot-caption">
+              <strong>3. 多源健康度评分与阶梯冷却</strong>
+              支持首选锁定、录制稳定性统计与坏源自动冷却避让。
+            </figcaption>
+          </figure>
+          <figure class="shot-card" data-zoom-src="../assets/images/04-status-vaapi-window.png" data-zoom-alt="系统运行状态与凌晨 VAAPI 转码窗口">
+            <img src="../assets/images/04-status-vaapi-window.png" alt="系统运行状态与凌晨 VAAPI 转码窗口" loading="lazy">
+            <figcaption class="shot-caption">
+              <strong>4. 流水线状态与凌晨 VAAPI 窗口</strong>
+              直观呈现转写、摘要、推送队列以及凌晨 01:00–06:30 核显压制窗口状态。
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="section subtle" id="extensibility">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">开放扩展架构</span>
+          <h2>4 类轻量挂点，零分叉定制专属 AI 工作流</h2>
+          <p>通过环境变量 <code>IPTV_PILOT_EXTENSIONS</code> 直接在官方 GHCR 镜像上叠层加载你的扩展包，无需维护核心分叉。</p>
+        </div>
+
+        <div class="hook-diagram">
+          <div class="hook-box">
+            <h3>公开核心暴露的 4 类扩展点</h3>
+            <ul class="hook-list">
+              <li><strong>1. FastAPI 路由挂载</strong>直接注册自定义 <code>/api/*</code> 业务接口。</li>
+              <li><strong>2. 后台任务注册</strong>将自定义定时或增量任务无缝接入 <code>background</code> 进程。</li>
+              <li><strong>3. 管理台设置节注册</strong>在系统设置页直接暴露可热更新的参数表单。</li>
+              <li><strong>4. 动态前端页面清单</strong>以 <code>pages/</code> 片段声明式挂载新导航菜单与交互页。</li>
+            </ul>
+          </div>
+
+          <div class="case-card">
+            <div>
+              <span class="pill green">作者自定义扩展实践 · 架构思路参考</span>
+              <h3>零分叉挂载本地 Hybrid RAG 问答与画面字幕校对</h3>
+              <p>在不改动公开核心一行代码的前提下，作者基于这 4 类挂点及核心暴露的 <code>complete_json()</code> 与可选 <code>screen_text_tracks</code> v1 契约，以极薄私有扩展为个人 NAS 叠加了两项能力：</p>
+              <p>&bull; 独立 <strong>ONNX + Qdrant 本地 Hybrid RAG 跨节目带引用问答服务</strong>（答案附来源节目与时间点回看）。<br>
+              &bull; 轻量 <strong>子进程局部画面字幕校对流水线</strong>（提升摘要专名准确度，同时严守原文引文逐字校验）。</p>
+              <p>欢迎社区开发者沿用同一套挂点，自由接入本地知识库、Telegram/飞书/企微通知机器人或领域专属分析模块。</p>
+            </div>
+            <div class="case-chips">
+              <span>IPTV_PILOT_EXTENSIONS</span>
+              <span>complete_json()</span>
+              <span>screen_text_tracks v1</span>
+              <span>零分叉叠层</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="quickstart">
+      <div class="container">
+        <div class="section-head" id="demo">
+          <span class="eyebrow">快速开始</span>
+          <h2>60 秒无源体验，或直接拉取官方 GHCR 镜像部署</h2>
+          <p>官方预构建镜像自带 SBOM 与构建溯源证明，免去漫长本地构建。</p>
+        </div>
+
+        <div class="grid-2">
+          <div class="code-card">
+            <div class="code-head">
+              <span>方式 A · 60 秒无源本地 Demo（无需直播流与 LLM Key）</span>
+              <button type="button" class="copy-btn" data-copy-target="cmd-demo-zh" data-copied-label="已复制!">复制</button>
+            </div>
+            <pre id="cmd-demo-zh">git clone https://github.com/karlazx/iptv-pilot.git
+cd iptv-pilot
+docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d
+# 浏览器打开 http://localhost:5190</pre>
+          </div>
+
+          <div class="code-card">
+            <div class="code-head">
+              <span>方式 B · NAS 生产部署（官方 GHCR 预构建镜像）</span>
+              <button type="button" class="copy-btn" data-copy-target="cmd-prod-zh" data-copied-label="已复制!">复制</button>
+            </div>
+            <pre id="cmd-prod-zh">git clone https://github.com/karlazx/iptv-pilot.git
+cd iptv-pilot
+cp .env.example .env
+# 在 .env 中设置 IPTV_PILOT_IMAGE=ghcr.io/karlazx/iptv-pilot 与 APP_TAG=0.1.0-rc.30
+docker compose pull &amp;&amp; docker compose up -d</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section subtle" id="faq">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">FAQ 与合规声明</span>
+          <h2>常见问题</h2>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq" open>
+            <summary>对硬件有什么要求？没有 Intel 核显可以运行吗？</summary>
+            <p>支持任意运行 Docker Compose 2.21+ 的 <code>linux/amd64</code> Linux 主机或 NAS。Intel OpenVINO 核显转写与 VAAPI 硬编通过可选 Overlay 按需开启，无核显环境会自动回退 CPU 模式运行。</p>
+          </details>
+          <details class="faq">
+            <summary>视频和转写文本会上传到云端吗？</summary>
+            <p>录像文件、实时关注滚动缓存与 Whisper 语音转写全程 100% 在本地局域网内完成。AI 摘要支持任意 OpenAI 协议兼容接口（可接本地 Ollama/vLLM 或自选云端模型），也可保留 <code>LLM_PROVIDER=mock</code> 离线运行。</p>
+          </details>
+          <details class="faq">
+            <summary>后期如何将此页面绑定到自定义域名？</summary>
+            <p>本静态站点零构建框架，内置 GitHub Actions Pages 自动部署工作流；在 DNS 添加 CNAME 指向 <code>karlazx.github.io</code> 并在仓库 Pages 设置自定义域名即可完成切换。</p>
+          </details>
+          <details class="faq">
+            <summary>IPTVPilot 和短视频切片/剪辑工具有什么不同？</summary>
+            <p>IPTVPilot 是面向个人 NAS 的自托管直播流录播、实时关注与可追溯信息整理系统，核心目标是可靠留存、秒级定位关注话题与沉淀带原文证据的摘要，而非短视频剪辑。</p>
+          </details>
+        </div>
+
+        <div class="compliance-box" role="note">
+          <strong>合规与免责声明</strong>
+          IPTVPilot 是面向可信局域网个人自托管的中立开源软件工具，<strong>不内置、不提供、不索引任何直播源、IPTV 订阅或第三方 EPG，也不包含任何加密破解或 DRM 绕过功能</strong>。请仅用于自有或已获明确授权的直播流（如本地硬件调谐器/采集卡、合规内网流或公开会议/技术讲座测试流），并遵守所在地著作权法规与内容服务商条款，严禁用于未经授权的录制、二次传播或商业用途。
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>&copy; 2026 karlazx &middot; Apache-2.0 开源协议</div>
+      <div class="footer-links">
+        <a href="https://github.com/karlazx/iptv-pilot" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/karlazx/iptv-pilot/releases" target="_blank" rel="noopener">版本发布</a>
+        <a href="https://6v1.cn/content/iptv-pilot" target="_blank" rel="noopener">长期工程实录</a>
+        <a href="../llms.txt">llms.txt</a>
+        <a href="../" lang="en">English</a>
+      </div>
+    </div>
+  </footer>
+
+  <div class="lightbox" id="lightbox" hidden>
+    <img id="lightbox-img" alt="">
+  </div>
+  <script src="../assets/app.js"></script>
+</body>
+</html>
