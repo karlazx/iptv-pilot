@@ -1,0 +1,125 @@
+# Self-contained 60-second local Demo overlay (royalty-free synthetic streams + mock LLM).
+#
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d
+# Then open http://localhost:5190 (no external IPTV streams or LLM API keys required).
+#
+# Uses isolated Docker named volumes so host /nas/iptv paths are never required or modified.
+
+services:
+  mongodb:
+    volumes: !override
+      - demo-mongo-data:/data/db
+      - ./config/mongod-core.conf:/etc/mongod.conf:ro
+
+  demo-streams:
+    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0-rc.30}
+    restart: unless-stopped
+    command: ["python", "-m", "scripts.demo_stream"]
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      DEMO_STREAM_PORT: "8099"
+      DEMO_STREAM_BASE_URL: http://demo-streams:8099
+      GCONV_PATH: /nonexistent
+    volumes:
+      - ./scripts:/app/scripts:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8099/health', timeout=3)"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    mem_limit: 512m
+    networks: [iptv]
+
+  demo-seed:
+    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0-rc.30}
+    restart: "no"
+    command: ["python", "-m", "scripts.demo_seed"]
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      MONGODB_URI: ${MONGODB_URI:-mongodb://iptv_user:change-me-iptv@mongodb:27017/iptv_pilot?authSource=iptv_pilot&replicaSet=rs0}
+      MONGODB_DATABASE: ${MONGODB_DATABASE:-iptv_pilot}
+      DEMO_STREAM_BASE_URL: http://demo-streams:8099
+      RECORDINGS_ROOT: /data/recordings
+      WATCH_MEDIA_ROOT: /data/watch-media
+      GCONV_PATH: /nonexistent
+    volumes:
+      - ./scripts:/app/scripts:ro
+      - demo-recordings:/data/recordings
+      - demo-watch-media:/data/watch-media
+    depends_on:
+      mongo-init:
+        condition: service_completed_successfully
+      demo-streams:
+        condition: service_healthy
+    mem_limit: 512m
+    networks: [iptv]
+
+  recorder:
+    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0-rc.30}
+    environment:
+      WATCH_ENABLED: "1"
+      LIVE_ASR_ENABLED: "0"
+    volumes: !override
+      - demo-live-audio:/data/live-audio
+      - demo-recordings:/data/recordings
+      - demo-m3u:/data/m3u
+      - demo-watch-media:/data/watch-media
+    depends_on:
+      mongo-init:
+        condition: service_completed_successfully
+      demo-seed:
+        condition: service_completed_successfully
+
+  encoder:
+    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0-rc.30}
+    environment:
+      RECORDING_ENCODE_SCHEDULE_ENABLED: "true"
+      RECORDING_ENCODE_SCHEDULE_START: "01:00"
+      RECORDING_ENCODE_SCHEDULE_END: "06:30"
+    volumes: !override
+      - demo-recordings:/data/recordings
+      - demo-m3u:/data/m3u:ro
+
+  web:
+    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0-rc.30}
+    environment:
+      WATCH_ENABLED: "1"
+      LLM_PROVIDER: mock
+      WEB_API_TOKEN: ""
+      RECORDING_ENCODE_SCHEDULE_ENABLED: "true"
+      RECORDING_ENCODE_SCHEDULE_START: "01:00"
+      RECORDING_ENCODE_SCHEDULE_END: "06:30"
+    ports: !override
+      - "${DEMO_WEB_PORT:-5190}:8080"
+    volumes: !override
+      - demo-recordings:/data/recordings:ro
+      - demo-media-cache:/data/media-cache
+      - demo-models:/root/.cache
+      - demo-watch-media:/data/watch-media:ro
+    depends_on:
+      mongo-init:
+        condition: service_completed_successfully
+      demo-seed:
+        condition: service_completed_successfully
+
+  background:
+    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0-rc.30}
+    environment:
+      WATCH_ENABLED: "1"
+      LLM_PROVIDER: mock
+      PUSH_PROVIDER: none
+    volumes: !override
+      - demo-m3u:/data/m3u:ro
+      - demo-recordings:/data/recordings:ro
+      - demo-watch-media:/data/watch-media
+
+volumes:
+  demo-mongo-data:
+  demo-recordings:
+  demo-media-cache:
+  demo-watch-media:
+  demo-live-audio:
+  demo-m3u:
+  demo-models:
