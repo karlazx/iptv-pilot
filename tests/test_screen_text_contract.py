@@ -190,7 +190,8 @@ def test_screen_texts_sanitized_bounded_and_enforces_strict_prompt_and_evidence(
     user_payload = json.loads(captured_requests[0]["messages"][1]["content"])
 
     assert "严禁引入 segments 中没有提及的新事实" in sys_prompt
-    assert "不可信辅助参考" in sys_prompt
+    assert "必须在 summary_text、key_points 和 entities 中统一采用 screen_texts 的规范写法" in sys_prompt
+    assert "保留原文错字，不要改写 quote" in sys_prompt
     assert "screen_texts" in user_payload
     assert all("<" not in item and ">" not in item for item in user_payload["screen_texts"])
     assert "Out of window headline" not in user_payload["screen_texts"]
@@ -236,3 +237,85 @@ def test_llm_run_once_query_defers_while_aux_pending_until_is_active(monkeypatch
     cutoff = pending_clause["$not"]["$gt"]
     assert (cutoff + timedelta(minutes=3)) > cutoff
     assert not ((cutoff - timedelta(seconds=1)) > cutoff)
+
+
+def test_reduce_stage_carries_round_robin_screen_texts_and_preservation_prompt(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "custom")
+    monkeypatch.setenv("LLM_MODEL", "synthetic-model")
+    monkeypatch.setenv("LLM_API_KEY", "synthetic-key")
+    monkeypatch.setenv("LLM_BASE_URL", "https://llm.example/v1")
+
+    rec_id = ObjectId()
+    recording = {"_id": rec_id}
+    # Two windows separated by >300s so final_summary runs 2 map calls + 1 reduce call.
+    seg1 = {"start": 10.0, "end": 30.0, "text": "窗口一提到中式基地项目最新进展。"}
+    seg2 = {"start": 910.0, "end": 930.0, "text": "窗口二提到金盛著造公司整改情况。"}
+    segments = traceable.identify([seg1, seg2])
+
+    # Flood window 1 with 35 spans to prove round-robin keeps window 2's late span in reduce.
+    spans = [{"start": 12.0, "end": 22.0, "text": f"早期字幕提示{i}"} for i in range(35)]
+    spans.append({"start": 14.0, "end": 24.0, "text": "国家人工智能应用中试基地"})
+    spans.append({"start": 912.0, "end": 925.0, "text": "金盛铸造有限责任公司"})
+    spans.append({"start": 450.0, "end": 460.0, "text": "无证据窗口的无关标题"})
+
+    db = _make_db({
+        "_id": rec_id,
+        "schema_version": 1,
+        "state": "done",
+        "spans": spans,
+    })
+
+    captured_requests = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        captured_requests.append(body)
+        payload = json.loads(body["messages"][1]["content"])
+        first_seg = payload["segments"][0]
+        content = {
+            "summary_text": "合并后的节目摘要。",
+            "key_points": ["要点覆盖中试基地与金盛铸造。"],
+            "entities": ["国家人工智能应用中试基地", "金盛铸造有限责任公司"],
+            "follow_up": "",
+            "evidence": [
+                {"point_index": 0, "segment_id": first_seg["id"], "quote": first_seg["text"].splitlines()[0]},
+            ],
+        }
+        return httpx.Response(200, json={
+            "id": "synthetic",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "synthetic-model",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": json.dumps(content, ensure_ascii=False)}, "finish_reason": "stop"}],
+        })
+
+    clients = []
+
+    def make_client(**kwargs):
+        instance = OpenAI(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(respond)))
+        clients.append(instance)
+        return instance
+
+    monkeypatch.setattr(providers, "OpenAI", make_client)
+    try:
+        provider = providers.create_provider()
+        result = traceable.final_summary(
+            db,
+            recording,
+            {"segments": segments, "full_text": seg1["text"] + seg2["text"], "revision": 1},
+            provider,
+        )
+    finally:
+        for instance in clients:
+            instance.close()
+
+    # 2 map calls + 1 reduce call
+    assert len(captured_requests) == 3
+    reduce_sys = captured_requests[2]["messages"][0]["content"]
+    reduce_payload = json.loads(captured_requests[2]["messages"][1]["content"])
+
+    assert "归并多段笔记时，保留笔记中已依据 screen_texts 校对后的规范专名写法" in reduce_sys
+    assert "screen_texts" in reduce_payload
+    assert "金盛铸造有限责任公司" in reduce_payload["screen_texts"]
+    assert "无证据窗口的无关标题" not in reduce_payload["screen_texts"]
+    assert len(result["evidence"]) == 1

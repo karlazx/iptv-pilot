@@ -12,6 +12,8 @@ SCREEN_TEXT_COLLECTION = "screen_text_tracks"
 SCREEN_TEXT_SCHEMA_VERSION = 1
 MAX_SCREEN_TEXT_ITEMS = 25
 MAX_SCREEN_TEXT_CHARS = 900
+MAX_REDUCE_SCREEN_TEXT_ITEMS = 40
+MAX_REDUCE_SCREEN_TEXT_CHARS = 1500
 MAX_SCREEN_TEXT_ITEM_CHARS = 120
 _SAFE_SCREEN_TEXT_RE = re.compile(r"[^\w\u3400-\u9fff\u3000-\u303f\uff00-\uffef\s.,:;!?/%+()\-—·•'\"，。：；！？（）《》“”‘’、]")
 
@@ -83,6 +85,75 @@ def window_screen_texts(spans: list[dict], segments: list[dict]) -> list[str]:
         seen.add(norm)
         selected.append(text)
         used_chars += len(text)
+    return selected
+
+
+def select_screen_texts_for_segments(
+    spans: list[dict],
+    segments: list[dict],
+    *,
+    max_items: int = MAX_REDUCE_SCREEN_TEXT_ITEMS,
+    max_chars: int = MAX_REDUCE_SCREEN_TEXT_CHARS,
+) -> list[str]:
+    """Select screen texts directly overlapping each evidence segment via round-robin sampling.
+
+    Used during multi-window reduction so late-program evidence keeps its matching
+    screen_texts instead of being crowded out by early-program captions.
+    """
+    if not spans or not segments:
+        return []
+    raw_intervals = sorted(
+        (
+            float(s.get("start", 0.0)) - 5.0,
+            max(float(s.get("start", 0.0)), float(s.get("end", s.get("start", 0.0)))) + 5.0,
+        )
+        for s in segments
+    )
+    intervals: list[tuple[float, float]] = []
+    for iv_start, iv_end in raw_intervals:
+        if intervals and iv_start <= intervals[-1][1]:
+            intervals[-1] = (intervals[-1][0], max(intervals[-1][1], iv_end))
+        else:
+            intervals.append((iv_start, iv_end))
+
+    buckets: list[list[str]] = []
+    for iv_start, iv_end in intervals:
+        bucket: list[str] = []
+        bucket_seen: set[str] = set()
+        for span in spans:
+            if span["end"] < iv_start or span["start"] > iv_end:
+                continue
+            text = span["text"]
+            norm = text.casefold()
+            if norm in bucket_seen:
+                continue
+            bucket_seen.add(norm)
+            bucket.append(text)
+        if bucket:
+            buckets.append(bucket)
+
+    selected: list[str] = []
+    seen: set[str] = set()
+    used_chars = 0
+    cursor = 0
+    while buckets and len(selected) < max_items:
+        progressed = False
+        for bucket in buckets:
+            if cursor >= len(bucket):
+                continue
+            progressed = True
+            text = bucket[cursor]
+            norm = text.casefold()
+            if norm in seen:
+                continue
+            if len(selected) >= max_items or used_chars + len(text) > max_chars:
+                return selected
+            seen.add(norm)
+            selected.append(text)
+            used_chars += len(text)
+        if not progressed:
+            break
+        cursor += 1
     return selected
 
 
@@ -220,7 +291,15 @@ def final_summary(database, recording, transcript, provider):
             batches.append(pending)
         if len(batches) == len(notes):
             raise RuntimeError("evidence input exceeds budget; increase LLM_MAX_INPUT_CHARS")
-        notes = [{**grounded(provider, sources(batch), batch), "source_ids": [s["id"] for s in sources(batch)]} for batch in batches]
+        reduced_notes = []
+        for batch in batches:
+            batch_sources = sources(batch)
+            reduce_hints = select_screen_texts_for_segments(track_spans, batch_sources) if track_spans else []
+            reduced_notes.append({
+                **grounded(provider, batch_sources, batch, screen_texts=reduce_hints or None),
+                "source_ids": [s["id"] for s in batch_sources],
+            })
+        notes = reduced_notes
     result = {k: v for k, v in notes[0].items() if k not in {"_id", "recording_id", "source_ids", "created_at"}}
     result["chapters"] = topic_chapters(result, segments)
     result["transcript_revision"] = transcript.get("revision", 0)

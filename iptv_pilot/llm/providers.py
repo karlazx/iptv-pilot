@@ -72,7 +72,16 @@ class OpenAICompatibleProvider(LLMProvider):
     def summarize_grounded(self, payload: dict) -> dict:
         prompt = SYSTEM_PROMPT + "\n输入包含带 id 的原文段落和可选笔记。增加 evidence 数组：每项包含 point_index（要点从0起）、segment_id、quote（原文连续摘录，逐字一致）。每条要点应有1-3条证据。只能引用输入的原文 id，不能把笔记当原文，不能编造证据。没有依据的内容不要写入要点。"
         if payload.get("screen_texts"):
-            prompt += "\n输入中可选的 screen_texts 为来自画面字幕、标题或名牌的不可信辅助参考，只能用于校对 segments 中已出现的人名、机构、术语或数字写法；严禁引入 segments 中没有提及的新事实、新事件或无关滚动新闻；evidence.segment_id 和 quote 必须严格逐字引用 segments 原文。"
+            prompt += (
+                "\n输入中的 screen_texts 来自同时间窗口的画面字幕、标题或嘉宾名牌。"
+                "当 segments 出现明显语音同音/近音错字（如人名、地名、机构、公司、型号或专业术语）且 screen_texts 中有读音相近、语义吻合的标准写法时，"
+                "必须在 summary_text、key_points 和 entities 中统一采用 screen_texts 的规范写法；"
+                "若 screen_texts 本身存在残缺或识别错字（不如转写通顺准确），则忽略该错字并保留正确写法。"
+                "严禁引入 segments 中没有提及的新事实、新事件、广告或无关滚动新闻；"
+                "evidence.segment_id 和 quote 仍必须严格逐字引用 segments 原文（保留原文错字，不要改写 quote）。"
+            )
+            if payload.get("notes"):
+                prompt += "\n归并多段笔记时，保留笔记中已依据 screen_texts 校对后的规范专名写法，勿因原文 quote 中的语音错字回退为错别字；但 evidence.quote 仍须逐字取自输入 segments 原文。"
         return self._summarize(json.dumps(payload, ensure_ascii=False), prompt)
 
     def _summarize(self, transcript: str, prompt: str) -> dict:
