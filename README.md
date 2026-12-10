@@ -15,7 +15,7 @@ Reliably record authorized HLS/M3U streams with multi-source failover, transcrib
 </p>
 
 <p>
-  <a href="https://karlazx.github.io/iptv-pilot/"><strong>Website</strong></a>
+  <a href="https://iptv-pilot.6v1.cn/"><strong>Website</strong></a>
   &nbsp;&middot;&nbsp;
   <a href="#60-second-local-demo"><strong>60s Demo</strong></a>
   &nbsp;&middot;&nbsp;
