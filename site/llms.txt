@@ -44,6 +44,6 @@ docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d
 
 - Repository: https://github.com/karlazx/iptv-pilot
 - Releases & GHCR Images: https://github.com/karlazx/iptv-pilot/releases
-- Chinese Landing Page: https://karlazx.github.io/iptv-pilot/zh/
+- Chinese Landing Page: https://iptv-pilot.6v1.cn/zh/
 - Engineering Log: https://6v1.cn/content/iptv-pilot
 - License: Apache-2.0

@@ -15,7 +15,7 @@
 </p>
 
 <p>
-  <a href="https://karlazx.github.io/iptv-pilot/zh/"><strong>项目官网</strong></a>
+  <a href="https://iptv-pilot.6v1.cn/zh/"><strong>项目官网</strong></a>
   &nbsp;&middot;&nbsp;
   <a href="#60-秒无源本地体验"><strong>60 秒体验</strong></a>
   &nbsp;&middot;&nbsp;
