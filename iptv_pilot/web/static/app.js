@@ -184,6 +184,10 @@ function closeModal() {
     appState.liveHls.destroy();
     appState.liveHls = null;
   }
+  if (appState.recordingHls) {
+    appState.recordingHls.destroy();
+    appState.recordingHls = null;
+  }
   appState.liveResumeOnVisible = false;
   const video = $("#modal video");
   if (video) {
@@ -549,28 +553,33 @@ async function openRecordingDetail(recordingId) {
 }
 
 async function openPlayer(recordingId, title, startSeconds = 0, partId = null) {
+  let hlsVod = false;
   try {
     const detail = await api(`/api/recordings/${encodeURIComponent(recordingId)}`);
     if (!partId && ["queued", "recording"].includes(detail.recording.status)) {
       return toast("录像仍在录制或收尾，完成后即可播放。");
     }
+    if (partId) {
+      const matchedPart = (detail.coverage?.parts || []).find(p => p.id === partId);
+      hlsVod = Boolean(matchedPart?.hls_vod);
+    } else {
+      hlsVod = Boolean(detail.recording?.hls_vod);
+    }
   } catch (error) { return toast(error.message, "error"); }
+  if (appState.recordingHls) {
+    appState.recordingHls.destroy();
+    appState.recordingHls = null;
+  }
   const mediaBase = `/api/recordings/${encodeURIComponent(recordingId)}${partId ? `/parts/${encodeURIComponent(partId)}` : ""}`;
+  const preparingHint = hlsVod
+    ? "未压缩录像将边切边播，通常 1–3 秒起播（切完后支持全片任意跳转）。"
+    : "首次播放需要准备浏览器视频，通常等待数秒。";
   openModal(`播放 · ${title || "录像"}`, `<div class="video-shell">
     <video id="recording-player" controls preload="metadata" playsinline></video>
-    <div class="video-preparing" id="video-preparing"><span class="spinner"></span><strong>正在准备浏览器视频</strong><small>首次播放需要无损转封装，通常等待数秒。</small></div>
+    <div class="video-preparing" id="video-preparing"><span class="spinner"></span><strong>正在准备浏览器视频</strong><small>${preparingHint}</small></div>
   </div><div class="playback-toolbar"><button class="button small secondary" id="seek-back" type="button">−10 秒</button><label class="speed-control"><span>播放速度</span><select class="select" id="playback-rate"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label><button class="button small secondary" id="seek-forward" type="button">+10 秒</button><span class="playback-time" id="playback-time">00:00 / --:--</span></div><div class="modal-actions"><a class="button secondary" href="${mediaBase}/download">${partId ? "下载此片段" : "下载原始录像"}</a><button class="button secondary" data-close-modal type="button">关闭</button></div>`, true);
   const video = $("#recording-player");
   const preparing = $("#video-preparing");
-  video.addEventListener("loadedmetadata", () => {
-    preparing.hidden = true;
-    const target = Math.max(0, Number(startSeconds) || 0);
-    video.currentTime = Number.isFinite(video.duration) ? Math.min(target, Math.max(0, video.duration - .1)) : target;
-  });
-  video.addEventListener("canplay", () => { preparing.hidden = true; });
-  video.addEventListener("error", () => {
-    preparing.innerHTML = '<strong>浏览器无法播放该录像</strong><small>可使用下方“下载原始录像”在播放器中打开。</small>';
-  });
   const timeLabel = $("#playback-time");
   const clock = value => {
     if (!Number.isFinite(value)) return "--:--";
@@ -578,13 +587,152 @@ async function openPlayer(recordingId, title, startSeconds = 0, partId = null) {
     return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
   };
   const updateTime = () => { timeLabel.textContent = `${clock(video.currentTime)} / ${clock(video.duration)}`; };
+  let pendingSeek = Math.max(0, Number(startSeconds) || 0);
+  let vodComplete = !hlsVod;
+  let programmaticSeek = false;
+  let fellBackToMp4 = false;
+
+  const tryPendingSeek = () => {
+    if (pendingSeek <= 0) return false;
+    if (!Number.isFinite(video.duration) || video.duration <= 0) return false;
+    if (video.duration >= pendingSeek + 1 || vodComplete) {
+      const target = Math.min(pendingSeek, Math.max(0, video.duration - 0.1));
+      pendingSeek = 0;
+      programmaticSeek = true;
+      video.currentTime = target;
+      preparing.hidden = true;
+      return true;
+    }
+    const hint = $("small", preparing);
+    if (hint) hint.textContent = `正在流式切片定位至 ${clock(pendingSeek)}（已就绪 ${clock(video.duration)}）…`;
+    return false;
+  };
+
+  const loadMp4Fallback = () => {
+    if (fellBackToMp4) return;
+    fellBackToMp4 = true;
+    vodComplete = true;
+    if (appState.recordingHls) {
+      appState.recordingHls.destroy();
+      appState.recordingHls = null;
+    }
+    const hint = $("small", preparing);
+    if (hint) hint.textContent = "流式切片不可用，正在切换兼容 MP4 播放…";
+    video.src = `${mediaBase}/play`;
+    video.load();
+  };
+
+  video.addEventListener("loadedmetadata", () => {
+    updateTime();
+    if (pendingSeek > 0) {
+      tryPendingSeek();
+    } else {
+      preparing.hidden = true;
+    }
+  });
+  video.addEventListener("canplay", () => {
+    if (pendingSeek <= 0) preparing.hidden = true;
+  });
+  video.addEventListener("seeking", () => {
+    if (programmaticSeek) {
+      programmaticSeek = false;
+      return;
+    }
+    pendingSeek = 0;
+  });
+  video.addEventListener("error", () => {
+    if (hlsVod && !fellBackToMp4) {
+      loadMp4Fallback();
+      return;
+    }
+    preparing.hidden = false;
+    preparing.innerHTML = '<strong>浏览器无法播放该录像</strong><small>可使用下方“下载原始录像”在播放器中打开。</small>';
+  });
   video.addEventListener("timeupdate", updateTime);
-  video.addEventListener("durationchange", updateTime);
-  $("#seek-back").addEventListener("click", () => { video.currentTime = Math.max(0, video.currentTime - 10); });
+  video.addEventListener("durationchange", () => {
+    updateTime();
+    tryPendingSeek();
+  });
+  $("#seek-back").addEventListener("click", () => { pendingSeek = 0; video.currentTime = Math.max(0, video.currentTime - 10); });
   $("#seek-forward").addEventListener("click", () => {
+    pendingSeek = 0;
     video.currentTime = Math.min(Number.isFinite(video.duration) ? video.duration : video.currentTime + 10, video.currentTime + 10);
   });
   $("#playback-rate").addEventListener("change", event => { video.playbackRate = Number(event.currentTarget.value); });
+
+  const hlsUrl = `${mediaBase}/hls/index.m3u8`;
+  if (hlsVod && window.Hls?.isSupported()) {
+    let startedPlayback = false;
+    const hls = new window.Hls({
+      enableWorker: true,
+      lowLatencyMode: false,
+      startPosition: 0,
+      maxBufferLength: 30,
+      maxMaxBufferLength: 60,
+      backBufferLength: 30,
+      manifestLoadPolicy: {
+        default: {
+          maxTimeToFirstByteMs: 20000,
+          maxLoadTimeMs: 30000,
+          timeoutRetry: { maxNumRetry: 2, retryDelayMs: 1000, maxRetryDelayMs: 4000 },
+          errorRetry: { maxNumRetry: 2, retryDelayMs: 1000, maxRetryDelayMs: 4000 },
+        },
+      },
+      playlistLoadPolicy: {
+        default: {
+          maxTimeToFirstByteMs: 15000,
+          maxLoadTimeMs: 25000,
+          timeoutRetry: { maxNumRetry: 4, retryDelayMs: 1000, maxRetryDelayMs: 4000 },
+          errorRetry: { maxNumRetry: 4, retryDelayMs: 1000, maxRetryDelayMs: 4000 },
+        },
+      },
+      xhrSetup(xhr) {
+        const token = sessionStorage.getItem("iptv_api_token");
+        if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+      },
+    });
+    appState.recordingHls = hls;
+    hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+      startedPlayback = true;
+      if (pendingSeek <= 0) {
+        preparing.hidden = true;
+        video.play().catch(() => {});
+      }
+    });
+    hls.on(window.Hls.Events.LEVEL_UPDATED, (_event, data) => {
+      if (data?.details && !data.details.live) vodComplete = true;
+      updateTime();
+      if (tryPendingSeek()) {
+        video.play().catch(() => {});
+      }
+    });
+    hls.on(window.Hls.Events.FRAG_BUFFERED, () => {
+      startedPlayback = true;
+      if (pendingSeek <= 0) preparing.hidden = true;
+    });
+    hls.on(window.Hls.Events.ERROR, (_event, data) => {
+      if (!data.fatal) return;
+      if (!startedPlayback) {
+        loadMp4Fallback();
+        return;
+      }
+      if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
+        hls.startLoad();
+      } else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
+        hls.recoverMediaError();
+      } else {
+        loadMp4Fallback();
+      }
+    });
+    hls.loadSource(hlsUrl);
+    hls.attachMedia(video);
+    return;
+  }
+  if (hlsVod && video.canPlayType("application/vnd.apple.mpegurl")) {
+    video.src = hlsUrl;
+    video.load();
+    return;
+  }
   video.src = `${mediaBase}/play`;
   video.load();
 }

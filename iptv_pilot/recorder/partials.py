@@ -178,4 +178,10 @@ def coverage(recording):
         missing.append({"start": cursor, "end": upper})
     return {"incomplete": bool(recording.get("partial")), "missing_intervals": missing,
             "covered_seconds": round(covered, 2), "timeline_seconds": upper,
-            "parts": [{k: v for k, v in p.items() if k != "path"} for p in parts]}
+            "parts": [
+                {
+                    **{k: v for k, v in p.items() if k != "path"},
+                    "hls_vod": Path(p.get("path") or "").suffix.lower() in {".ts", ".m2ts", ".mts"},
+                }
+                for p in parts
+            ]}

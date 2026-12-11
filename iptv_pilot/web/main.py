@@ -53,6 +53,7 @@ from iptv_pilot.sources.importing import apply_import, preview_import
 from iptv_pilot.sources.models import source_public, url_key
 from iptv_pilot.watch import enabled as watch_enabled
 from iptv_pilot.watch.api import router as watch_router
+from iptv_pilot.web.hls_vod import hls_vod_manager, is_ts_media
 from iptv_pilot.web.live import (
     LiveProxyError,
     LiveTokenSigner,
@@ -1487,7 +1488,7 @@ def recording_detail(recording_id: str) -> dict:
     live["text"] = display_text(live["text"], script)
     return serialize(
         {
-            "recording": recording,
+            "recording": {**recording, "hls_vod": is_ts_media(recording.get("file_path"))},
             "transcript": display_transcript(transcript, script),
             "summary": summary,
             "push_events": events,
@@ -1619,6 +1620,18 @@ def play_part(recording_id: str, part_id: str, background_tasks: BackgroundTasks
     return playable_response(recording_id+"-"+part_id, row, background_tasks)
 
 
+@app.get("/api/recordings/{recording_id}/parts/{part_id}/hls/index.m3u8")
+def play_part_hls_manifest(recording_id: str, part_id: str):
+    row, _ = sealed_part(recording_id, part_id)
+    return hls_vod_manifest_response(recording_id + "-" + part_id, row)
+
+
+@app.get("/api/recordings/{recording_id}/parts/{part_id}/hls/{segment}")
+def play_part_hls_segment(recording_id: str, part_id: str, segment: str):
+    row, _ = sealed_part(recording_id, part_id)
+    return hls_vod_segment_response(recording_id + "-" + part_id, row, segment)
+
+
 @app.get("/api/recordings/{recording_id}/parts/{part_id}/download")
 def download_part(recording_id: str, part_id: str, background_tasks: BackgroundTasks):
     row, part = sealed_part(recording_id, part_id)
@@ -1638,6 +1651,62 @@ def media_recording(recording_id: str) -> dict:
 def play_recording(recording_id: str, background_tasks: BackgroundTasks) -> FileResponse:
     recording = media_recording(recording_id)
     return playable_response(recording_id, recording, background_tasks)
+
+
+@app.get("/api/recordings/{recording_id}/hls/index.m3u8")
+def play_recording_hls_manifest(recording_id: str):
+    recording = media_recording(recording_id)
+    return hls_vod_manifest_response(recording_id, recording)
+
+
+@app.get("/api/recordings/{recording_id}/hls/{segment}")
+def play_recording_hls_segment(recording_id: str, segment: str):
+    recording = media_recording(recording_id)
+    return hls_vod_segment_response(recording_id, recording, segment)
+
+
+def hls_vod_manifest_response(recording_id: str, recording: dict) -> FileResponse:
+    try:
+        media = media_settings()
+        manifest, is_complete = hls_vod_manager.ensure_manifest(
+            database,
+            recording_id,
+            recording,
+            Path(os.getenv("RECORDINGS_ROOT", "/data/recordings")),
+            Path(os.getenv("MEDIA_CACHE_DIR", "/data/media-cache")),
+            maximum_cache_bytes=int(media["cache_max_bytes"]),
+            timeout_seconds=int(media["remux_timeout_seconds"]),
+        )
+    except (MediaNotFoundError, MediaPathError) as exc:
+        raise HTTPException(status_code=404, detail="录制媒体不可用") from exc
+    except MediaPreparationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except MediaBusy as exc:
+        raise HTTPException(status_code=409, detail="媒体文件已更新，请重新打开播放") from exc
+    cache_control = "private, max-age=300" if is_complete else "no-store"
+    return FileResponse(
+        manifest,
+        media_type="application/vnd.apple.mpegurl",
+        headers={"Cache-Control": cache_control},
+    )
+
+
+def hls_vod_segment_response(recording_id: str, recording: dict, segment: str) -> FileResponse:
+    try:
+        seg_path = hls_vod_manager.resolve_segment(
+            recording_id,
+            recording,
+            Path(os.getenv("RECORDINGS_ROOT", "/data/recordings")),
+            Path(os.getenv("MEDIA_CACHE_DIR", "/data/media-cache")),
+            segment,
+        )
+    except (MediaNotFoundError, MediaPathError) as exc:
+        raise HTTPException(status_code=404, detail="录像切片不可用") from exc
+    return FileResponse(
+        seg_path,
+        media_type="video/mp2t",
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
 
 
 def playable_response(recording_id, recording, background_tasks):
