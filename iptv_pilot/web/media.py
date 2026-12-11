@@ -1,7 +1,11 @@
 from __future__ import annotations
 
-import fcntl
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows host
+    fcntl = None
 import os
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -51,22 +55,71 @@ def _cache_file(recording_id: str, source: Path, cache_dir: Path) -> Path:
     return cache_dir / f"{recording_id}-{stat.st_size}-{stat.st_mtime_ns}.mp4"
 
 
-def _prune_cache(cache_dir: Path, maximum_bytes: int, keep: Path) -> None:
+def _entry_size(path: Path) -> int:
+    if path.is_file():
+        try:
+            return path.stat().st_size
+        except FileNotFoundError:
+            return 0
+    if path.is_dir():
+        total = 0
+        for child in path.rglob("*"):
+            if child.is_file():
+                try:
+                    total += child.stat().st_size
+                except FileNotFoundError:
+                    continue
+        return total
+    return 0
+
+
+def _entry_mtime_ns(path: Path) -> int:
+    try:
+        return path.stat().st_mtime_ns
+    except FileNotFoundError:
+        return 0
+
+
+def prune_media_cache(
+    cache_dir: Path,
+    maximum_bytes: int,
+    keep: Path | None = None,
+    *,
+    active_vod_keys: set[str] | None = None,
+) -> None:
     if maximum_bytes <= 0:
         return
-    files = [path for path in cache_dir.glob("*.mp4") if path.is_file()]
-    total = sum(path.stat().st_size for path in files)
-    for path in sorted(files, key=lambda item: item.stat().st_mtime_ns):
+    protected = active_vod_keys or set()
+    keep_resolved = keep.resolve() if keep is not None else None
+    entries: list[tuple[int, Path, int]] = []
+    for path in cache_dir.glob("*.mp4"):
+        if path.is_file():
+            entries.append((_entry_mtime_ns(path), path, _entry_size(path)))
+    vod_root = cache_dir / "hls-vod"
+    if vod_root.is_dir():
+        for path in vod_root.iterdir():
+            if path.is_dir():
+                entries.append((_entry_mtime_ns(path), path, _entry_size(path)))
+    total = sum(size for _, _, size in entries)
+    for _, path, size in sorted(entries, key=lambda item: item[0]):
         if total <= maximum_bytes:
             break
-        if path == keep:
+        if keep_resolved is not None and path.resolve() == keep_resolved:
+            continue
+        if path.is_dir() and path.name in protected:
             continue
         try:
-            size = path.stat().st_size
-            path.unlink()
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink()
             total -= size
         except FileNotFoundError:
             continue
+
+
+def _prune_cache(cache_dir: Path, maximum_bytes: int, keep: Path) -> None:
+    prune_media_cache(cache_dir, maximum_bytes, keep=keep)
 
 
 def _run_remux(command: list[str], timeout_seconds: int) -> bool:
@@ -105,7 +158,8 @@ def prepare_browser_media(
     output = _cache_file(recording_id, source, cache_dir)
     lock_path = cache_dir / f".{recording_id}.lock"
     with lock_path.open("w", encoding="utf-8") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        if fcntl is not None:
+            fcntl.flock(lock, fcntl.LOCK_EX)
         if output.is_file() and output.stat().st_size > 1024:
             output.touch()
             return MediaAsset(output, "video/mp4", generated=True)
