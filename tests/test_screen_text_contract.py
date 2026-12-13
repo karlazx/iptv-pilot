@@ -152,9 +152,9 @@ def test_screen_texts_sanitized_bounded_and_enforces_strict_prompt_and_evidence(
             "entities": ["C919"],
             "follow_up": "",
             "evidence": [
-                {"point_index": 0, "segment_id": sid, "quote": "国产大飞机项目最新测试进展"},
+                {"point_index": 0, "segment_id": 0, "quote": "国产大飞机项目最新测试进展"},
                 # Must be rejected because quote only appears in screen_texts, not in segment text.
-                {"point_index": 0, "segment_id": sid, "quote": "C919 总设计师"},
+                {"point_index": 0, "segment_id": 0, "quote": "C919 总设计师"},
             ],
         }
         return httpx.Response(200, json={
@@ -187,16 +187,18 @@ def test_screen_texts_sanitized_bounded_and_enforces_strict_prompt_and_evidence(
 
     assert len(captured_requests) == 1
     sys_prompt = captured_requests[0]["messages"][0]["content"]
-    user_payload = json.loads(captured_requests[0]["messages"][1]["content"])
+    user_content = captured_requests[0]["messages"][1]["content"]
 
     assert "严禁引入 segments 中没有提及的新事实" in sys_prompt
     assert "必须在 summary_text、key_points 和 entities 中统一采用 screen_texts 的规范写法" in sys_prompt
     assert "保留原文错字，不要改写 quote" in sys_prompt
-    assert "screen_texts" in user_payload
-    assert all("<" not in item and ">" not in item for item in user_payload["screen_texts"])
-    assert "Out of window headline" not in user_payload["screen_texts"]
-    # Evidence strictly validates against verbatim segments only.
+    assert "【画面字幕参考】" in user_content
+    assert "<script>" not in user_content and "</script>" not in user_content
+    assert "C919 总设计师" in user_content
+    assert "Out of window headline" not in user_content
+    # Evidence strictly validates against verbatim segments only and remaps short index to canonical sid.
     assert len(result["evidence"]) == 1
+    assert result["evidence"][0]["segment_id"] == sid
     assert result["evidence"][0]["quote"] == "国产大飞机项目最新测试进展"
 
 
@@ -244,12 +246,13 @@ def test_reduce_stage_carries_round_robin_screen_texts_and_preservation_prompt(m
     monkeypatch.setenv("LLM_MODEL", "synthetic-model")
     monkeypatch.setenv("LLM_API_KEY", "synthetic-key")
     monkeypatch.setenv("LLM_BASE_URL", "https://llm.example/v1")
+    monkeypatch.setenv("LLM_MAX_INPUT_CHARS", "2000")
 
     rec_id = ObjectId()
     recording = {"_id": rec_id}
-    # Two windows separated by >300s so final_summary runs 2 map calls + 1 reduce call.
-    seg1 = {"start": 10.0, "end": 30.0, "text": "窗口一提到中式基地项目最新进展。"}
-    seg2 = {"start": 910.0, "end": 930.0, "text": "窗口二提到金盛著造公司整改情况。"}
+    # Two long segments exceeding single-group budget (1000 chars) so final_summary runs 2 map calls + 1 reduce call.
+    seg1 = {"start": 10.0, "end": 30.0, "text": "窗口一提到中式基地项目最新进展。" + ("背景说明甲。" * 100)}
+    seg2 = {"start": 910.0, "end": 930.0, "text": "窗口二提到金盛著造公司整改情况。" + ("背景说明乙。" * 100)}
     segments = traceable.identify([seg1, seg2])
 
     # Flood window 1 with 35 spans to prove round-robin keeps window 2's late span in reduce.
@@ -270,15 +273,16 @@ def test_reduce_stage_carries_round_robin_screen_texts_and_preservation_prompt(m
     def respond(request):
         body = json.loads(request.content)
         captured_requests.append(body)
-        payload = json.loads(body["messages"][1]["content"])
-        first_seg = payload["segments"][0]
+        user_text = body["messages"][1]["content"]
+        first_line = user_text.split("【转录原文（编号|原文）】\n", 1)[1].splitlines()[0]
+        first_idx, first_seg_text = first_line.split("|", 1)
         content = {
             "summary_text": "合并后的节目摘要。",
             "key_points": ["要点覆盖中试基地与金盛铸造。"],
             "entities": ["国家人工智能应用中试基地", "金盛铸造有限责任公司"],
             "follow_up": "",
             "evidence": [
-                {"point_index": 0, "segment_id": first_seg["id"], "quote": first_seg["text"].splitlines()[0]},
+                {"point_index": 0, "segment_id": int(first_idx), "quote": first_seg_text[:20]},
             ],
         }
         return httpx.Response(200, json={
@@ -312,10 +316,10 @@ def test_reduce_stage_carries_round_robin_screen_texts_and_preservation_prompt(m
     # 2 map calls + 1 reduce call
     assert len(captured_requests) == 3
     reduce_sys = captured_requests[2]["messages"][0]["content"]
-    reduce_payload = json.loads(captured_requests[2]["messages"][1]["content"])
+    reduce_user = captured_requests[2]["messages"][1]["content"]
 
     assert "归并多段笔记时，保留笔记中已依据 screen_texts 校对后的规范专名写法" in reduce_sys
-    assert "screen_texts" in reduce_payload
-    assert "金盛铸造有限责任公司" in reduce_payload["screen_texts"]
-    assert "无证据窗口的无关标题" not in reduce_payload["screen_texts"]
+    assert "【画面字幕参考】" in reduce_user
+    assert "金盛铸造有限责任公司" in reduce_user
+    assert "无证据窗口的无关标题" not in reduce_user
     assert len(result["evidence"]) == 1

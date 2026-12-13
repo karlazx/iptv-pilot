@@ -140,7 +140,21 @@ def run_once(database) -> None:
                 },
                 upsert=True,
             )
-        logger.info("summary complete recording_id=%s", recording["_id"])
+        usage = summary.get("llm_usage") or {}
+        if usage:
+            logger.info(
+                "summary complete recording_id=%s calls=%d prompt=%d cached=%d uncached=%d completion=%d reasoning=%d total=%d",
+                recording["_id"],
+                usage.get("calls", 0),
+                usage.get("prompt_tokens", 0),
+                usage.get("cached_prompt_tokens", 0),
+                usage.get("uncached_prompt_tokens", 0),
+                usage.get("completion_tokens", 0),
+                usage.get("reasoning_tokens", 0),
+                usage.get("total_tokens", 0),
+            )
+        else:
+            logger.info("summary complete recording_id=%s", recording["_id"])
     except Exception as exc:
         retry_count = int(recording.get("summary_retry_count", 0)) + 1
         maximum = int(llm["max_retries"])

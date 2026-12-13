@@ -287,6 +287,7 @@ def test_grounding_rejects_invented_quote_id_or_timestamp():
 def test_edit_only_recomputes_changed_note_and_never_pushes_by_default(database, monkeypatch):
     from iptv_pilot.llm import main as llm
 
+    monkeypatch.setenv("LLM_MAX_INPUT_CHARS", "2000")
     calls = []
 
     class Provider(MockProvider):
@@ -295,13 +296,17 @@ def test_edit_only_recomputes_changed_note_and_never_pushes_by_default(database,
             return super().summarize_grounded(payload)
 
     r = row(database)
-    segments = traceable.identify([{"start": 0, "end": 5, "text": "A number is ten."},
-                                  {"start": 400, "end": 405, "text": "An unaffected fact."}])
-    transcript = {"recording_id": r["_id"], "segments": segments, "full_text": "A number is ten. An unaffected fact."}
+    pad = " " + ("background context " * 35)
+    seg1_text = "A number is ten." + pad
+    seg2_text = "An unaffected fact." + pad
+    segments = traceable.identify([{"start": 0, "end": 5, "text": seg1_text},
+                                  {"start": 400, "end": 405, "text": seg2_text}])
+    transcript = {"recording_id": r["_id"], "segments": segments, "full_text": seg1_text + " " + seg2_text}
     database.transcripts.insert_one(transcript)
     traceable.final_summary(database, r, transcript, Provider())
     assert len(calls) == 3
-    corrections.correct(database, r, segments[0]["id"], "A number is twelve.", 0)
+    edited_text = "A number is twelve." + pad
+    corrections.correct(database, r, segments[0]["id"], edited_text, 0)
     with pytest.raises(corrections.EditConflict):
         corrections.correct(database, r, segments[0]["id"], "stale edit", 0)
     monkeypatch.setattr(llm, "create_provider", Provider)
@@ -309,9 +314,9 @@ def test_edit_only_recomputes_changed_note_and_never_pushes_by_default(database,
     assert len(calls) == 5  # one changed note plus terminal merge
     saved = database.summaries.find_one({"recording_id": r["_id"]})
     assert saved["transcript_revision"] == 1 and saved["push_enabled"] is False
-    assert saved["evidence"][0]["quote"] == "A number is twelve."
+    assert saved["evidence"][0]["quote"].startswith("A number is twelve.")
     edited = database.transcripts.find_one({"recording_id": r["_id"]})["segments"][0]
-    assert edited["id"] == segments[0]["id"] and edited["original_text"] == "A number is ten."
+    assert edited["id"] == segments[0]["id"] and edited["original_text"] == seg1_text
 
 
 def test_new_revision_delivery_does_not_reuse_old_generation_delivery(database, monkeypatch):

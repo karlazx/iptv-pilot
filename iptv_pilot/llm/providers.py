@@ -36,6 +36,54 @@ def _parse_json_object(content: str) -> dict:
     return parsed
 
 
+def extract_usage(response) -> dict[str, int]:
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return {}
+    if hasattr(usage, "model_dump"):
+        raw = usage.model_dump()
+    elif isinstance(usage, dict):
+        raw = usage
+    else:
+        return {}
+    prompt_tokens = int(raw.get("prompt_tokens") or 0)
+    completion_tokens = int(raw.get("completion_tokens") or 0)
+    total_tokens = int(raw.get("total_tokens") or (prompt_tokens + completion_tokens))
+    prompt_details = raw.get("prompt_tokens_details") or {}
+    completion_details = raw.get("completion_tokens_details") or {}
+    cached_tokens = int(prompt_details.get("cached_tokens") or 0)
+    reasoning_tokens = int(completion_details.get("reasoning_tokens") or 0)
+    if reasoning_tokens == 0 and total_tokens > prompt_tokens + completion_tokens:
+        reasoning_tokens = total_tokens - prompt_tokens - completion_tokens
+    return {
+        "calls": 1,
+        "prompt_tokens": prompt_tokens,
+        "cached_prompt_tokens": cached_tokens,
+        "uncached_prompt_tokens": max(0, prompt_tokens - cached_tokens),
+        "completion_tokens": completion_tokens,
+        "reasoning_tokens": reasoning_tokens,
+        "total_tokens": total_tokens,
+    }
+
+
+def _format_compact_grounded_payload(payload: dict) -> tuple[str, dict[str, str], set[str]]:
+    segments = payload.get("segments") or []
+    idx_to_id = {str(i): str(seg["id"]) for i, seg in enumerate(segments)}
+    known_ids = {str(seg["id"]) for seg in segments}
+    sections: list[str] = []
+    if payload.get("notes"):
+        sections.append(
+            "【分段笔记】\n" + json.dumps(payload["notes"], ensure_ascii=False)
+        )
+    if payload.get("screen_texts"):
+        sections.append(
+            "【画面字幕参考】\n" + "\n".join(str(item) for item in payload["screen_texts"])
+        )
+    lines = [f"{i}|{seg['text']}" for i, seg in enumerate(segments)]
+    sections.append("【转录原文（编号|原文）】\n" + "\n".join(lines))
+    return "\n\n".join(sections), idx_to_id, known_ids
+
+
 class OpenAICompatibleProvider(LLMProvider):
     def __init__(self, api_key: str, base_url: str | None, model: str, *, reasoning_effort: str | None = None, timeout: float = 90):
         if not api_key:
@@ -44,6 +92,7 @@ class OpenAICompatibleProvider(LLMProvider):
         if effort not in {None, "none", "minimal", "low", "medium", "high", "xhigh", "max"}:
             raise ValueError("LLM_REASONING_EFFORT must be empty, none, minimal, low, medium, high, xhigh or max")
         self.reasoning_effort = effort
+        self.last_usage: dict[str, int] | None = None
         self.client = OpenAI(
             api_key=api_key,
             base_url=base_url or None,
@@ -53,6 +102,7 @@ class OpenAICompatibleProvider(LLMProvider):
         self.model = model
 
     def complete_json(self, system_prompt: str, payload: dict | str, *, temperature: float = 0.2) -> dict:
+        self.last_usage = None
         content = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
         response = self.client.chat.completions.create(
             model=self.model,
@@ -64,17 +114,23 @@ class OpenAICompatibleProvider(LLMProvider):
             ],
             **({"reasoning_effort": self.reasoning_effort} if self.reasoning_effort else {}),
         )
+        self.last_usage = extract_usage(response) or None
         return _parse_json_object(response.choices[0].message.content or "{}")
 
     def summarize(self, transcript: str) -> dict:
         return self._summarize(transcript, SYSTEM_PROMPT)
 
     def summarize_grounded(self, payload: dict) -> dict:
-        prompt = SYSTEM_PROMPT + "\n输入包含带 id 的原文段落和可选笔记。增加 evidence 数组：每项包含 point_index（要点从0起）、segment_id、quote（原文连续摘录，逐字一致）。每条要点应有1-3条证据。只能引用输入的原文 id，不能把笔记当原文，不能编造证据。没有依据的内容不要写入要点。"
+        prompt = (
+            SYSTEM_PROMPT
+            + "\n输入中的转录文本每行格式为「编号|原文」（编号为非负整数），并可能附带分段笔记。"
+            + "增加 evidence 数组：每项包含 point_index（要点从0起）、segment_id（必须是对应行的整数编号或编号字符串）、quote（该行原文的连续摘录，逐字一致）。"
+            + "每条要点应有1-3条证据。只能引用输入中存在的编号，不能把笔记当原文，不能编造证据。没有依据的内容不要写入要点。"
+        )
         if payload.get("screen_texts"):
             prompt += (
-                "\n输入中的 screen_texts 来自同时间窗口的画面字幕、标题或嘉宾名牌。"
-                "当 segments 出现明显语音同音/近音错字（如人名、地名、机构、公司、型号或专业术语）且 screen_texts 中有读音相近、语义吻合的标准写法时，"
+                "\n输入中的【画面字幕参考】（screen_texts）来自同时间窗口的画面字幕、标题或嘉宾名牌。"
+                "当转录（segments）出现明显语音同音/近音错字（如人名、地名、机构、公司、型号或专业术语）且 screen_texts 中有读音相近、语义吻合的标准写法时，"
                 "必须在 summary_text、key_points 和 entities 中统一采用 screen_texts 的规范写法；"
                 "若 screen_texts 本身存在残缺或识别错字（不如转写通顺准确），则忽略该错字并保留正确写法。"
                 "严禁引入 segments 中没有提及的新事实、新事件、广告或无关滚动新闻；"
@@ -82,7 +138,23 @@ class OpenAICompatibleProvider(LLMProvider):
             )
             if payload.get("notes"):
                 prompt += "\n归并多段笔记时，保留笔记中已依据 screen_texts 校对后的规范专名写法，勿因原文 quote 中的语音错字回退为错别字；但 evidence.quote 仍须逐字取自输入 segments 原文。"
-        return self._summarize(json.dumps(payload, ensure_ascii=False), prompt)
+        user_content, idx_to_id, known_ids = _format_compact_grounded_payload(payload)
+        result = self._summarize(user_content, prompt)
+        mapped_evidence = []
+        for item in result.get("evidence") or []:
+            if not isinstance(item, dict):
+                continue
+            raw_sid = item.get("segment_id")
+            key = str(raw_sid).strip() if raw_sid is not None else ""
+            if key in idx_to_id:
+                mapped_evidence.append({**item, "segment_id": idx_to_id[key]})
+            elif key in known_ids:
+                mapped_evidence.append({**item, "segment_id": key})
+            else:
+                mapped_evidence.append(item)
+        if "evidence" in result:
+            result["evidence"] = mapped_evidence
+        return result
 
     def _summarize(self, transcript: str, prompt: str) -> dict:
         result = self.complete_json(prompt, transcript, temperature=0.2)
