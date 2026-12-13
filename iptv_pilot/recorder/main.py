@@ -255,6 +255,7 @@ def claim_recording(database, worker_id: str = WORKER_ID):
     claim_id = _claim_id()
     recording = database.recordings.find_one_and_update(
         {
+            "capture_mode": {"$ne": "catchup"},
             "scheduled_start": {"$lte": now},
             "$expr": {
                 "$gte": [
@@ -1059,7 +1060,7 @@ def sweep_stale(database) -> None:
             except Exception:
                 logger.warning("stale capture artifact recovery deferred")
         scheduled_end = recording.get("scheduled_end") or recording.get("end_time")
-        if scheduled_end and scheduled_end < now - timedelta(seconds=grace):
+        if recording.get("capture_mode") != "catchup" and scheduled_end and scheduled_end < now - timedelta(seconds=grace):
             database.recordings.update_one(
                 {"_id": recording["_id"], "claim_id": claim_id},
                 {
@@ -1102,6 +1103,7 @@ def sweep_stale(database) -> None:
     database.recordings.update_many(
         {
             "status": "queued",
+            "capture_mode": {"$ne": "catchup"},
             "$expr": {
                 "$lt": [
                     {"$ifNull": ["$scheduled_end", "$end_time"]},
@@ -1142,14 +1144,19 @@ def run_once(database) -> None:
 
 
 def main() -> None:
+    from iptv_pilot.recorder.catchup import claim_catchup_recording, run_catchup_recording
+    from iptv_pilot.settings import load_catchup
+
     configure_logging()
     database = connect_database()
     concurrency = recording_concurrency(database)
+    catchup_concurrency = max(1, min(2, int(load_catchup(database)["job_concurrency"])))
     poll = float(load_recording_runtime(database)["poll_seconds"])
     logger.info(
-        "recorder starting worker=%s concurrency=%s max_per_channel=%s poll=%ss",
+        "recorder starting worker=%s concurrency=%s catchup_concurrency=%s max_per_channel=%s poll=%ss",
         WORKER_ID,
         concurrency,
+        catchup_concurrency,
         max_per_channel(concurrency, database),
         poll,
     )
@@ -1165,8 +1172,12 @@ def main() -> None:
                                         args=(database, _ffmpeg_executable, watch_stop),
                                         name="watch-capture", daemon=True)
         watch_thread.start()
-    with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="recording") as pool:
+    with (
+        ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="recording") as pool,
+        ThreadPoolExecutor(max_workers=catchup_concurrency, thread_name_prefix="catchup") as catchup_pool,
+    ):
         futures = set()
+        catchup_futures = set()
         last_sweep = time.monotonic()
         try:
             while True:
@@ -1177,11 +1188,23 @@ def main() -> None:
                         future.result()
                     except Exception:
                         logger.exception("recording worker crashed")
+                finished_catchup = {future for future in catchup_futures if future.done()}
+                catchup_futures -= finished_catchup
+                for future in finished_catchup:
+                    try:
+                        future.result()
+                    except Exception:
+                        logger.exception("catchup worker crashed")
                 while len(futures) < concurrency:
                     recording = claim_recording(database, WORKER_ID)
                     if not recording:
                         break
                     futures.add(pool.submit(run_recording, database, recording, heartbeat))
+                while len(catchup_futures) < catchup_concurrency:
+                    catchup_rec = claim_catchup_recording(database, WORKER_ID)
+                    if not catchup_rec:
+                        break
+                    catchup_futures.add(catchup_pool.submit(run_catchup_recording, database, catchup_rec))
                 if time.monotonic() - last_sweep >= 30:
                     sweep_stale(database)
                     last_sweep = time.monotonic()
@@ -1192,6 +1215,8 @@ def main() -> None:
                 watch_thread.join(timeout=5)
             heartbeat.stop()
             for future in futures:
+                future.result()
+            for future in catchup_futures:
                 future.result()
 
 

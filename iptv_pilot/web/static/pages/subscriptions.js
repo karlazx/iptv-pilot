@@ -1,13 +1,14 @@
 "use strict";
 
 function subscriptionSummary(subscription) {
+  const policyTag = subscription.capture_policy === "live_only" ? " · 仅实时直播" : " · 优先回放";
   if (subscription.match_type === "keyword") {
-    return `${subscription.keyword}${subscription.channel_id ? ` · ${subscription.channel_id}` : " · 全部频道"}`;
+    return `${subscription.keyword}${subscription.channel_id ? ` · ${subscription.channel_id}` : " · 全部频道"}${policyTag}`;
   }
   const rule = subscription.time_rule || {};
   const configuredWeekdays = rule.weekdays || (rule.weekday === undefined || rule.weekday === null ? [] : [rule.weekday]);
   const weekdays = configuredWeekdays.map(day => "一二三四五六日"[day]).join("、") || "每天";
-  return `${subscription.channel_id} · 周${weekdays} ${rule.time || "任意时间"} · ${rule.timezone || "Asia/Shanghai"}${subscription.match_type === "channel_schedule" ? ` · ${Math.round(rule.duration_sec / 60)} 分钟` : " · 依赖 EPG"}`;
+  return `${subscription.channel_id} · 周${weekdays} ${rule.time || "任意时间"} · ${rule.timezone || "Asia/Shanghai"}${subscription.match_type === "channel_schedule" ? ` · ${Math.round(rule.duration_sec / 60)} 分钟` : " · 依赖 EPG"}${policyTag}`;
 }
 
 async function renderSubscriptions() {

@@ -1,5 +1,18 @@
 "use strict";
 
+function buildQuickDates(selectedDate) {
+  const today = new Date();
+  const labels = ["今天", "昨天", "前天"];
+  const items = [];
+  for (let offset = 0; offset < 7; offset += 1) {
+    const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset);
+    const value = localDateValue(d);
+    const label = labels[offset] || `${d.getMonth() + 1}/${d.getDate()}`;
+    items.push({ value, label, active: value === selectedDate });
+  }
+  return items;
+}
+
 async function renderEpg() {
   const channels = await loadChannels();
   const preferredChannel = channels.find(item => item.channel_id === "CCTV-1")?.channel_id || channels[0]?.channel_id;
@@ -18,7 +31,22 @@ async function renderEpg() {
     .filter(group => groups[group])
     .map(group => [group, groups[group]]);
   const view = await mountPage("epg");
-  $("#epg-date").value = localDateValue();
+  const initialDate = localDateValue();
+  $("#epg-date").value = initialDate;
+  const syncDatePills = currentDate => {
+    const container = $("#epg-date-pills");
+    if (!container) return;
+    container.replaceChildren();
+    for (const item of buildQuickDates(currentDate)) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `button small ${item.active ? "" : "ghost"}`.trim();
+      btn.dataset.quickDate = item.value;
+      btn.textContent = item.label;
+      container.append(btn);
+    }
+  };
+  syncDatePills(initialDate);
   fillText(view, "channel-count", `${channels.length} 个`);
   const list = $("#channel-list");
   $("[data-all-channels]", list).classList.toggle("active", selected === null);
@@ -33,13 +61,18 @@ async function renderEpg() {
       button.classList.toggle("active", channel.channel_id === selected);
       setCol(item, "logo", channelMonogram(channel));
       setCol(item, "name", channel.name || channel.channel_id);
-      setCol(item, "source", `当前优选 · ${channel.source || "聚合线路"}`);
+      const catchup = channel.catchup;
+      const catchupTag = catchup?.enabled
+        ? (catchup.health === "auth_expired" ? " · 回放失效" : ` · ${catchup.days || 7}天回放`)
+        : "";
+      setCol(item, "source", `${channel.source || "聚合线路"}${catchupTag}`);
       list.append(item);
     }
   }
   const loadProgramme = async () => {
     const channel = appState.selectedChannel;
     const date = $("#epg-date").value;
+    syncDatePills(date);
     const watchButton = $("#watch-selected-channel");
     watchButton.hidden = !channel;
     if (!channel) {
@@ -49,12 +82,12 @@ async function renderEpg() {
       return;
     }
     $("#epg-results").replaceChildren();
-    const loading = document.createElement("div");
-    loading.className = "page-loading";
-    loading.innerHTML = '<span class="spinner"></span>';
-    $("#epg-results").append(loading);
+    const loadingNode = document.createElement("div");
+    loadingNode.className = "page-loading";
+    loadingNode.innerHTML = '<span class="spinner"></span>';
+    $("#epg-results").append(loadingNode);
     const rows = await api(`/api/epg?channel=${encodeURIComponent(channel)}&date=${encodeURIComponent(date)}`);
-    renderProgramRows(rows, $("#epg-results"), false);
+    renderProgramRows(rows, $("#epg-results"), false, loadProgramme);
     $("#epg-count").textContent = `${rows.length} 条`;
     $("#epg-panel-title").textContent = channels.find(item => item.channel_id === channel)?.name || channel;
   };
@@ -67,6 +100,14 @@ async function renderEpg() {
     refreshProgramme().catch(renderError);
   });
   $("#epg-date").addEventListener("change", () => refreshProgramme().catch(renderError));
+  $("#epg-date-pills").addEventListener("click", event => {
+    const pill = event.target.closest("[data-quick-date]");
+    if (!pill) return;
+    $("#epg-date").value = pill.dataset.quickDate;
+    $("#epg-search").value = "";
+    loadProgramme().catch(renderError);
+  });
+  $("#custom-catchup-btn").addEventListener("click", () => openCustomCatchupModal(channels, appState.selectedChannel));
   $("#watch-selected-channel").addEventListener("click", () => openLivePlayer(appState.selectedChannel, channelName(appState.selectedChannel)));
   $("#epg-search-button").addEventListener("click", () => searchEpg(loadProgramme));
   $("#epg-search").addEventListener("keydown", event => { if (event.key === "Enter") searchEpg(loadProgramme); });
@@ -76,7 +117,16 @@ async function renderEpg() {
   await loadProgramme();
 }
 
-function renderProgramRows(rows, target, searchMode) {
+function makeEpgActionButton(className, label, attrs = {}) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = className;
+  btn.textContent = label;
+  for (const [k, v] of Object.entries(attrs)) btn.dataset[k] = String(v);
+  return btn;
+}
+
+function renderProgramRows(rows, target, searchMode, reloadFn = null) {
   if (!rows.length) {
     showEmpty(target, "暂无节目", searchMode ? "没有找到匹配的节目。" : "该频道当天暂无 EPG 数据。");
     return;
@@ -85,16 +135,57 @@ function renderProgramRows(rows, target, searchMode) {
   const view = $("#view");
   target.replaceChildren();
   rows.forEach((row, index) => {
-    const current = new Date(row.start_time).getTime() <= now && new Date(row.end_time).getTime() > now;
+    const startMs = new Date(row.start_time).getTime();
+    const endMs = new Date(row.end_time).getTime();
+    const current = startMs <= now && endMs > now;
     const node = cloneTemplate(view, "program-row");
     node.querySelector(".program-row").classList.toggle("now", current);
     setCol(node, "time", formatTime(row.start_time));
     setCol(node, "title", row.title);
     setCol(node, "detail", searchMode ? `${row.channel_id} · ${formatDateTime(row.start_time)}` : shorten(row.description, 110));
-    $("[data-subscribe-program]", node).dataset.subscribeProgram = String(index);
+    const actions = $("[data-col='actions']", node);
+    const subBtn = $("[data-subscribe-program]", actions);
+    subBtn.dataset.subscribeProgram = String(index);
+
+    if (row.has_summary && row.summary_id) {
+      actions.prepend(makeEpgActionButton("button small", "查看摘要", { openSummary: row.summary_id }));
+    } else if (row.recording_id && row.recording_status !== "failed") {
+      const statusText = (statusMeta[row.recording_status]?.[0]) || "已入队";
+      actions.prepend(makeEpgActionButton("button small secondary", `查看录制 (${statusText})`, { openRecording: row.recording_id }));
+    }
+
+    if (row.catchup_available) {
+      if (!row.recording_id || row.recording_status === "failed") {
+        actions.prepend(makeEpgActionButton("button small", "⚡ 秒下摘要", { catchupRecord: index }));
+      }
+      actions.prepend(makeEpgActionButton("button small secondary", "▶ 在线回看", { catchupPlay: index }));
+    }
+
     target.append(node);
   });
-  target.onclick = event => {
+  target.onclick = async event => {
+    const playBtn = event.target.closest("[data-catchup-play]");
+    if (playBtn) {
+      const row = rows[Number(playBtn.dataset.catchupPlay)];
+      return openCatchupPlayer(row.channel_id || appState.selectedChannel, row.start_time, row.end_time, row.title);
+    }
+    const recBtn = event.target.closest("[data-catchup-record]");
+    if (recBtn) {
+      const row = rows[Number(recBtn.dataset.catchupRecord)];
+      const created = await enqueueCatchupRecording(
+        row.channel_id || appState.selectedChannel,
+        row.start_time,
+        row.end_time,
+        row.title,
+        recBtn,
+      );
+      if (created && reloadFn) reloadFn().catch(() => {});
+      return;
+    }
+    const summaryBtn = event.target.closest("[data-open-summary]");
+    if (summaryBtn) return openSummaryDetail(summaryBtn.dataset.openSummary);
+    const openRecBtn = event.target.closest("[data-open-recording]");
+    if (openRecBtn) return openRecordingDetail(openRecBtn.dataset.openRecording);
     const button = event.target.closest("[data-subscribe-program]");
     if (!button) return;
     const row = rows[Number(button.dataset.subscribeProgram)];
@@ -112,5 +203,5 @@ async function searchEpg(restore) {
   $("#watch-selected-channel").hidden = !channel;
   $("#epg-panel-title").textContent = `${channel ? channelName(channel) : "全部频道"} · 搜索：${query}`;
   $("#epg-count").textContent = `${rows.length} 条`;
-  renderProgramRows(rows, $("#epg-results"), true);
+  renderProgramRows(rows, $("#epg-results"), true, () => searchEpg(restore));
 }

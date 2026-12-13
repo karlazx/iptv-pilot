@@ -47,8 +47,19 @@ from iptv_pilot.extensions import load_host
 from iptv_pilot.push import settings as push_settings
 from iptv_pilot.push.providers import EmailProvider
 from iptv_pilot.recorder import encoding as recording_encoding
-from iptv_pilot.settings import SECTIONS, load_live_normalize, load_media, public_all
+from iptv_pilot.settings import SECTIONS, load_catchup, load_live_normalize, load_media, public_all
 from iptv_pilot.sources import resolver, store
+from iptv_pilot.sources.catchup import (
+    channel_catchup_hosts,
+    is_allowed_catchup_url,
+    normalize_timezone,
+    public_catchup,
+    redact_stream_url,
+    redact_urls_in_text,
+    refresh_catchup_auth,
+    render_catchup_url,
+    url_host_key,
+)
 from iptv_pilot.sources.importing import apply_import, preview_import
 from iptv_pilot.sources.models import source_public, url_key
 from iptv_pilot.watch import enabled as watch_enabled
@@ -192,6 +203,7 @@ class SubscriptionCreate(BaseModel):
     push_enabled: bool = True
     auto_bookmark: bool = False
     post_roll_seconds: int = Field(default=180, ge=60, le=600)
+    capture_policy: Literal["prefer_catchup", "live_only"] = "prefer_catchup"
     enabled: bool = True
 
     @model_validator(mode="after")
@@ -220,6 +232,7 @@ class SubscriptionUpdate(BaseModel):
     push_enabled: bool | None = None
     auto_bookmark: bool | None = None
     post_roll_seconds: int | None = Field(default=None, ge=60, le=600)
+    capture_policy: Literal["prefer_catchup", "live_only"] | None = None
     enabled: bool | None = None
 
 
@@ -354,7 +367,14 @@ class SourceUpdate(BaseModel):
 
 
 class SourceTestRequest(BaseModel):
-    url: str = Field(min_length=1, max_length=2000)
+    url: str | None = Field(default=None, max_length=2000)
+    source_id: str | None = Field(default=None, max_length=100)
+
+    @model_validator(mode="after")
+    def require_target(self):
+        if not (self.url or "").strip() and not (self.source_id or "").strip():
+            raise ValueError("必须提供待测线路 URL 或 source_id")
+        return self
 
 
 class SourceActivation(BaseModel):
@@ -376,7 +396,43 @@ class SourceImportRequest(BaseModel):
     match: list[Literal["tvg_id", "name", "normalized_name"]] = Field(
         default_factory=lambda: ["tvg_id", "name", "normalized_name"]
     )
+    import_mode: Literal["backup_live", "catchup_only"] = "backup_live"
     dry_run: bool = True
+
+
+class ChannelCatchupUpdate(BaseModel):
+    enabled: bool = True
+    mode: Literal["default", "append", "shift", "flussonic"] = "default"
+    source_template: str = Field(default="", max_length=2000)
+    base_url: str = Field(default="", max_length=2000)
+    days: int = Field(default=7, ge=1, le=30)
+    timezone: str = Field(default="Asia/Shanghai", max_length=64)
+
+    @model_validator(mode="after")
+    def validate_timezone(self):
+        try:
+            ZoneInfo(self.timezone)
+        except Exception as exc:
+            raise ValueError("回放时区无效") from exc
+        return self
+
+
+class CatchupRefreshAuthRequest(BaseModel):
+    sample_url: str | None = Field(default=None, max_length=4000)
+    param_name: str | None = Field(default=None, max_length=100)
+    param_value: str | None = Field(default=None, max_length=2000)
+    channel_ids: list[str] | None = Field(default=None, max_length=500)
+
+
+class CatchupRecordingCreate(BaseModel):
+    channel_id: str = Field(min_length=1, max_length=100)
+    start_time: datetime
+    end_time: datetime
+    program_title: str = Field(default="", max_length=200)
+    asr_enabled: bool = True
+    asr_model: Literal["tiny", "base", "small", "medium"] = "small"
+    llm_enabled: bool = True
+    push_enabled: bool = False
 
 
 class BufferProfileUpdate(BaseModel):
@@ -494,6 +550,10 @@ def channel_display(channel: dict) -> dict:
     result = dict(channel)
     result["name"] = channel.get("name_override") or channel.get("name") or channel.get("channel_id")
     result["category"] = channel.get("category_override") or _default_category(channel)
+    if "m3u_url" in result and result["m3u_url"]:
+        result["m3u_url"] = redact_stream_url(result["m3u_url"])
+    if "catchup" in result:
+        result["catchup"] = public_catchup(result.get("catchup"))
     return result
 
 
@@ -637,6 +697,49 @@ def replace_channel_sources(channel_id: str, payload: ChannelSourcesUpdate) -> d
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return serialize({**result, **channel_stream_options(channel_id)})
+
+
+@app.put("/api/channels/{channel_id}/catchup")
+def update_channel_catchup(channel_id: str, payload: ChannelCatchupUpdate) -> dict:
+    """Configure or toggle catchup / TVOD playback template for a single channel."""
+    channel = database.channels.find_one({"channel_id": channel_id})
+    if not channel:
+        raise HTTPException(status_code=404, detail="频道不存在")
+    existing = channel.get("catchup") if isinstance(channel.get("catchup"), dict) else {}
+    raw_template = payload.source_template.strip()
+    if (not raw_template or "***" in raw_template) and existing.get("source_template"):
+        raw_template = str(existing.get("source_template"))
+    raw_base = payload.base_url.strip()
+    if (not raw_base or "***" in raw_base) and existing.get("base_url"):
+        raw_base = str(existing.get("base_url"))
+
+    if payload.enabled:
+        if payload.mode == "default":
+            parsed = urlparse(raw_template)
+            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                raise HTTPException(status_code=422, detail="default 模式必须填写有效的 HTTP(S) 回放模板 URL")
+        elif payload.mode == "append" and not raw_template:
+            raise HTTPException(status_code=422, detail="append 模式必须填写 catchup-source 参数模板")
+
+    now = datetime.now(UTC)
+    template_changed = raw_template != existing.get("source_template") or raw_base != existing.get("base_url")
+    catchup_doc = {
+        "enabled": payload.enabled,
+        "mode": payload.mode,
+        "source_template": raw_template,
+        "base_url": raw_base,
+        "days": payload.days,
+        "timezone": normalize_timezone(payload.timezone),
+        "health": "ok" if template_changed else (existing.get("health") or "ok"),
+        "last_error": None if template_changed else existing.get("last_error"),
+        "auth_alert_until": None if template_changed else existing.get("auth_alert_until"),
+        "auth_updated_at": now if template_changed else existing.get("auth_updated_at"),
+    }
+    database.channels.update_one(
+        {"channel_id": channel_id},
+        {"$set": {"catchup": catchup_doc, "updated_at": now}},
+    )
+    return serialize({"channel_id": channel_id, "catchup": public_catchup(catchup_doc)})
 
 
 @app.delete("/api/channels/{channel_id}", status_code=204, response_class=Response)
@@ -882,18 +985,48 @@ def reorder_sources(payload: SourceReorder) -> dict:
 
 @app.post("/api/sources/import")
 def import_sources(payload: SourceImportRequest) -> dict:
-    """Import an M3U as backup sources; never replaces a channel's primary."""
+    """Import an M3U as backup live sources or catchup-only templates; never replaces a channel's primary."""
     match = tuple(payload.match)
     try:
         if payload.dry_run:
-            return serialize(preview_import(database, source=payload.source, match=match))
-        return serialize(apply_import(database, source=payload.source, match=match))
+            return serialize(
+                preview_import(
+                    database,
+                    source=payload.source,
+                    match=match,
+                    import_mode=payload.import_mode,
+                )
+            )
+        return serialize(
+            apply_import(
+                database,
+                source=payload.source,
+                match=match,
+                import_mode=payload.import_mode,
+            )
+        )
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=422, detail=f"无法读取 M3U：{exc}") from exc
+        raise HTTPException(status_code=422, detail=f"无法读取 M3U：{redact_urls_in_text(str(exc))}") from exc
     except OSError as exc:
-        raise HTTPException(status_code=422, detail=f"无法读取 M3U：{exc}") from exc
+        raise HTTPException(status_code=422, detail=f"无法读取 M3U：{redact_urls_in_text(str(exc))}") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=redact_urls_in_text(str(exc))) from exc
+
+
+@app.post("/api/sources/catchup/refresh-auth")
+def refresh_sources_catchup_auth(payload: CatchupRefreshAuthRequest) -> dict:
+    """Bulk-refresh catchup authentication query parameters and clear auth_expired state."""
+    try:
+        result = refresh_catchup_auth(
+            database,
+            param_name=payload.param_name,
+            param_value=payload.param_value,
+            sample_url=payload.sample_url,
+            channel_ids=payload.channel_ids,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return serialize(result)
 
 
 async def _probe_source(url: str) -> dict:
@@ -951,7 +1084,18 @@ async def _probe_source(url: str) -> dict:
 
 @app.post("/api/sources/test")
 async def test_source(payload: SourceTestRequest) -> dict:
-    return await _probe_source(payload.url)
+    target_url = (payload.url or "").strip()
+    if payload.source_id:
+        row = database.sources.find_one({"source_id": payload.source_id})
+        if not row:
+            raise HTTPException(status_code=404, detail="直播源不存在")
+        target_url = str(row.get("url") or "")
+    if not target_url:
+        raise HTTPException(status_code=422, detail="待测线路地址为空")
+    result = await _probe_source(target_url)
+    if result.get("error"):
+        result["error"] = redact_urls_in_text(result["error"])
+    return result
 
 
 def channel_stream_options(channel_id: str) -> dict:
@@ -1203,11 +1347,112 @@ def local_day_window(target_date: date) -> tuple[datetime, datetime]:
     return local_start.astimezone(UTC), (local_start + timedelta(days=1)).astimezone(UTC)
 
 
+def _ensure_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def _enrich_epg_programs(rows: list[dict]) -> list[dict]:
+    """Attach catchup availability and existing recording/summary state to EPG rows."""
+    if not rows:
+        return rows
+    now = datetime.now(UTC)
+    catchup_cfg = load_catchup(database)
+    global_enabled = bool(catchup_cfg.get("enabled", True))
+
+    channel_ids = list({row.get("channel_id") for row in rows if row.get("channel_id")})
+    channels_by_id = {
+        ch["channel_id"]: ch
+        for ch in database.channels.find(
+            {"channel_id": {"$in": channel_ids}},
+            {"channel_id": 1, "catchup": 1},
+        )
+    }
+
+    start_times = [row["start_time"] for row in rows if isinstance(row.get("start_time"), datetime)]
+    rec_by_key: dict[tuple[str, datetime], dict] = {}
+    if start_times:
+        min_start = min(start_times)
+        max_start = max(start_times)
+        recordings = list(
+            database.recordings.find(
+                {
+                    "channel_id": {"$in": channel_ids},
+                    "start_time": {"$gte": min_start, "$lte": max_start},
+                    "status": {"$ne": "cancelled"},
+                },
+                {
+                    "_id": 1,
+                    "channel_id": 1,
+                    "start_time": 1,
+                    "status": 1,
+                    "capture_mode": 1,
+                    "created_at": 1,
+                },
+            ).sort("created_at", -1)
+        )
+        for rec in recordings:
+            st = rec.get("start_time")
+            if isinstance(st, datetime):
+                key = (rec["channel_id"], _ensure_utc(st))
+                # Keep the most recent non-cancelled recording (preferring non-failed over failed).
+                existing = rec_by_key.get(key)
+                if existing is None or (existing.get("status") == "failed" and rec.get("status") != "failed"):
+                    rec_by_key[key] = rec
+
+    rec_ids = [rec["_id"] for rec in rec_by_key.values()]
+    summary_by_rec: dict[Any, str] = {}
+    if rec_ids:
+        for s in database.summaries.find(
+            {
+                "recording_id": {"$in": rec_ids},
+                "ready_for_push": {"$ne": False},
+                "outdated": {"$ne": True},
+            },
+            {"_id": 1, "recording_id": 1},
+        ):
+            summary_by_rec[s["recording_id"]] = str(s["_id"])
+
+    enriched: list[dict] = []
+    for row in rows:
+        item = dict(row)
+        ch = channels_by_id.get(item.get("channel_id") or "")
+        ch_catchup = (ch or {}).get("catchup") if isinstance((ch or {}).get("catchup"), dict) else None
+        enabled = bool(global_enabled and ch_catchup and ch_catchup.get("enabled"))
+        days = int(ch_catchup.get("days") or 7) if enabled else 0
+        health = (ch_catchup.get("health") or "ok") if ch_catchup else None
+        start_dt = _ensure_utc(item["start_time"]) if isinstance(item.get("start_time"), datetime) else None
+        end_dt = _ensure_utc(item["end_time"]) if isinstance(item.get("end_time"), datetime) else None
+        in_window = bool(
+            enabled
+            and health != "auth_expired"
+            and start_dt is not None
+            and start_dt <= now
+            and start_dt >= now - timedelta(days=days)
+        )
+        ended = bool(end_dt is not None and end_dt <= now)
+        rec = rec_by_key.get((item.get("channel_id") or "", start_dt)) if start_dt is not None else None
+        summary_id = summary_by_rec.get(rec["_id"]) if rec else None
+        item["catchup_available"] = in_window
+        item["catchup_ended"] = ended
+        item["catchup_days"] = days
+        item["catchup_health"] = health
+        item["recording_id"] = str(rec["_id"]) if rec else None
+        item["recording_status"] = rec.get("status") if rec else None
+        item["capture_mode"] = rec.get("capture_mode") if rec else None
+        item["has_summary"] = bool(summary_id)
+        item["summary_id"] = summary_id
+        enriched.append(item)
+    return enriched
+
+
 @app.get("/api/epg")
 def epg(channel: str, target_date: date = Query(alias="date")) -> list[dict]:
     start, end = local_day_window(target_date)
     query = {"channel_id": channel, "start_time": {"$gte": start, "$lt": end}}
-    return serialize(list(database.epg_programs.find(query).sort("start_time", 1)))
+    rows = list(database.epg_programs.find(query).sort("start_time", 1))
+    return serialize(_enrich_epg_programs(rows))
 
 
 @app.get("/api/epg/search")
@@ -1223,12 +1468,170 @@ def epg_search(
     query: dict[str, Any] = {"$or": [{"title": pattern}, {"description": pattern}]}
     if channel:
         query["channel_id"] = channel
-    rows = (
+    rows = list(
         database.epg_programs.find(query)
         .sort("start_time", 1)
         .limit(limit)
     )
-    return serialize(list(rows))
+    return serialize(_enrich_epg_programs(rows))
+
+
+def _resolve_catchup_channel(
+    channel_id: str,
+    start_utc: datetime,
+    end_utc: datetime,
+    *,
+    allow_future: bool = False,
+) -> tuple[dict, str]:
+    """Validate catchup window & channel config, returning ``(channel, rendered_url)``."""
+    cfg = load_catchup(database)
+    if not cfg.get("enabled", True):
+        raise HTTPException(status_code=503, detail="全局回放功能已关闭")
+    if end_utc <= start_utc:
+        raise HTTPException(status_code=422, detail="结束时间必须晚于开始时间")
+    if end_utc - start_utc > timedelta(hours=6):
+        raise HTTPException(status_code=422, detail="单次回放时段不能超过 6 小时")
+    now = datetime.now(UTC)
+    if not allow_future and start_utc > now:
+        raise HTTPException(status_code=422, detail="节目尚未开始，无法回看")
+    if allow_future and start_utc > now + timedelta(days=2):
+        raise HTTPException(status_code=422, detail="回放采集开始时间过于超前")
+    channel = database.channels.find_one({"channel_id": channel_id})
+    if not channel:
+        raise HTTPException(status_code=404, detail="频道不存在")
+    catchup = channel.get("catchup")
+    if not isinstance(catchup, dict) or not catchup.get("enabled"):
+        raise HTTPException(status_code=422, detail="该频道未配置回放源")
+    if catchup.get("health") == "auth_expired":
+        raise HTTPException(status_code=409, detail="该频道回放鉴权已失效，请先在直播源页刷新回放鉴权参数")
+    days = max(1, min(30, int(catchup.get("days") or 7)))
+    if start_utc < now - timedelta(days=days):
+        raise HTTPException(status_code=422, detail=f"所选时段超出该频道 {days} 天回放窗口")
+    try:
+        rendered = render_catchup_url(
+            catchup,
+            start_utc,
+            end_utc,
+            live_url=channel.get("m3u_url"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    allowed_hosts = channel_catchup_hosts(channel)
+    live_host = url_host_key(channel.get("m3u_url"))
+    if live_host and catchup.get("mode") in {"append", "shift", "flussonic"} and not catchup.get("base_url"):
+        allowed_hosts.add(live_host)
+    if not is_allowed_catchup_url(rendered, allowed_hosts):
+        raise HTTPException(status_code=403, detail="渲染后的回放主机不在该频道已登记模板白名单内")
+    return channel, rendered
+
+
+@app.get("/api/catchup/play")
+def play_catchup(
+    channel_id: str = Query(min_length=1, max_length=100),
+    start_time: datetime = Query(...),
+    end_time: datetime = Query(...),
+) -> dict:
+    """Return a signed same-origin HLS proxy URL for zero-disk catchup playback."""
+    start_utc = _ensure_utc(start_time)
+    end_utc = _ensure_utc(end_time)
+    _channel, rendered = _resolve_catchup_channel(channel_id, start_utc, end_utc, allow_future=False)
+    token = refresh_live_signer().sign(rendered)
+    return {
+        "proxy_url": f"/api/live/proxy/{token}",
+        "channel_id": channel_id,
+        "start_time": start_utc.isoformat(),
+        "end_time": end_utc.isoformat(),
+        "mode": "catchup",
+    }
+
+
+@app.post("/api/catchup/recordings", status_code=201)
+def create_catchup_recording(payload: CatchupRecordingCreate) -> dict:
+    """Enqueue an idempotent fast-catchup recording task (outputs standard .ts for ASR/OCR/LLM)."""
+    start_utc = _ensure_utc(payload.start_time)
+    end_utc = _ensure_utc(payload.end_time)
+    channel, _rendered = _resolve_catchup_channel(
+        payload.channel_id,
+        start_utc,
+        end_utc,
+        allow_future=True,
+    )
+    now = datetime.now(UTC)
+    cfg = load_catchup(database)
+    settle_seconds = max(0, int(cfg.get("settle_seconds", 120)))
+    eligible_at = max(now, end_utc + timedelta(seconds=settle_seconds))
+
+    existing = database.recordings.find_one(
+        {
+            "channel_id": payload.channel_id,
+            "start_time": start_utc,
+            "status": {"$ne": "cancelled"},
+        },
+        sort=[("created_at", -1)],
+    )
+    if existing:
+        if existing.get("status") != "failed":
+            return serialize({**existing, "deduplicated": True})
+        # Re-enqueue previously failed recording in catchup mode.
+        database.recordings.update_one(
+            {"_id": existing["_id"]},
+            {
+                "$set": {
+                    "status": "queued",
+                    "capture_mode": "catchup",
+                    "end_time": end_utc,
+                    "scheduled_start": start_utc,
+                    "scheduled_end": end_utc,
+                    "eligible_at": eligible_at,
+                    "retry_count": 0,
+                    "last_error": None,
+                    "next_attempt_at": None,
+                    "claimed_by": None,
+                    "claim_id": None,
+                    "heartbeat_at": None,
+                    "updated_at": now,
+                }
+            },
+        )
+        refreshed = database.recordings.find_one({"_id": existing["_id"]})
+        return serialize({**refreshed, "deduplicated": False, "retried": True})
+
+    title = payload.program_title.strip()
+    if not title:
+        tz = ZoneInfo(normalize_timezone((channel.get("catchup") or {}).get("timezone")))
+        local_s = start_utc.astimezone(tz).strftime("%m-%d %H:%M")
+        local_e = end_utc.astimezone(tz).strftime("%H:%M")
+        ch_name = channel.get("name_override") or channel.get("name") or payload.channel_id
+        title = f"{ch_name} 回放 {local_s}–{local_e}"
+
+    encode_setting = recording_encoding.load_settings(database)
+    document = {
+        "channel_id": payload.channel_id,
+        "program_title": title,
+        "start_time": start_utc,
+        "end_time": end_utc,
+        "scheduled_start": start_utc,
+        "scheduled_end": end_utc,
+        "capture_mode": "catchup",
+        "eligible_at": eligible_at,
+        "status": "queued",
+        "retry_count": 0,
+        "asr_enabled": payload.asr_enabled,
+        "live_asr_enabled": False,
+        "asr_model": payload.asr_model,
+        "llm_enabled": payload.llm_enabled,
+        "push_enabled": payload.push_enabled,
+        "auto_bookmark": False,
+        "manual": True,
+        "created_at": now,
+        "encode_status": "pending" if encode_setting["enabled"] else "disabled",
+        "encode_retry_count": 0,
+        "next_encode_attempt_at": None,
+    }
+    result = database.recordings.insert_one(document)
+    created = database.recordings.find_one({"_id": result.inserted_id})
+    return serialize({**created, "deduplicated": False})
 
 
 @app.get("/api/summaries/latest")
@@ -1908,6 +2311,7 @@ def system_status() -> dict:
             {
                 "channel_id": 1,
                 "program_title": 1,
+                "capture_mode": 1,
                 "claimed_by": 1,
                 "claim_id": 1,
                 "recording_started_at": 1,
@@ -1921,6 +2325,13 @@ def system_status() -> dict:
         {"start_time": {"$gte": now, "$lte": now + timedelta(hours=24)}}
     )
     epg_latest = database.epg_programs.find_one(sort=[("start_time", -1)]) or {}
+    catchup_cfg = load_catchup(database)
+    latest_catchup = database.recordings.find_one(
+        {"capture_mode": "catchup", "catchup_stats": {"$exists": True}},
+        {"completed_at": 1, "catchup_stats": 1, "program_title": 1, "channel_id": 1},
+        sort=[("completed_at", -1)],
+    ) or {}
+    catchup_stats = latest_catchup.get("catchup_stats") or {}
     return {
         "pipeline": serialize(pipeline_status(database, now)),
         "channels": database.channels.count_documents({"enabled": True, "disabled": {"$ne": True}, "m3u_url": {"$exists": True}}),
@@ -1937,11 +2348,12 @@ def system_status() -> dict:
         },
         "recordings_running": len(running),
         "recordings_imminent": database.recordings.count_documents({
-            "status": "queued", "scheduled_start": {"$lte": now + timedelta(minutes=5)},
+            "status": "queued", "capture_mode": {"$ne": "catchup"},
+            "scheduled_start": {"$lte": now + timedelta(minutes=5)},
             "scheduled_end": {"$gte": now},
         }),
         "recordings_queued": database.recordings.count_documents(
-            {"status": "queued", "scheduled_start": {"$lte": now}}
+            {"status": "queued", "capture_mode": {"$ne": "catchup"}, "scheduled_start": {"$lte": now}}
         ),
         "recording_workers": [
             {
@@ -1950,12 +2362,29 @@ def system_status() -> dict:
                 "recording_id": str(recording["_id"]),
                 "channel_id": recording.get("channel_id"),
                 "program_title": recording.get("program_title"),
+                "capture_mode": recording.get("capture_mode") or "live",
                 "source_id": recording.get("source_id"),
                 "started_at": serialize(recording.get("recording_started_at")),
                 "heartbeat_at": serialize(recording.get("heartbeat_at")),
             }
             for recording in running
         ],
+        "catchup": serialize(
+            {
+                "enabled": bool(catchup_cfg.get("enabled", True)),
+                "channels_enabled": database.channels.count_documents({"catchup.enabled": True}),
+                "channels_auth_expired": database.channels.count_documents(
+                    {"catchup.enabled": True, "catchup.health": "auth_expired"}
+                ),
+                "queued": database.recordings.count_documents({"capture_mode": "catchup", "status": "queued"}),
+                "running": database.recordings.count_documents({"capture_mode": "catchup", "status": "recording"}),
+                "failed": database.recordings.count_documents({"capture_mode": "catchup", "status": "failed"}),
+                "last_completed_at": latest_catchup.get("completed_at"),
+                "last_program_title": latest_catchup.get("program_title"),
+                "last_speed_mbps": catchup_stats.get("speed_mbps"),
+                "last_realtime_x": catchup_stats.get("realtime_x"),
+            }
+        ),
         "latest_summary_at": serialize(
             (database.summaries.find_one(sort=[("created_at", -1)]) or {}).get("created_at")
         ),

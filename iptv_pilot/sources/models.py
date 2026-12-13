@@ -179,12 +179,14 @@ def mirror_candidates(sources: list[dict]) -> list[str]:
 
 def source_public(row: dict) -> dict:
     """Shape a source document for the management UI."""
+    from iptv_pilot.sources.catchup import redact_stream_url, redact_urls_in_text
+
     return {
         "_id": row.get("_id"),
         "source_id": row.get("source_id"),
         "channel_id": row.get("channel_id"),
         "label": row.get("label"),
-        "url": row.get("url"),
+        "url": redact_stream_url(row.get("url")),
         "kind": row.get("kind"),
         "provider": row.get("provider"),
         "note": row.get("note"),
@@ -195,7 +197,7 @@ def source_public(row: dict) -> dict:
         "missing_from_seed": bool(row.get("missing_from_seed")),
         "quality": row.get("quality"),
         "last_ok_at": row.get("last_ok_at"),
-        "last_error": row.get("last_error"),
+        "last_error": redact_urls_in_text(row.get("last_error")) or None,
         "last_fail_at": row.get("last_fail_at"),
         "fail_count": row.get("fail_count", 0),
         "recording_health": row.get("recording_health"),

@@ -4,7 +4,7 @@ import os
 from datetime import timedelta
 
 from iptv_pilot.scheduler.rules import occurrences, resolve_windows
-from iptv_pilot.settings import load_recording_runtime
+from iptv_pilot.settings import load_catchup, load_recording_runtime
 
 
 def _overlap_ratio(start_a, end_a, start_b, end_b) -> float:
@@ -100,10 +100,23 @@ def build_plan(database, now, horizon):
     from iptv_pilot.scheduler.main import matches
 
     subscriptions = list(database.subscriptions.find({"enabled": True}))
-    enabled = set(database.channels.distinct("channel_id", {"enabled": True, "disabled": {"$ne": True},
-                                                           "m3u_url": {"$exists": True}}))
+    base_filter = {"enabled": True, "disabled": {"$ne": True}, "m3u_url": {"$exists": True}}
+    enabled = set(database.channels.distinct("channel_id", base_filter))
     planned, due = {}, set()
     runtime = load_recording_runtime(database)
+    catchup_cfg = load_catchup(database)
+    catchup_global_enabled = bool(catchup_cfg.get("enabled", True))
+    catchup_settle = max(0, int(catchup_cfg.get("settle_seconds", 120)))
+    catchup_ready = (
+        set(
+            database.channels.distinct(
+                "channel_id",
+                {**base_filter, "catchup.enabled": True, "catchup.health": {"$ne": "auth_expired"}},
+            )
+        )
+        if catchup_global_enabled
+        else set()
+    )
     pre = int(runtime["pre_roll_seconds"])
     post = int(runtime["post_roll_seconds"])
 
@@ -111,21 +124,40 @@ def build_plan(database, now, horizon):
         if programme["channel_id"] not in enabled:
             return
         key = (programme["channel_id"], programme["start_time"])
-        value = planned.setdefault(key, {
-            "subscription_id": subscription["_id"], "subscription_ids": [],
-            "channel_id": programme["channel_id"], "program_title": programme["title"],
-            "start_time": programme["start_time"], "end_time": programme["end_time"],
-            "scheduled_start": programme["start_time"]-timedelta(seconds=pre),
-            "scheduled_end": programme["end_time"]+timedelta(seconds=subscription.get("post_roll_seconds") or post),
-            "schedule_kind": programme.get("schedule_kind", "epg"),
-            "status": "queued", "retry_count": 0, "created_at": now,
-            **{k: subscription.get(k, default) for k, default in (
-                ("asr_enabled", True), ("live_asr_enabled", True), ("asr_model", "small"),
-                ("llm_enabled", True), ("push_enabled", True), ("auto_bookmark", False))}})
+        policy = subscription.get("capture_policy") or "prefer_catchup"
+        wants_catchup = policy != "live_only" and programme["channel_id"] in catchup_ready
+        sched_start = programme["start_time"] - timedelta(seconds=pre)
+        sched_end = programme["end_time"] + timedelta(seconds=subscription.get("post_roll_seconds") or post)
+        if key not in planned:
+            doc = {
+                "subscription_id": subscription["_id"], "subscription_ids": [],
+                "channel_id": programme["channel_id"], "program_title": programme["title"],
+                "start_time": programme["start_time"], "end_time": programme["end_time"],
+                "scheduled_start": sched_start,
+                "scheduled_end": sched_end,
+                "schedule_kind": programme.get("schedule_kind", "epg"),
+                "capture_mode": "catchup" if wants_catchup else "live",
+                "status": "queued", "retry_count": 0, "created_at": now,
+                **{k: subscription.get(k, default) for k, default in (
+                    ("asr_enabled", True), ("live_asr_enabled", True), ("asr_model", "small"),
+                    ("llm_enabled", True), ("push_enabled", True), ("auto_bookmark", False))},
+            }
+            if wants_catchup:
+                doc["eligible_at"] = sched_end + timedelta(seconds=catchup_settle)
+                doc["live_asr_enabled"] = False
+            planned[key] = doc
+        value = planned[key]
         if subscription["_id"] not in value["subscription_ids"]:
             value["subscription_ids"].append(subscription["_id"])
         value["end_time"] = max(value["end_time"], programme["end_time"])
-        value["scheduled_end"] = max(value["scheduled_end"], programme["end_time"]+timedelta(seconds=subscription.get("post_roll_seconds") or post))
+        value["scheduled_end"] = max(value["scheduled_end"], sched_end)
+        # If any matching subscription explicitly requests live_only, use live mode.
+        if policy == "live_only" and value.get("capture_mode") == "catchup":
+            value["capture_mode"] = "live"
+            value.pop("eligible_at", None)
+            value["live_asr_enabled"] = subscription.get("live_asr_enabled", True)
+        elif value.get("capture_mode") == "catchup":
+            value["eligible_at"] = value["scheduled_end"] + timedelta(seconds=catchup_settle)
         if enqueue:
             due.add(key)
 
@@ -155,7 +187,8 @@ def build_plan(database, now, horizon):
     current = list(database.recordings.find({"channel_id": {"$in": channels}, "status": {"$in": ["queued", "recording"]},
         "scheduled_end": {"$gt": now}, "start_time": {"$lte": finish}},
         {"channel_id": 1, "program_title": 1, "start_time": 1, "end_time": 1, "scheduled_start": 1,
-         "scheduled_end": 1, "status": 1, "subscription_ids": 1, "requested_start": 1, "requested_end": 1}))
+         "scheduled_end": 1, "status": 1, "subscription_ids": 1, "requested_start": 1, "requested_end": 1,
+         "capture_mode": 1}))
     for row in current:
         planned[(row["channel_id"], row["start_time"])] = row
     _merge_overlapping_planned(planned, due)
