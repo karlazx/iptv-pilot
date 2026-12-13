@@ -1,52 +1,108 @@
 <div class="page-intro">
-  <p>管理直播线路。首选源已锁定，不会被 M3U 同步、质量刷新或规范化服务替换；首选不可用时会自动回退到备用源，恢复后自动切回。</p>
+  <p>管理直播线路来源批次与回放源模板。支持本地上传 M3U / TXT 首次建库、整批设为首选或整批删除；下方线路表以线路为主视角，按批次和频道快速检索。</p>
   <div class="button-row">
-    <button class="button" id="source-new" type="button">＋ 新增备用源</button>
-    <button class="button secondary" id="source-import" type="button">导入 M3U / 回放源</button>
-    <button class="button secondary" id="catchup-refresh-auth" type="button">批量刷新回放签名</button>
+    <button class="button" id="source-import" type="button">⬆ 导入 M3U / 回放源</button>
+    <button class="button secondary" id="source-new" type="button">＋ 添加单条线路</button>
+    <button class="button secondary" id="catchup-refresh-auth" type="button">🔄 批量刷新回放签名</button>
   </div>
 </div>
-<form class="toolbar" id="library-filter">
-  <label class="field grow"><span>检索全部记录</span><input class="input" name="q" maxlength="200" placeholder="关键词、标题或频道"></label>
-  <label class="field"><span>频道</span><input class="input" name="channel" placeholder="频道 ID"></label>
-  <label class="field"><span>状态</span><select class="select" name="status"><option value="">全部状态</option><option value="enabled">启用</option><option value="disabled">停用</option></select></label>
-  <label class="field"><span>时间顺序</span><select class="select" name="order"><option value="desc">最新在前</option><option value="asc">最早在前</option></select></label>
-  <button class="button secondary" type="submit">筛选</button>
-  <button class="button ghost" type="button" data-list-reset>重置</button>
-  <span data-field="page-info"></span>
-  <button class="button secondary" type="button" data-list-prev>上一页</button>
-  <button class="button secondary" type="button" data-list-next>下一页</button>
-</form>
-<span id="source-count"></span>
+
 <div class="meta-row" id="source-summary" style="margin:0 0 12px"></div>
-<div id="source-groups"></div>
-<section class="panel" id="unbound-sources" hidden>
-  <h3>待绑定线路</h3>
+
+<section class="panel" style="margin-bottom:16px">
+  <div class="panel-header">
+    <h2>来源批次管理</h2>
+    <span class="badge" id="batch-count">0 个批次</span>
+  </div>
+  <div class="data-table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>来源批次</th>
+          <th>类型</th>
+          <th>线路（启用/总计）</th>
+          <th>覆盖频道</th>
+          <th>当前首选</th>
+          <th>批量操作</th>
+        </tr>
+      </thead>
+      <tbody id="source-batches-body"></tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel" id="catchup-batches-panel" style="margin-bottom:16px">
+  <div class="panel-header">
+    <h2>回放源（Catchup）绑定</h2>
+    <div class="button-row">
+      <span class="badge" id="catchup-summary-badge">0 个频道</span>
+      <button class="button small secondary" id="catchup-import-btn" type="button">⬆ 上传回放 M3U</button>
+    </div>
+  </div>
+  <div id="catchup-batches-body" class="panel-body"></div>
+</section>
+
+<section class="panel" id="source-lines-panel">
+  <div class="panel-header">
+    <h2 id="source-lines-title">线路明细</h2>
+    <span class="badge" id="source-count">加载中</span>
+  </div>
+  <form class="toolbar" id="library-filter" style="margin:12px 16px 0">
+    <label class="field grow"><span>检索线路 / 地址 / 频道</span><input class="input" name="q" maxlength="200" placeholder="域名、线路名称或频道名"></label>
+    <label class="field"><span>来源批次</span><select class="select" name="group" id="source-group-select"><option value="">全部批次</option></select></label>
+    <label class="field"><span>频道 ID</span><input class="input" name="channel" placeholder="如 CCTV-1"></label>
+    <label class="field"><span>状态</span><select class="select" name="status"><option value="">全部状态</option><option value="enabled">启用</option><option value="disabled">禁用</option></select></label>
+    <label class="field"><span>顺序</span><select class="select" name="order"><option value="desc">最新在前</option><option value="asc">最早在前</option></select></label>
+    <button class="button secondary" type="submit">筛选</button>
+    <button class="button ghost" type="button" data-list-reset>重置</button>
+    <span data-field="page-info"></span>
+    <button class="button secondary" type="button" data-list-prev>上一页</button>
+    <button class="button secondary" type="button" data-list-next>下一页</button>
+  </form>
+  <div class="data-table-wrap" style="margin-top:10px">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>线路地址与名称</th>
+          <th>所属批次</th>
+          <th>关联频道</th>
+          <th>角色与状态</th>
+          <th>质量与稳定性</th>
+          <th>操作</th>
+        </tr>
+      </thead>
+      <tbody id="source-lines-body"></tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel" id="unbound-sources" hidden style="margin-top:16px">
+  <div class="panel-header"><h3>待绑定线路</h3></div>
   <div class="data-table-wrap"><table class="data-table"><thead><tr><th>名称</th><th>地址</th><th>类型</th><th>绑定频道</th><th></th></tr></thead><tbody id="unbound-body"></tbody></table></div>
 </section>
-<template data-template="source-group">
-  <section class="panel" style="margin-bottom:16px">
-    <div class="source-group-head">
-      <h3 data-col="label"></h3>
-      <span class="badge" data-col="key"></span>
-      <span class="badge" data-col="channels"></span>
-      <span class="badge" data-col="lines"></span>
-      <span class="badge" data-col="origin" hidden></span>
-    </div>
-    <div class="data-table-wrap"><table class="data-table"><thead><tr><th>频道</th><th>线路</th><th>地址</th><th>类型</th><th>状态</th><th>质量</th><th></th></tr></thead><tbody data-field="rows"></tbody></table></div>
-  </section>
-</template>
-<template data-template="source-row">
+
+<template data-template="batch-row">
   <tr>
+    <td><strong data-col="label"></strong><small data-col="meta"></small></td>
+    <td><span class="badge" data-col="origin"></span></td>
+    <td data-col="lines"></td>
+    <td data-col="channels"></td>
+    <td data-col="preferred"></td>
+    <td><div class="table-actions" data-col="actions"></div></td>
+  </tr>
+</template>
+
+<template data-template="source-line-row">
+  <tr>
+    <td data-col="endpoint"></td>
+    <td data-col="batch"></td>
     <td data-col="channel"></td>
-    <td data-col="marks"></td>
-    <td data-col="address"></td>
-    <td><span class="badge" data-col="kind"></span></td>
-    <td data-col="enabled"></td>
+    <td data-col="role"></td>
     <td data-col="quality"></td>
     <td><div class="table-actions" data-col="actions"></div></td>
   </tr>
 </template>
+
 <template data-template="unbound-row">
   <tr>
     <td><strong data-col="name"></strong><small data-col="note"></small></td>

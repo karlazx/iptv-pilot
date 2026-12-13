@@ -437,6 +437,7 @@ def public_catchup(catchup: dict[str, Any] | None) -> dict[str, Any] | None:
         "base_url": redact_stream_url(catchup.get("base_url")),
         "days": int(catchup.get("days") or 7),
         "timezone": catchup.get("timezone") or "Asia/Shanghai",
+        "batch_name": catchup.get("batch_name") or None,
         "health": catchup.get("health") or "ok",
         "last_error": redact_urls_in_text(catchup.get("last_error")) or None,
         "auth_updated_at": catchup.get("auth_updated_at"),

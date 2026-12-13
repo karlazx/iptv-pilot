@@ -225,6 +225,14 @@ body:not(.watch-enabled) [data-watch-nav] { display: none; }
 .watch-screenshots img { display: block; width: 100%; height: auto; border-radius: 5px; }
 .date-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .program-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.file-dropzone { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 20px 16px; border: 2px dashed var(--line); border-radius: 12px; background: var(--surface-alt, #f7f9fc); cursor: pointer; text-align: center; transition: border-color .15s, background .15s; }
+.file-dropzone:hover, .file-dropzone.dragover { border-color: var(--primary); background: var(--primary-soft); }
+.file-dropzone small { color: var(--muted); }
+.batch-row-active { background: var(--primary-soft); }
+.line-primary { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.badge-button { border: 0; cursor: pointer; font: inherit; }
+.badge-button:hover { opacity: .85; }
+.channel-tag { display: inline-block; font-weight: 600; }
 
 @media (max-width: 1120px) {
   .card-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }

@@ -210,7 +210,7 @@ function loading() {
 }
 
 const pageDocuments = new Map();
-const PAGE_VERSION = "5";
+const PAGE_VERSION = "6";
 
 async function mountPage(name) {
   let parsed = pageDocuments.get(name);
@@ -266,12 +266,12 @@ function channelName(channelId) {
 
 function listState(kind) {
   appState.listPages ||= {};
-  return appState.listPages[kind] ||= { q: '', channel: '', status: '', from: '', to: '', order: 'desc', cursor: '', history: [] };
+  return appState.listPages[kind] ||= { q: '', channel: '', status: '', group: '', from: '', to: '', order: 'desc', cursor: '', history: [] };
 }
 async function loadLibrary(kind) {
   const state = listState(kind), token = appState.renderToken;
   const params = new URLSearchParams({ limit: 50, order: state.order });
-  for (const key of ['q', 'channel', 'status', 'cursor']) if (state[key]) params.set(key, state[key]);
+  for (const key of ['q', 'channel', 'status', 'group', 'cursor']) if (state[key]) params.set(key, state[key]);
   for (const key of ['from', 'to']) if (state[key]) {
     const date = new Date(`${state[key]}T00:00:00`);
     if (key === 'to') date.setDate(date.getDate() + 1);
@@ -286,7 +286,7 @@ function bindLibrary(kind, page) {
   const form = $('#library-filter'), state = listState(kind);
   form.onsubmit = event => {
     event.preventDefault(); const data = new FormData(form);
-    for (const key of ['q','channel','status','from','to','order']) if (data.has(key)) state[key] = String(data.get(key)).trim();
+    for (const key of ['q','channel','status','group','from','to','order']) if (data.has(key)) state[key] = String(data.get(key)).trim();
     state.cursor=''; state.history=[]; renderRoute();
   };
   $('[data-list-reset]',form).onclick=()=>{ delete appState.listPages[kind]; renderRoute(); };
@@ -321,7 +321,7 @@ function showEmpty(target, title, detail) {
 function fillLibraryForm(kind, page) {
   const form = $("#library-filter");
   const state = listState(kind);
-  for (const key of ["q", "channel", "status", "from", "to", "order"]) {
+  for (const key of ["q", "channel", "status", "group", "from", "to", "order"]) {
     const field = form.elements.namedItem(key);
     if (field) field.value = state[key] || "";
   }
@@ -1361,13 +1361,14 @@ async function handleSourceActions(event, rows, channels) {
 }
 
 function openSourceForm(channels, existing = null) {
-  openModal(existing ? "编辑直播源" : "新增备用源", `<form id="source-form" class="form-grid">
-    <label class="field wide"><span>名称</span><input class="input" name="name" required maxlength="100" value="${esc(existing?.label || "")}" placeholder="例如：央视备用线路"></label>
+  openModal(existing ? "编辑直播线路" : "添加单条直播线路", `<form id="source-form" class="form-grid">
+    <label class="field wide"><span>线路名称</span><input class="input" name="name" required maxlength="100" value="${esc(existing?.label || "")}" placeholder="例如：CCTV-1 备用线路"></label>
     <label class="field wide"><span>线路 URL</span><input class="input" name="url" required value="${esc(existing?.url || "")}" placeholder="http://... 或 https://..."></label>
-    <label class="field wide"><span>绑定频道（可选）</span><select class="select" name="channel_id"><option value="">不绑定</option>${channels.map(c => `<option value="${esc(c.channel_id)}" ${c.channel_id === (existing?.channel_id || "") ? "selected" : ""}>${esc(c.name || c.channel_id)}</option>`).join("")}</select></label>
-    <label class="field wide"><span>备注</span><input class="input" name="note" maxlength="200" value="${esc(existing?.note || "")}" placeholder="可选，例如：备用线路、1080p"></label>
+    <label class="field wide"><span>绑定频道（可选）</span><select class="select" name="channel_id"><option value="">暂不绑定</option>${channels.map(c => `<option value="${esc(c.channel_id)}" ${c.channel_id === (existing?.channel_id || "") ? "selected" : ""}>${esc(c.name || c.channel_id)}</option>`).join("")}</select></label>
+    <label class="field wide"><span>备注</span><input class="input" name="note" maxlength="200" value="${esc(existing?.note || "")}" placeholder="可选，例如：主用线路、1080p"></label>
     <label class="field"><span>状态</span><select class="select" name="enabled"><option value="true" ${existing?.enabled !== false ? "selected" : ""}>启用</option><option value="false" ${existing?.enabled === false ? "selected" : ""}>禁用</option></select></label>
-    <p class="form-hint wide">新增的线路默认作为备用源，不会替换频道已锁定的首选源。需要替换时在列表中点“设为首选”。</p>
+    ${!existing ? '<label class="field"><span>优先级</span><label class="check" style="margin-top:8px"><input type="checkbox" name="set_preferred"> 同时设为该频道首选源</label></label>' : ""}
+    <p class="form-hint wide">${existing ? "编辑仅修改当前线路，不会影响其他线路。" : "未勾选「设为首选」时将作为备用线路加入；勾选后会立即锁定为该频道首选源。"}</p>
     <div class="modal-actions wide"><button class="button secondary" data-close-modal type="button">取消</button><button class="button" type="submit">${existing ? "保存" : "添加"}</button></div>
   </form>`);
   $("#source-form").addEventListener("submit", async event => {
@@ -1379,82 +1380,197 @@ function openSourceForm(channels, existing = null) {
       note: data.get("note").trim(),
       enabled: data.get("enabled") === "true",
       channel_id: data.get("channel_id") || null,
+      ...(!existing ? { set_preferred: data.has("set_preferred") } : {}),
     };
     try {
       await api(existing ? `/api/sources/${encodeURIComponent(existing.source_id)}` : "/api/sources", { method: existing ? "PATCH" : "POST", body });
-      toast(existing ? "线路已更新" : "备用源已添加"); closeModal(); renderRoute();
+      toast(existing ? "线路已更新" : (body.set_preferred && body.channel_id ? "线路已添加并设为首选" : "线路已添加")); closeModal(); renderRoute();
     } catch (error) { toast(error.message, "error"); }
   });
 }
 
-function openImportForm() {
-  openModal("导入 M3U / 回放源", `<form id="import-form" class="form-grid">
-    <label class="field wide"><span>M3U 地址或容器内文件路径</span><input class="input" name="source" required placeholder="https://... 或 /data/m3u/catchup.m3u"></label>
-    <label class="field wide"><span>导入模式</span>
-      <select class="select" name="import_mode">
-        <option value="catchup_only">仅绑定回放源模板（catchup_only，零侵入既有直播源）</option>
-        <option value="backup_live">导入备用直播源（保留锁定首选，同时自动绑定回放属性）</option>
+function openImportForm(options = {}) {
+  const existingChannelCount = Number(options.channelCount ?? (appState.channels || []).length);
+  const defaultMode = options.defaultMode || (existingChannelCount === 0 ? "preferred_live" : "catchup_only");
+  const defaultCreateMissing = existingChannelCount === 0;
+  openModal("导入 M3U / TXT 直播源与回放源", `<form id="import-form" class="form-grid">
+    <div class="field wide">
+      <span>来源方式</span>
+      <div class="button-row" id="import-input-tabs">
+        <button class="button small" type="button" data-import-tab="file">📁 上传本地文件</button>
+        <button class="button small secondary" type="button" data-import-tab="paste">📋 粘贴文本</button>
+        <button class="button small secondary" type="button" data-import-tab="url">🔗 订阅地址 / URL</button>
+      </div>
+    </div>
+    <div class="field wide" data-import-pane="file">
+      <span>选择本地 .m3u / .m3u8 / .txt 文件</span>
+      <label class="file-dropzone" id="import-dropzone">
+        <input type="file" id="import-file-input" accept=".m3u,.m3u8,.txt,text/plain,audio/x-mpegurl,application/vnd.apple.mpegurl" hidden>
+        <strong id="import-file-label">点击选择文件，或将 M3U / TXT 拖放到此处</strong>
+        <small id="import-file-meta">支持标准 M3U（含 catchup-source 回放属性）及 IPTV TXT 分组格式，最大 10 MB</small>
+      </label>
+    </div>
+    <label class="field wide" data-import-pane="paste" hidden>
+      <span>直接粘贴 M3U 或 TXT 列表内容</span>
+      <textarea class="input" name="paste_content" rows="5" placeholder="#EXTM3U&#10;#EXTINF:-1 tvg-id=&quot;CCTV-1&quot; ...,CCTV-1&#10;http://..."></textarea>
+    </label>
+    <label class="field wide" data-import-pane="url" hidden>
+      <span>HTTP(S) 订阅地址（也兼容容器内路径）</span>
+      <input class="input" name="source" placeholder="https://example.com/channels.m3u">
+    </label>
+    <label class="field"><span>导入用途</span>
+      <select class="select" name="import_mode" id="import-mode-select">
+        <option value="catchup_only" ${defaultMode === "catchup_only" ? "selected" : ""}>仅绑定回放源模板（零侵入直播源）</option>
+        <option value="backup_live" ${defaultMode === "backup_live" ? "selected" : ""}>导入为备用直播源（保留现有首选）</option>
+        <option value="preferred_live" ${defaultMode === "preferred_live" ? "selected" : ""}>导入并设为首选直播源（批量切换/首次建库）</option>
       </select>
     </label>
-    <label class="field wide"><span>匹配方式</span>
+    <label class="field"><span>批次名称（便于后续整批管理/删除）</span>
+      <input class="input" name="batch_name" maxlength="60" placeholder="留空自动使用文件名，如：家庭回放源">
+    </label>
+    <label class="field wide" id="import-create-missing-wrap" ${defaultMode === "catchup_only" ? "hidden" : ""}>
+      <label class="check"><input type="checkbox" name="create_missing_channels" ${defaultCreateMissing ? "checked" : ""}> 若列表中频道尚未创建，则自动新建频道（新用户首次导入勾选此项）</label>
+    </label>
+    <label class="field wide"><span>频道匹配方式</span>
       <div class="inline-checks">
         <label><input type="checkbox" name="match" value="tvg_id" checked> tvg-id</label>
         <label><input type="checkbox" name="match" value="name" checked> 名称</label>
         <label><input type="checkbox" name="match" value="normalized_name" checked> 归一化名称</label>
       </div>
     </label>
-    <p class="form-hint wide">两种模式均不会替换频道已锁定的首选直播源；URL 中的鉴权参数在预览和界面中自动脱敏。先预览，确认后再写入。</p>
+    <p class="form-hint wide" id="import-mode-hint"></p>
     <div id="import-preview" class="wide"></div>
-    <div class="modal-actions wide"><button class="button secondary" data-close-modal type="button">取消</button><button class="button" type="button" id="import-preview-btn">预览</button><button class="button secondary" type="button" id="import-apply-btn" disabled>确认导入</button></div>
-  </form>`);
-  let lastSource = "";
-  let lastMatch = [];
-  let lastMode = "catchup_only";
-  const collect = () => ({
-    source: $("#import-form [name=source]").value.trim(),
-    import_mode: $("#import-form [name=import_mode]").value,
-    match: [...document.querySelectorAll("#import-form [name=match]:checked")].map(item => item.value),
+    <div class="modal-actions wide"><button class="button secondary" data-close-modal type="button">取消</button><button class="button" type="button" id="import-preview-btn">预览匹配结果</button><button class="button secondary" type="button" id="import-apply-btn" disabled>确认导入</button></div>
+  </form>`, true);
+
+  let activeTab = "file";
+  let uploadedText = "";
+  let uploadedFilename = "";
+  let lastPayload = null;
+
+  const updateHint = () => {
+    const mode = $("#import-mode-select").value;
+    $("#import-create-missing-wrap").hidden = mode === "catchup_only";
+    const hints = {
+      catchup_only: "只提取 M3U 中的 catchup / catchup-source 属性绑定到已有频道，绝不改动任何直播线路或首选源；敏感鉴权参数自动脱敏。",
+      backup_live: "新增为独立来源批次的备用直播线路，不会替换现有锁定首选；若含回放属性且频道尚未绑定回放，会顺带绑定。",
+      preferred_live: "新增/复用该批次线路并将其锁定为匹配频道的首选源（适合新用户首次建库或整批切换主线路）；随时可在批次列表中回切或整批删除。",
+    };
+    $("#import-mode-hint").textContent = hints[mode] || "";
+  };
+  updateHint();
+  $("#import-mode-select").addEventListener("change", updateHint);
+
+  const switchTab = tab => {
+    activeTab = tab;
+    $$("[data-import-tab]").forEach(btn => {
+      const isCurrent = btn.dataset.importTab === tab;
+      btn.classList.toggle("secondary", !isCurrent);
+    });
+    $$("[data-import-pane]").forEach(pane => {
+      pane.hidden = pane.dataset.importPane !== tab;
+    });
+  };
+  $("#import-input-tabs").addEventListener("click", event => {
+    const btn = event.target.closest("[data-import-tab]");
+    if (btn) switchTab(btn.dataset.importTab);
   });
+
+  const handleFile = async file => {
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) return toast("文件超过 10 MB 上限", "error");
+    uploadedText = await file.text();
+    uploadedFilename = file.name || "upload.m3u";
+    $("#import-file-label").textContent = `已选择：${uploadedFilename}`;
+    $("#import-file-meta").textContent = `大小 ${formatBytes(file.size)} · 点击可重新选择`;
+    const batchInput = $("#import-form [name=batch_name]");
+    if (batchInput && !batchInput.value.trim()) {
+      batchInput.value = uploadedFilename.replace(/\.[^.]+$/, "").slice(0, 60);
+    }
+  };
+  const fileInput = $("#import-file-input");
+  const dropzone = $("#import-dropzone");
+  fileInput.addEventListener("change", () => handleFile(fileInput.files?.[0]).catch(err => toast(err.message, "error")));
+  dropzone.addEventListener("dragover", event => { event.preventDefault(); dropzone.classList.add("dragover"); });
+  dropzone.addEventListener("dragleave", () => dropzone.classList.remove("dragover"));
+  dropzone.addEventListener("drop", event => {
+    event.preventDefault();
+    dropzone.classList.remove("dragover");
+    handleFile(event.dataTransfer?.files?.[0]).catch(err => toast(err.message, "error"));
+  });
+
+  const collect = () => {
+    const mode = $("#import-mode-select").value;
+    const match = [...document.querySelectorAll("#import-form [name=match]:checked")].map(item => item.value);
+    const batch_name = $("#import-form [name=batch_name]").value.trim() || null;
+    const create_missing_channels = mode !== "catchup_only" && $("#import-form [name=create_missing_channels]").checked;
+    const base = { import_mode: mode, match, batch_name, create_missing_channels };
+    if (activeTab === "file") {
+      return { ...base, content: uploadedText, filename: uploadedFilename || null, source: null };
+    }
+    if (activeTab === "paste") {
+      return { ...base, content: $("#import-form [name=paste_content]").value, filename: null, source: null };
+    }
+    return { ...base, source: $("#import-form [name=source]").value.trim(), content: null, filename: null };
+  };
+
   const actionBadge = row => {
-    if (row.action === "create") return '<span class="badge success">新增备用</span>';
+    if (row.action === "create_channel") return '<span class="badge success">新建频道 + 首选</span>';
+    if (row.action === "create") return '<span class="badge success">新增线路</span>';
+    if (row.action === "promote") return '<span class="badge info">升级为首选</span>';
     if (row.action === "update_catchup") return `<span class="badge success">绑定回放 (${esc(row.catchup_days || 7)}天)</span>`;
     if (row.action === "exists") return '<span class="badge">已存在</span>';
     if (row.action === "no_catchup") return '<span class="badge">无回放属性</span>';
     return '<span class="badge warning">未匹配</span>';
   };
+
   $("#import-preview-btn").addEventListener("click", async () => {
     const body = collect();
-    if (!body.source) return toast("请填写 M3U 地址或路径", "error");
-    $("#import-preview").innerHTML = '<div class="page-loading"><span class="spinner"></span><p>正在匹配频道…</p></div>';
+    if (!body.source && !(body.content || "").trim()) {
+      return toast(activeTab === "file" ? "请先选择本地 M3U / TXT 文件" : activeTab === "paste" ? "请先粘贴列表内容" : "请填写订阅地址", "error");
+    }
+    $("#import-preview").innerHTML = '<div class="page-loading"><span class="spinner"></span><p>正在解析并匹配频道…</p></div>';
     try {
       const result = await api("/api/sources/import", { method: "POST", body: { ...body, dry_run: true } });
-      lastSource = body.source;
-      lastMatch = body.match;
-      lastMode = body.import_mode;
+      lastPayload = body;
       const counts = result.counts || {};
+      const batchLabel = result.batch_name || "M3U 导入";
       const badges = body.import_mode === "catchup_only"
-        ? `<span class="badge success">可绑定回放 ${counts.update_catchup || 0}</span><span class="badge">已一致 ${counts.exists || 0}</span><span class="badge">无回放属性 ${counts.no_catchup || 0}</span><span class="badge warning">未匹配 ${counts.unbound || 0}</span>`
-        : `<span class="badge success">可新增 ${counts.create || 0}</span><span class="badge">已存在 ${counts.exists || 0}</span><span class="badge warning">未匹配 ${counts.unbound || 0}</span>`;
+        ? `<span class="badge info">批次：${esc(batchLabel)}</span><span class="badge success">可绑定回放 ${counts.update_catchup || 0}</span><span class="badge">已一致 ${counts.exists || 0}</span><span class="badge">无回放属性 ${counts.no_catchup || 0}</span><span class="badge warning">未匹配 ${counts.unbound || 0}</span>`
+        : `<span class="badge info">批次：${esc(batchLabel)}</span>${counts.create_channel ? `<span class="badge success">新建频道 ${counts.create_channel}</span>` : ""}<span class="badge success">新增线路 ${counts.create || 0}</span>${counts.promote ? `<span class="badge info">升级首选 ${counts.promote}</span>` : ""}<span class="badge">已存在 ${counts.exists || 0}</span><span class="badge warning">未匹配 ${counts.unbound || 0}</span>`;
       $("#import-preview").innerHTML = `<div class="meta-row">${badges}</div>
-        <div class="data-table-wrap"><table class="data-table"><thead><tr><th>频道</th><th>匹配方式</th><th>线路名称</th><th>结果</th></tr></thead><tbody>${(result.rows || []).slice(0, 50).map(row => `<tr><td>${esc(row.channel_name || row.channel_id || "—")}</td><td>${esc(row.matched_by || "未匹配")}</td><td>${esc(shorten(row.name, 40))}</td><td>${actionBadge(row)}</td></tr>`).join("")}</tbody></table></div>`;
-      $("#import-apply-btn").disabled = !((counts.create || 0) > 0 || (counts.update_catchup || 0) > 0);
+        <div class="data-table-wrap" style="max-height:260px;overflow:auto"><table class="data-table"><thead><tr><th>线路名称</th><th>目标频道</th><th>匹配方式</th><th>结果</th></tr></thead><tbody>${(result.rows || []).slice(0, 80).map(row => `<tr><td>${esc(shorten(row.name, 40))}</td><td>${esc(row.channel_name || row.channel_id || "—")}</td><td>${esc(row.matched_by || "未匹配")}</td><td>${actionBadge(row)}</td></tr>`).join("")}</tbody></table></div>`;
+      const actionable = (counts.create || 0) + (counts.create_channel || 0) + (counts.promote || 0) + (counts.update_catchup || 0);
+      $("#import-apply-btn").disabled = actionable <= 0;
     } catch (error) {
       $("#import-preview").innerHTML = `<p class="danger">${esc(error.message)}</p>`;
       $("#import-apply-btn").disabled = true;
     }
   });
+
   $("#import-apply-btn").addEventListener("click", async () => {
+    if (!lastPayload) return;
+    const btn = $("#import-apply-btn");
+    btn.disabled = true;
     try {
-      const result = await api("/api/sources/import", { method: "POST", body: { source: lastSource, match: lastMatch, import_mode: lastMode, dry_run: false } });
-      if (lastMode === "catchup_only") {
-        toast(`已为 ${result.catchup_updated || 0} 个频道绑定回放模板（直播源未改动）`);
+      const result = await api("/api/sources/import", { method: "POST", body: { ...lastPayload, dry_run: false } });
+      if (lastPayload.import_mode === "catchup_only") {
+        toast(`已为 ${result.catchup_updated || 0} 个频道绑定回放模板（批次：${result.batch_name || ""}）`);
       } else {
-        toast(`已导入 ${result.created || 0} 条备用线路${result.catchup_updated ? `，同步绑定 ${result.catchup_updated} 个回放模板` : ""}`);
+        const parts = [];
+        if (result.channels_created) parts.push(`新建 ${result.channels_created} 个频道`);
+        if (result.created) parts.push(`新增 ${result.created} 条线路`);
+        if (result.promoted) parts.push(`设为首选 ${result.promoted} 个频道`);
+        if (result.catchup_updated) parts.push(`顺带绑定 ${result.catchup_updated} 个回放源`);
+        toast(parts.length ? `导入完成：${parts.join("，")}` : "没有可变更的线路");
       }
       appState.channels = null;
       closeModal();
       renderRoute();
-    } catch (error) { toast(error.message, "error"); }
+    } catch (error) {
+      toast(error.message, "error");
+      btn.disabled = false;
+    }
   });
 }
 

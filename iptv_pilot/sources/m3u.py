@@ -43,9 +43,10 @@ class M3UEntry:
 
 
 def parse_m3u_text(text: str) -> list[M3UEntry]:
+    cleaned = (text or "").lstrip("\ufeff")
     entries: list[M3UEntry] = []
     current: dict | None = None
-    for raw_line in text.splitlines():
+    for raw_line in cleaned.splitlines():
         line = raw_line.strip()
         if not line:
             continue
@@ -73,6 +74,37 @@ def parse_m3u_text(text: str) -> list[M3UEntry]:
                     )
                 )
             current = None
+    if entries:
+        return entries
+
+    # Fallback for IPTV .txt genre format:
+    #   分组名,#genre#
+    #   频道名,http://example.invalid/live.m3u8
+    current_group = ""
+    for raw_line in cleaned.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "," not in line:
+            continue
+        left, right = line.split(",", 1)
+        left, right = left.strip(), right.strip()
+        if right.lower() == "#genre#":
+            current_group = left
+            continue
+        if not left or not right or "更新时间" in current_group:
+            continue
+        # Some .txt lists separate multiple URLs for one channel with '#'
+        for candidate in right.split("#"):
+            url = candidate.strip()
+            if _is_http_url(url):
+                entries.append(
+                    M3UEntry(
+                        name=left,
+                        url=url,
+                        channel_id=left,
+                        attributes={"group-title": current_group} if current_group else {},
+                        group=current_group,
+                    )
+                )
     return entries
 
 
