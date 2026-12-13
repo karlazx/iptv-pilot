@@ -24,7 +24,7 @@ CATCHUP_KEY = "catchup_config"
 
 LLM_PROVIDERS = {"mock", "ark", "openai", "custom"}
 LLM_EFFORTS = {"", "none", "minimal", "low", "medium", "high", "xhigh", "max"}
-ASR_BACKENDS = {"auto", "faster_whisper", "openvino", "mock"}
+ASR_BACKENDS = {"auto", "faster_whisper", "openvino", "sherpa_sensevoice", "mock"}
 ASR_DEVICES = {"auto", "cpu", "gpu", "cuda"}
 EMBEDDING_BACKENDS = {"none", "sentence_transformers"}
 
@@ -48,7 +48,7 @@ def _llm_defaults() -> dict[str, Any]:
         "timeout_seconds": store.env_float("LLM_TIMEOUT_SECONDS", 90),
         "max_input_chars": store.env_int("LLM_MAX_INPUT_CHARS", 60000),
         "max_retries": store.env_int("LLM_MAX_RETRIES", 2),
-        "poll_seconds": store.env_float("LLM_POLL_SECONDS", 10),
+        "poll_seconds": store.env_float("LLM_POLL_SECONDS", 3),
         "stale_seconds": store.env_int("LLM_STALE_SECONDS", 300),
     }
 
@@ -101,7 +101,7 @@ def _asr_defaults() -> dict[str, Any]:
         "model": store.env_str("ASR_MODEL", "small"),
         "language": store.env_str("ASR_LANGUAGE", "").strip(),
         "chunk_seconds": store.env_int("ASR_CHUNK_SECONDS", 300),
-        "poll_seconds": store.env_float("ASR_POLL_SECONDS", 10),
+        "poll_seconds": store.env_float("ASR_POLL_SECONDS", 3),
         "max_retries": store.env_int("ASR_MAX_RETRIES", 2),
         "stale_seconds": store.env_int("ASR_STALE_SECONDS", 600),
         "job_timeout_seconds": store.env_int("ASR_JOB_TIMEOUT_SECONDS", 14400),

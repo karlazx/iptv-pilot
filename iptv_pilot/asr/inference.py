@@ -39,18 +39,33 @@ def restore_chunks(chunks, mapping, duration: float) -> list[dict]:
     return segments
 
 
+def _watch_needs_words(database=None) -> bool:
+    if not watch_enabled():
+        return False
+    if database is None:
+        return True
+    rules = getattr(database, "watch_rules", None)
+    if rules is None:
+        return True
+    try:
+        return rules.find_one({"enabled": True}, {"_id": 1}) is not None
+    except Exception:
+        return True
+
+
 def _asr_config(database=None) -> dict:
     from iptv_pilot.settings import load_asr, load_live_analysis
     asr = load_asr(database)
     live = load_live_analysis(database)
     return {**asr, "live_asr_enabled": live["live_asr_enabled"],
-            "watch_enabled": watch_enabled()}
+            "watch_enabled": _watch_needs_words(database)}
 
 
 def configuration(model: str, database=None) -> tuple:
     cfg = _asr_config(database)
     return (model, cfg["backend"], cfg["device"], cfg["compute_type"], str(cfg["cpu_threads"]),
-            os.getenv("ASR_OPENVINO_MODEL", ""), cfg["language"], cfg["gpu_compute_type"],
+            os.getenv("ASR_OPENVINO_MODEL", ""), os.getenv("ASR_SENSEVOICE_MODEL", ""),
+            os.getenv("ASR_VAD_MODEL", ""), cfg["language"], cfg["gpu_compute_type"],
             "1" if cfg["live_asr_enabled"] else "0", "1" if cfg["watch_enabled"] else "0")
 
 
@@ -66,10 +81,13 @@ class Session:
         self.word_capability = self._settings["live_asr_enabled"] or self._settings["watch_enabled"]
         backend = self._settings["backend"]
         device = self._settings["device"]
-        if backend not in {"auto", "faster_whisper", "openvino"}:
+        if backend not in {"auto", "faster_whisper", "openvino", "sherpa_sensevoice"}:
             raise ValueError(f"unsupported ASR_BACKEND={backend}")
         if device not in {"auto", "cpu", "gpu", "cuda"}:
             raise ValueError(f"unsupported ASR_DEVICE={device}")
+        if backend == "sherpa_sensevoice":
+            self._load_sensevoice()
+            return
         if device != "cpu":
             # Optional imports/probes can fail on hosts without GPU runtimes.
             try:
@@ -94,6 +112,15 @@ class Session:
             return ctranslate2.get_cuda_device_count() > 0
         except Exception:
             return False
+
+    def _load_sensevoice(self) -> None:
+        from iptv_pilot.asr.sensevoice import SenseVoiceEngine
+
+        self.model = SenseVoiceEngine(
+            cpu_threads=max(1, int(self._settings["cpu_threads"])),
+            language=self._settings.get("language") or "",
+        )
+        self.engine, self.device = "sherpa_sensevoice", "cpu"
 
     def _load_faster(self, device: str) -> None:
         from faster_whisper import WhisperModel
@@ -167,6 +194,8 @@ class Session:
         prompt = getattr(self, "prompt", None)
         language = (self._settings.get("language") or None) if value is None else (
             None if value == "auto" else value)
+        if self.engine == "sherpa_sensevoice":
+            return self.model.transcribe(audio, words=self.words)
         if self.engine == "faster_whisper":
             segments, _ = self.model.transcribe(
                 audio, language=language, vad_filter=True, beam_size=1, word_timestamps=self.words,
@@ -211,6 +240,8 @@ class Session:
         return segments
 
     def supports_prompt(self):
+        if self.engine == "sherpa_sensevoice":
+            return False
         if self.engine == "faster_whisper":
             return True
         return hasattr(self.model.get_generation_config(), "initial_prompt")

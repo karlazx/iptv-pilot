@@ -10,8 +10,8 @@ logger = logging.getLogger(__name__)
 
 SCREEN_TEXT_COLLECTION = "screen_text_tracks"
 SCREEN_TEXT_SCHEMA_VERSION = 1
-MAX_SCREEN_TEXT_ITEMS = 25
-MAX_SCREEN_TEXT_CHARS = 900
+MAX_SCREEN_TEXT_ITEMS = 60
+MAX_SCREEN_TEXT_CHARS = 2200
 MAX_REDUCE_SCREEN_TEXT_ITEMS = 40
 MAX_REDUCE_SCREEN_TEXT_CHARS = 1500
 MAX_SCREEN_TEXT_ITEM_CHARS = 120
@@ -65,14 +65,13 @@ def load_screen_text_track(database, recording_id) -> list[dict]:
 
 
 def window_screen_texts(spans: list[dict], segments: list[dict]) -> list[str]:
-    """Select deduplicated, bounded screen texts overlapping a segment window."""
+    """Select deduplicated, uniformly bounded screen texts overlapping a segment window."""
     if not spans or not segments:
         return []
     win_start = min(float(s.get("start", 0.0)) for s in segments) - 5.0
     win_end = max(float(s.get("end", s.get("start", 0.0))) for s in segments) + 5.0
-    selected: list[str] = []
+    unique: list[str] = []
     seen: set[str] = set()
-    used_chars = 0
     for span in spans:
         if span["end"] < win_start or span["start"] > win_end:
             continue
@@ -80,9 +79,16 @@ def window_screen_texts(spans: list[dict], segments: list[dict]) -> list[str]:
         norm = text.casefold()
         if norm in seen:
             continue
-        if len(selected) >= MAX_SCREEN_TEXT_ITEMS or used_chars + len(text) > MAX_SCREEN_TEXT_CHARS:
-            break
         seen.add(norm)
+        unique.append(text)
+    if len(unique) > MAX_SCREEN_TEXT_ITEMS:
+        step = len(unique) / MAX_SCREEN_TEXT_ITEMS
+        unique = [unique[int(i * step)] for i in range(MAX_SCREEN_TEXT_ITEMS)]
+    selected: list[str] = []
+    used_chars = 0
+    for text in unique:
+        if used_chars + len(text) > MAX_SCREEN_TEXT_CHARS:
+            break
         selected.append(text)
         used_chars += len(text)
     return selected
@@ -226,20 +232,46 @@ def cached_note(database, recording, segments, provider, *, screen_texts=None):
     return database.analysis_notes.find_one({"_id": identity})
 
 
+def _empty_usage() -> dict[str, int]:
+    return {
+        "calls": 0,
+        "prompt_tokens": 0,
+        "cached_prompt_tokens": 0,
+        "uncached_prompt_tokens": 0,
+        "completion_tokens": 0,
+        "reasoning_tokens": 0,
+        "total_tokens": 0,
+    }
+
+
+def _record_usage(totals: dict[str, int], provider) -> None:
+    usage = getattr(provider, "last_usage", None)
+    if not isinstance(usage, dict) or not usage:
+        return
+    for key in totals:
+        totals[key] += int(usage.get(key) or 0)
+    provider.last_usage = None
+
+
 def groups(segments, budget):
-    pending, size, bucket = [], 0, None
+    pending, size = [], 0
     for segment in segments:
-        current, width = int(segment["start"]//300), len(segment["text"])+200
-        if pending and (current != bucket or size+width > budget):
+        text = segment["text"]
+        # Measure actual compact line length: "<index>|<text>\n".
+        line_overhead = len(str(len(pending))) + 2
+        width = len(text) + line_overhead
+        if pending and size + width > budget:
             yield pending
             pending, size = [], 0
+            line_overhead = 3
+            width = len(text) + line_overhead
         if width > budget:
-            for offset in range(0, len(segment["text"]), budget-200):
-                yield [{**segment, "text": segment["text"][offset:offset+budget-200]}]
+            step = max(1, budget - 8)
+            for offset in range(0, len(text), step):
+                yield [{**segment, "text": text[offset:offset + step]}]
             continue
         pending.append(segment)
         size += width
-        bucket = current
     if pending:
         yield pending
 
@@ -249,16 +281,21 @@ def final_summary(database, recording, transcript, provider):
 
     segments = identify(transcript.get("segments") or [{"start": 0, "end": recording.get("duration_sec", 0), "text": transcript["full_text"]}])
     budget = max(2000, int(load_llm(database)["max_input_chars"]))
+    group_budget = budget - 3000 if budget >= 6000 else max(1000, budget // 2)
     track_spans = load_screen_text_track(database, recording["_id"])
+    usage_totals = _empty_usage()
     notes = []
     windows_with_hints = 0
     total_hints = 0
-    for group in groups(segments, budget//2):
+    for group in groups(segments, group_budget):
         hints = window_screen_texts(track_spans, group) if track_spans else []
         if hints:
             windows_with_hints += 1
             total_hints += len(hints)
+        if hasattr(provider, "last_usage"):
+            provider.last_usage = None
         notes.append(cached_note(database, recording, group, provider, screen_texts=hints or None))
+        _record_usage(usage_totals, provider)
     if windows_with_hints:
         logger.info(
             "summary_screen_texts recording_id=%s windows=%d hints=%d",
@@ -281,8 +318,8 @@ def final_summary(database, recording, transcript, provider):
     while len(notes) > 1:
         batches, pending, size = [], [], 0
         for note in notes:
-            width = len(json.dumps(note, default=str, ensure_ascii=False))+sum(len(s["text"])+200 for s in sources([note]))
-            if pending and size+width > budget:
+            width = len(json.dumps(note, default=str, ensure_ascii=False)) + sum(len(s["text"]) + 16 for s in sources([note]))
+            if pending and size + width > budget:
                 batches.append(pending)
                 pending, size = [], 0
             pending.append(note)
@@ -295,15 +332,20 @@ def final_summary(database, recording, transcript, provider):
         for batch in batches:
             batch_sources = sources(batch)
             reduce_hints = select_screen_texts_for_segments(track_spans, batch_sources) if track_spans else []
+            if hasattr(provider, "last_usage"):
+                provider.last_usage = None
             reduced_notes.append({
                 **grounded(provider, batch_sources, batch, screen_texts=reduce_hints or None),
                 "source_ids": [s["id"] for s in batch_sources],
             })
+            _record_usage(usage_totals, provider)
         notes = reduced_notes
     result = {k: v for k, v in notes[0].items() if k not in {"_id", "recording_id", "source_ids", "created_at"}}
     result["chapters"] = topic_chapters(result, segments)
     result["transcript_revision"] = transcript.get("revision", 0)
     result["incomplete"] = bool(recording.get("partial"))
+    if usage_totals["calls"] > 0:
+        result["llm_usage"] = usage_totals
     if result["incomplete"]:
         result["summary_text"] = "【录制不完整，仅依据保留内容】"+result["summary_text"]
     return result

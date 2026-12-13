@@ -44,7 +44,7 @@ function managedPanelsHtml(managed) {
     managedPanel("asr", "转写引擎 / ASR", asr.backend_device_note || "下一轮转写读取。切换 backend 或 device 会重新加载模型。", [
       managedSelect("Backend", "backend", asr.backend, (asr.supported_backends || []).map(value => [value, value]), "auto 按环境选择。切换后下一轮重新加载，失败再重建 asr。"),
       managedSelect("Device", "device", asr.device, (asr.supported_devices || []).map(value => [value, value]), "cpu / gpu / cuda。显卡会话卡住时重建 asr。"),
-      managedInput("模型", "model", asr.model, "text", "", "模型名称。模型文件目录仍在 .env 的 ASR_OPENVINO_MODEL。"),
+      managedInput("模型", "model", asr.model, "text", "", "模型名称。OpenVINO / SenseVoice 权重目录通过 .env 的 ASR_OPENVINO_MODEL / ASR_SENSEVOICE_MODEL 指定。"),
       managedInput("语言", "language", asr.language, "text", 'placeholder="空=auto"', "留空由模型自动判断语言。"),
       managedInput("分片秒", "chunk_seconds", asr.chunk_seconds, "number", "", "每段送进识别器的音频长度。"),
       managedInput("轮询秒", "poll_seconds", asr.poll_seconds, "number", 'step="0.1"'),

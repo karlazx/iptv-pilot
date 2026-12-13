@@ -103,7 +103,7 @@ def _transcribe_file(database, recording: dict) -> tuple[list[dict], str]:
     if backend == "mock":
         text = f"ASR mock transcript for {os.path.basename(recording['file_path'])}"
         return [{"start": 0.0, "end": 1.0, "text": text}], text
-    if backend not in {"auto", "faster_whisper", "openvino"}:
+    if backend not in {"auto", "faster_whisper", "openvino", "sherpa_sensevoice"}:
         raise RuntimeError(f"unsupported ASR_BACKEND={backend}")
     path = Path(recording["file_path"])
     stat = path.stat()
