@@ -100,26 +100,23 @@ def build_plan(database, now, horizon):
     from iptv_pilot.scheduler.main import matches
 
     subscriptions = list(database.subscriptions.find({"enabled": True}))
-    enabled_rows = list(
-        database.channels.find(
-            {"enabled": True, "disabled": {"$ne": True}, "m3u_url": {"$exists": True}},
-            {"channel_id": 1, "catchup": 1},
-        )
-    )
-    enabled = {row["channel_id"] for row in enabled_rows}
+    base_filter = {"enabled": True, "disabled": {"$ne": True}, "m3u_url": {"$exists": True}}
+    enabled = set(database.channels.distinct("channel_id", base_filter))
     planned, due = {}, set()
     runtime = load_recording_runtime(database)
     catchup_cfg = load_catchup(database)
     catchup_global_enabled = bool(catchup_cfg.get("enabled", True))
     catchup_settle = max(0, int(catchup_cfg.get("settle_seconds", 120)))
-    catchup_ready = {
-        row["channel_id"]
-        for row in enabled_rows
+    catchup_ready = (
+        set(
+            database.channels.distinct(
+                "channel_id",
+                {**base_filter, "catchup.enabled": True, "catchup.health": {"$ne": "auth_expired"}},
+            )
+        )
         if catchup_global_enabled
-        and isinstance(row.get("catchup"), dict)
-        and row["catchup"].get("enabled")
-        and row["catchup"].get("health") != "auth_expired"
-    }
+        else set()
+    )
     pre = int(runtime["pre_roll_seconds"])
     post = int(runtime["post_roll_seconds"])
 
