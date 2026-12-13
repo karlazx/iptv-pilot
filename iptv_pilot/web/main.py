@@ -61,7 +61,13 @@ from iptv_pilot.sources.catchup import (
     url_host_key,
 )
 from iptv_pilot.sources.importing import apply_import, preview_import
-from iptv_pilot.sources.models import source_public, url_key
+from iptv_pilot.sources.models import (
+    ordered_sources,
+    source_group,
+    source_group_query,
+    source_public,
+    url_key,
+)
 from iptv_pilot.watch import enabled as watch_enabled
 from iptv_pilot.watch.api import router as watch_router
 from iptv_pilot.web.hls_vod import hls_vod_manager, is_ts_media
@@ -341,6 +347,7 @@ class SourceCreate(BaseModel):
     note: str = Field(default="", max_length=200)
     enabled: bool = True
     channel_id: str | None = Field(default=None, max_length=100)
+    set_preferred: bool = False
 
     @model_validator(mode="after")
     def validate_url(self):
@@ -392,12 +399,36 @@ class ChannelSourceSelection(BaseModel):
 
 
 class SourceImportRequest(BaseModel):
-    source: str = Field(min_length=1, max_length=2000)
+    source: str | None = Field(default=None, max_length=2000)
+    content: str | None = Field(default=None, max_length=10_000_000)
+    filename: str | None = Field(default=None, max_length=255)
+    batch_name: str | None = Field(default=None, max_length=60)
     match: list[Literal["tvg_id", "name", "normalized_name"]] = Field(
         default_factory=lambda: ["tvg_id", "name", "normalized_name"]
     )
-    import_mode: Literal["backup_live", "catchup_only"] = "backup_live"
+    import_mode: Literal["backup_live", "preferred_live", "catchup_only"] = "backup_live"
+    create_missing_channels: bool = False
     dry_run: bool = True
+
+    @model_validator(mode="after")
+    def require_source_or_content(self):
+        if not (self.source or "").strip() and not (self.content or "").strip():
+            raise ValueError("请上传本地 M3U/TXT 文件、粘贴列表内容，或填写 HTTP(S) 订阅地址")
+        return self
+
+
+class SourceBatchAction(BaseModel):
+    batch_key: str = Field(min_length=1, max_length=120)
+
+
+class SourceBatchToggle(BaseModel):
+    batch_key: str = Field(min_length=1, max_length=120)
+    enabled: bool
+
+
+class CatchupClearRequest(BaseModel):
+    batch_name: str | None = Field(default=None, max_length=120)
+    channel_ids: list[str] | None = Field(default=None, max_length=500)
 
 
 class ChannelCatchupUpdate(BaseModel):
@@ -805,31 +836,8 @@ def _public_source(row: dict, channel_names: dict[str, str]) -> dict:
 
 
 def _source_group(row: dict) -> dict[str, str]:
-    """Group a source under the "total source" it came from.
-
-    The management page is two-level: a provider (official multicast bridge,
-    IPTV-API sync, third-party M3U, user custom, M3U import) owns many channel
-    sources.  Older rows have an empty ``provider``, so derive a stable label
-    from kind/origin instead of showing an empty group.
-    """
-    provider = (row.get("provider") or "").strip()
-    origin = row.get("origin") or "custom"
-    kind = row.get("kind") or ""
-    if provider:
-        # The seed script writes the raw provider id; show its friendly name and
-        # keep every IPTV-API batch in one group.
-        key, label = ("iptv-api", "IPTV-API 同步") if provider.lower() == "iptv-api" else (provider, provider)
-    elif origin == "seed":
-        key, label = "iptv-api", "IPTV-API 同步"
-    elif kind == "udpxy":
-        key, label = "bridge", "官方组播桥接"
-    elif origin == "import":
-        key, label = "import", "M3U 导入"
-    elif origin == "migration":
-        key, label = "legacy-m3u", "历史 M3U 源"
-    else:
-        key, label = origin, "用户自定义"
-    return {"key": key, "label": label, "origin": origin}
+    """Group a source under the provider/batch it came from."""
+    return source_group(row)
 
 
 @app.get("/api/sources")
@@ -911,8 +919,255 @@ def create_source(payload: SourceCreate) -> dict:
         note=payload.note,
         enabled=payload.enabled,
         origin="custom",
+        provider="手动添加",
     )
+    if payload.set_preferred and payload.channel_id:
+        store.set_preferred(database, payload.channel_id, document["source_id"])
+        document = database.sources.find_one({"source_id": document["source_id"]}) or document
     return serialize(source_public(document))
+
+
+@app.get("/api/sources/batches")
+def list_source_batches() -> dict:
+    """Global source batch overview and catchup binding summary across all pages."""
+    channels = list(
+        database.channels.find(
+            {},
+            {
+                "channel_id": 1,
+                "preferred_source_id": 1,
+                "active_source_id": 1,
+                "catchup": 1,
+                "updated_at": 1,
+            },
+        )
+    )
+    preferred_ids = {ch.get("preferred_source_id") for ch in channels if ch.get("preferred_source_id")}
+    sources_rows = list(
+        database.sources.find(
+            {},
+            {
+                "source_id": 1,
+                "channel_id": 1,
+                "provider": 1,
+                "origin": 1,
+                "kind": 1,
+                "enabled": 1,
+                "created_at": 1,
+            },
+        )
+    )
+    groups: dict[str, dict[str, Any]] = {}
+    unbound_count = 0
+    for row in sources_rows:
+        if not row.get("channel_id"):
+            unbound_count += 1
+        grp = _source_group(row)
+        entry = groups.setdefault(
+            grp["key"],
+            {
+                "key": grp["key"],
+                "label": grp["label"],
+                "origin": grp["origin"],
+                "source_count": 0,
+                "enabled_count": 0,
+                "preferred_count": 0,
+                "channel_ids": set(),
+                "has_seed": False,
+                "latest_created_at": None,
+            },
+        )
+        entry["source_count"] += 1
+        if row.get("enabled", True):
+            entry["enabled_count"] += 1
+        if row.get("source_id") in preferred_ids:
+            entry["preferred_count"] += 1
+        if row.get("channel_id"):
+            entry["channel_ids"].add(row["channel_id"])
+        if row.get("origin") == "seed":
+            entry["has_seed"] = True
+        created_at = row.get("created_at")
+        if isinstance(created_at, datetime) and (
+            entry["latest_created_at"] is None or created_at > entry["latest_created_at"]
+        ):
+            entry["latest_created_at"] = created_at
+
+    batch_rows = [
+        {
+            "key": item["key"],
+            "label": item["label"],
+            "origin": item["origin"],
+            "source_count": item["source_count"],
+            "enabled_count": item["enabled_count"],
+            "preferred_count": item["preferred_count"],
+            "channel_count": len(item["channel_ids"]),
+            "deletable": not item["has_seed"],
+            "latest_created_at": item["latest_created_at"],
+        }
+        for item in groups.values()
+    ]
+    batch_rows.sort(key=lambda item: (-item["preferred_count"], -item["source_count"], item["label"]))
+
+    catchup_batches: dict[str, dict[str, Any]] = {}
+    catchup_enabled = 0
+    catchup_expired = 0
+    for ch in channels:
+        cu = ch.get("catchup")
+        if not isinstance(cu, dict) or not cu.get("enabled"):
+            continue
+        catchup_enabled += 1
+        expired = cu.get("health") == "auth_expired"
+        if expired:
+            catchup_expired += 1
+        bname = (cu.get("batch_name") or "").strip() or "手动/未命名回放源"
+        b = catchup_batches.setdefault(
+            bname,
+            {
+                "batch_name": bname,
+                "channel_count": 0,
+                "expired_count": 0,
+                "days": int(cu.get("days") or 7),
+                "mode": cu.get("mode") or "default",
+                "auth_updated_at": None,
+            },
+        )
+        b["channel_count"] += 1
+        if expired:
+            b["expired_count"] += 1
+        ts = cu.get("auth_updated_at")
+        if isinstance(ts, datetime) and (b["auth_updated_at"] is None or ts > b["auth_updated_at"]):
+            b["auth_updated_at"] = ts
+
+    latest_sync = database.channels.find_one(sort=[("updated_at", -1)])
+    return serialize(
+        {
+            "batches": batch_rows,
+            "total_sources": len(sources_rows),
+            "total_channels": len(channels),
+            "unbound_count": unbound_count,
+            "last_sync_at": (latest_sync or {}).get("updated_at"),
+            "catchup_summary": {
+                "channels_enabled": catchup_enabled,
+                "channels_auth_expired": catchup_expired,
+                "batches": sorted(
+                    catchup_batches.values(),
+                    key=lambda item: (-item["channel_count"], item["batch_name"]),
+                ),
+            },
+        }
+    )
+
+
+@app.post("/api/sources/batches/preferred")
+def set_batch_preferred(payload: SourceBatchAction) -> dict:
+    """Promote sources from a batch to locked preferred on every covered channel."""
+    rows = list(database.sources.find(source_group_query(payload.batch_key)))
+    if not rows:
+        raise HTTPException(status_code=404, detail="未找到该来源批次")
+    by_channel: dict[str, list[dict]] = {}
+    for row in rows:
+        cid = row.get("channel_id")
+        if cid and row.get("enabled", True):
+            by_channel.setdefault(cid, []).append(row)
+    updated = 0
+    for cid, candidates in by_channel.items():
+        chosen = ordered_sources(candidates)[0]
+        try:
+            store.set_preferred(database, cid, chosen["source_id"])
+            updated += 1
+        except KeyError:
+            continue
+    return {"batch_key": payload.batch_key, "updated_channels": updated}
+
+
+@app.post("/api/sources/batches/toggle")
+def toggle_source_batch(payload: SourceBatchToggle) -> dict:
+    """Enable or disable all sources in a batch and refresh channel mirrors."""
+    query = source_group_query(payload.batch_key)
+    rows = list(database.sources.find(query, {"channel_id": 1}))
+    if not rows:
+        raise HTTPException(status_code=404, detail="未找到该来源批次")
+    now = datetime.now(UTC)
+    res = database.sources.update_many(
+        query,
+        {"$set": {"enabled": payload.enabled, "updated_at": now}},
+    )
+    affected = {row["channel_id"] for row in rows if row.get("channel_id")}
+    for cid in affected:
+        ch = database.channels.find_one({"channel_id": cid})
+        if ch:
+            store.sync_channel_mirror(database, ch)
+    return {
+        "batch_key": payload.batch_key,
+        "enabled": payload.enabled,
+        "modified": res.modified_count,
+        "affected_channels": len(affected),
+    }
+
+
+@app.post("/api/sources/batches/delete")
+def delete_source_batch(payload: SourceBatchAction) -> dict:
+    """Delete an entire non-seed source batch and promote remaining fallbacks cleanly."""
+    query = source_group_query(payload.batch_key)
+    rows = list(database.sources.find(query, {"source_id": 1, "channel_id": 1, "origin": 1}))
+    if not rows:
+        raise HTTPException(status_code=404, detail="未找到该来源批次")
+    if any(row.get("origin") == "seed" for row in rows):
+        raise HTTPException(status_code=409, detail="内置同步（IPTV-API）批次不可整批删除，请改用整批禁用")
+    deleted_ids = {row["source_id"] for row in rows}
+    affected = {row["channel_id"] for row in rows if row.get("channel_id")}
+    res = database.sources.delete_many(query)
+    for cid in affected:
+        ch = database.channels.find_one({"channel_id": cid})
+        if not ch:
+            continue
+        remaining = store.ordered_for_channel(database, cid)
+        if ch.get("preferred_source_id") in deleted_ids or ch.get("active_source_id") in deleted_ids:
+            if remaining:
+                database.channels.update_one(
+                    {"channel_id": cid},
+                    {
+                        "$set": {
+                            "preferred_source_id": remaining[0]["source_id"],
+                            "active_source_id": remaining[0]["source_id"],
+                            "active_state": "primary",
+                            "updated_at": datetime.now(UTC),
+                        }
+                    },
+                )
+            else:
+                database.channels.update_one(
+                    {"channel_id": cid},
+                    {"$unset": {"preferred_source_id": "", "active_source_id": ""}},
+                )
+        store.sync_channel_mirror(database, database.channels.find_one({"channel_id": cid}))
+    return {
+        "batch_key": payload.batch_key,
+        "deleted": res.deleted_count,
+        "affected_channels": len(affected),
+    }
+
+
+@app.post("/api/sources/catchup/clear")
+def clear_sources_catchup(payload: CatchupClearRequest) -> dict:
+    """Clear catchup bindings for a named catchup batch or specified channels without touching live sources."""
+    query: dict[str, Any] = {"catchup.enabled": True}
+    if payload.channel_ids:
+        query["channel_id"] = {"$in": list(payload.channel_ids)}
+    elif payload.batch_name:
+        if payload.batch_name == "手动/未命名回放源":
+            query["$or"] = [
+                {"catchup.batch_name": None},
+                {"catchup.batch_name": ""},
+                {"catchup.batch_name": {"$exists": False}},
+            ]
+        else:
+            query["catchup.batch_name"] = payload.batch_name
+    res = database.channels.update_many(
+        query,
+        {"$unset": {"catchup": ""}, "$set": {"updated_at": datetime.now(UTC)}},
+    )
+    return {"cleared": res.modified_count, "batch_name": payload.batch_name}
 
 
 @app.patch("/api/sources/{source_id}")
@@ -985,26 +1240,21 @@ def reorder_sources(payload: SourceReorder) -> dict:
 
 @app.post("/api/sources/import")
 def import_sources(payload: SourceImportRequest) -> dict:
-    """Import an M3U as backup live sources or catchup-only templates; never replaces a channel's primary."""
+    """Import an M3U/TXT file or URL as backup live, preferred live, new channels, or catchup-only templates."""
     match = tuple(payload.match)
     try:
+        kwargs = {
+            "source": payload.source,
+            "content": payload.content,
+            "filename": payload.filename,
+            "batch_name": payload.batch_name,
+            "match": match,
+            "import_mode": payload.import_mode,
+            "create_missing_channels": payload.create_missing_channels,
+        }
         if payload.dry_run:
-            return serialize(
-                preview_import(
-                    database,
-                    source=payload.source,
-                    match=match,
-                    import_mode=payload.import_mode,
-                )
-            )
-        return serialize(
-            apply_import(
-                database,
-                source=payload.source,
-                match=match,
-                import_mode=payload.import_mode,
-            )
-        )
+            return serialize(preview_import(database, **kwargs))
+        return serialize(apply_import(database, **kwargs))
     except FileNotFoundError as exc:
         raise HTTPException(status_code=422, detail=f"无法读取 M3U：{redact_urls_in_text(str(exc))}") from exc
     except OSError as exc:
@@ -1733,13 +1983,14 @@ def preview_subscription(payload: SubscriptionCreate):
 @app.get("/api/library/{kind}")
 def library_page(kind: str, limit: int = Query(50, ge=1, le=100), cursor: str | None = None,
                  q: str = Query("", max_length=200), channel: str | None = Query(None, max_length=200),
-                 status: str | None = Query(None, max_length=40), first: datetime | None = Query(None, alias="from"),
+                 status: str | None = Query(None, max_length=40), group: str | None = Query(None, max_length=120),
+                 first: datetime | None = Query(None, alias="from"),
                  last: datetime | None = Query(None, alias="to"), order: Literal["asc", "desc"] = "desc"):
     from iptv_pilot.web.pagination import page
 
     if any(value is not None and value.tzinfo is None for value in (first, last)) or (first and last and first >= last):
         raise HTTPException(422, "日期范围须包含时区，且结束时间晚于开始时间")
-    result = page(database, kind, limit=limit, cursor=cursor, q=q, channel=channel, status=status, first=first, last=last, order=order)
+    result = page(database, kind, limit=limit, cursor=cursor, q=q, channel=channel, status=status, group=group, first=first, last=last, order=order)
     rows = result["items"]
     if kind == "channels":
         counts = {r["_id"]: r["n"] for r in database.sources.aggregate([

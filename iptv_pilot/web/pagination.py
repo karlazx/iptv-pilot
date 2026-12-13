@@ -20,7 +20,7 @@ SPECS = {
 }
 
 
-def page(database, kind, *, limit=50, cursor=None, q="", channel=None, status=None, first=None, last=None, order="desc"):
+def page(database, kind, *, limit=50, cursor=None, q="", channel=None, status=None, group=None, first=None, last=None, order="desc"):
     if kind not in SPECS:
         raise HTTPException(404, "未知列表")
     collection, field, search = SPECS[kind]
@@ -32,6 +32,14 @@ def page(database, kind, *, limit=50, cursor=None, q="", channel=None, status=No
             query["$or"] += [{"saved_channel."+key: pattern} for key in ("name", "name_override")]
     if channel:
         query["channel_id"] = None if channel == "__unbound__" and kind == "sources" else channel
+    if group and kind == "sources":
+        from iptv_pilot.sources.models import source_group_query
+
+        group_filter = source_group_query(group)
+        if "$or" in query and "$or" in group_filter:
+            query = {"$and": [query, group_filter]}
+        else:
+            query.update(group_filter)
     if status:
         if kind in {"subscriptions", "sources", "channels"}:
             if status not in {"enabled", "disabled"}:

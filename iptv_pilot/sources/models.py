@@ -177,6 +177,71 @@ def mirror_candidates(sources: list[dict]) -> list[str]:
     return list(dict.fromkeys(row["url"] for row in ordered_sources(sources) if row.get("url")))
 
 
+def source_group(row: dict) -> dict[str, str]:
+    """Derive a stable batch/provider group for a source document."""
+    provider = (row.get("provider") or "").strip()
+    origin = row.get("origin") or "custom"
+    kind = row.get("kind") or ""
+    if provider:
+        key, label = ("iptv-api", "IPTV-API 同步") if provider.lower() == "iptv-api" else (provider, provider)
+    elif origin == "seed":
+        key, label = "iptv-api", "IPTV-API 同步"
+    elif kind == "udpxy":
+        key, label = "bridge", "官方组播桥接"
+    elif origin == "import":
+        key, label = "import", "M3U 导入"
+    elif origin == "migration":
+        key, label = "legacy-m3u", "历史 M3U 源"
+    else:
+        key, label = origin, "用户自定义"
+    return {"key": key, "label": label, "origin": origin}
+
+
+def source_group_query(group_key: str) -> dict[str, Any]:
+    """Build a MongoDB filter matching all sources belonging to ``group_key``."""
+    key = (group_key or "").strip()
+    if key == "iptv-api":
+        return {
+            "$or": [
+                {"provider": {"$regex": "^iptv-api$", "$options": "i"}},
+                {"origin": "seed", "provider": {"$in": [None, ""]}},
+            ]
+        }
+    if key == "bridge":
+        return {
+            "$or": [
+                {"provider": "bridge"},
+                {"kind": "udpxy", "provider": {"$in": [None, ""]}, "origin": {"$ne": "seed"}},
+            ]
+        }
+    if key == "import":
+        return {
+            "$or": [
+                {"provider": "import"},
+                {"origin": "import", "provider": {"$in": [None, ""]}},
+            ]
+        }
+    if key == "legacy-m3u":
+        return {
+            "$or": [
+                {"provider": "legacy-m3u"},
+                {"origin": "migration", "provider": {"$in": [None, ""]}},
+            ]
+        }
+    if key == "custom":
+        return {
+            "$or": [
+                {"provider": "custom"},
+                {
+                    "origin": {"$in": ["custom", None, ""]},
+                    "provider": {"$in": [None, ""]},
+                    "kind": {"$ne": "udpxy"},
+                },
+            ]
+        }
+    return {"provider": key}
+
+
 def source_public(row: dict) -> dict:
     """Shape a source document for the management UI."""
     from iptv_pilot.sources.catchup import redact_stream_url, redact_urls_in_text
