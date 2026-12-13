@@ -107,6 +107,37 @@ async function renderStatus() {
   fillEvents(view, eventPage.items);
   bindLibrary("push-events", eventPage);
   fillNormalizer(view, status.normalizer_pool);
+  const cu = status.catchup || {};
+  const cuBadge = $("[data-field='catchup-badge']", view);
+  if (cuBadge) {
+    if (!cu.enabled) {
+      cuBadge.textContent = "已关闭";
+    } else if ((cu.channels_auth_expired || 0) > 0) {
+      cuBadge.classList.add("danger");
+      cuBadge.textContent = `鉴权失效 ${cu.channels_auth_expired} 个`;
+    } else {
+      cuBadge.classList.add("success");
+      cuBadge.textContent = "正常";
+    }
+  }
+  fillText(
+    view,
+    "catchup-channels",
+    `${cu.channels_enabled ?? 0} 个${(cu.channels_auth_expired || 0) > 0 ? `（失效 ${cu.channels_auth_expired} 个）` : ""}`,
+  );
+  fillText(
+    view,
+    "catchup-queue",
+    `排队 ${cu.queued ?? 0} · 下载中 ${cu.running ?? 0} · 失败 ${cu.failed ?? 0}`,
+  );
+  const speedInfo = cu.last_speed_mbps != null
+    ? ` · ${cu.last_speed_mbps} MB/s${cu.last_realtime_x ? ` (${cu.last_realtime_x}×)` : ""}`
+    : "";
+  fillText(
+    view,
+    "catchup-last",
+    cu.last_completed_at ? `${formatDateTime(cu.last_completed_at)}${speedInfo}` : "暂无",
+  );
   fillText(view, "health-time", formatDateTime(health.time));
   fillText(view, "latest-summary", formatDateTime(status.latest_summary_at));
 }

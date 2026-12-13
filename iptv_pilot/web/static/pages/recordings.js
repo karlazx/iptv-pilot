@@ -41,9 +41,17 @@ async function renderRecordings() {
       const playable = Boolean(row.file_path) && !["queued", "recording", "failed"].includes(row.status);
       const node = cloneTemplate(view, "recording-row");
       setCol(node, "title", row.program_title);
-      setCol(node, "meta", `${row.channel_id}${row.manual ? " · 手工" : ""}${row.epg_time_suspect ? " · EPG时间存疑" : ""}`);
+      setCol(node, "meta", `${row.channel_id}${row.capture_mode === "catchup" ? " · 回放极速采集" : ""}${row.manual ? " · 手工" : ""}${row.epg_time_suspect ? " · EPG时间存疑" : ""}`);
       setCol(node, "time", formatDateTime(row.start_time));
       const status = $("[data-col='status']", node);
+      if (row.capture_mode === "catchup") {
+        const stats = row.catchup_stats;
+        const prog = row.catchup_progress;
+        const tip = stats
+          ? `回放采集完成：${stats.segments_ok}/${stats.segments_total} 片 · ${stats.speed_mbps} MB/s · ${stats.realtime_x}x`
+          : (prog ? `回放下载进度：${prog.downloaded_segments}/${prog.total_segments} 片` : "回放极速采集模式");
+        status.append(markBadge("回放", "info", tip), " ");
+      }
       if (row.partial) {
         const partsCount = Number(row.parts_count || (Array.isArray(row.recording_parts) ? row.recording_parts.length : 0));
         const headMiss = Number(row.missing_head_seconds || 0);

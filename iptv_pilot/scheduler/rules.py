@@ -36,7 +36,11 @@ def resolve_windows(rows):
         if row.get("status") != "recording":
             row.update(scheduled_start=row["requested_start"], scheduled_end=row["requested_end"], padding_trimmed=False)
     for index, later in enumerate(rows):
+        if later.get("capture_mode") == "catchup":
+            continue
         for earlier in rows[:index]:
+            if earlier.get("capture_mode") == "catchup":
+                continue
             if earlier["channel_id"] != later["channel_id"] or earlier["scheduled_end"] <= later["scheduled_start"]:
                 continue
             if earlier["end_time"] > later["start_time"] or earlier.get("status") == "recording":

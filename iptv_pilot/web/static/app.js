@@ -10,6 +10,7 @@ const appState = {
   liveVisibilityHandler: null,
   liveResumeOnVisible: false,
   liveConnectTimer: null,
+  catchupHls: null,
   bufferProfileCache: null,
 };
 
@@ -188,6 +189,10 @@ function closeModal() {
     appState.recordingHls.destroy();
     appState.recordingHls = null;
   }
+  if (appState.catchupHls) {
+    appState.catchupHls.destroy();
+    appState.catchupHls = null;
+  }
   appState.liveResumeOnVisible = false;
   const video = $("#modal video");
   if (video) {
@@ -205,7 +210,7 @@ function loading() {
 }
 
 const pageDocuments = new Map();
-const PAGE_VERSION = "4";
+const PAGE_VERSION = "5";
 
 async function mountPage(name) {
   let parsed = pageDocuments.get(name);
@@ -330,7 +335,7 @@ function fillLibraryForm(kind, page) {
 
 async function openSubscriptionForm(existing = null, preset = {}) {
   const channels = await loadChannels();
-  const value = { asr_enabled: true, live_asr_enabled: true, asr_model: "small", llm_enabled: true, push_enabled: true, auto_bookmark: false, post_roll_seconds: 180, enabled: true, ...preset, ...(existing || {}) };
+  const value = { asr_enabled: true, live_asr_enabled: true, asr_model: "small", llm_enabled: true, push_enabled: true, auto_bookmark: false, post_roll_seconds: 180, capture_policy: "prefer_catchup", enabled: true, ...preset, ...(existing || {}) };
   const type = value.match_type || "keyword";
   const weekdays = value.time_rule?.weekdays
     || (value.time_rule?.weekday === undefined || value.time_rule?.weekday === null ? [] : [value.time_rule.weekday]);
@@ -351,6 +356,7 @@ async function openSubscriptionForm(existing = null, preset = {}) {
       </div>
       <label class="field"><span>ASR 模型</span><select class="select" name="asr_model">${["tiny","base","small","medium"].map(model => `<option ${value.asr_model === model ? "selected" : ""}>${model}</option>`).join("")}</select></label>
       <label class="field"><span>录制缓冲（片尾）</span><select class="select" name="post_roll_seconds">${[["60","1 分钟"],["180","3 分钟（默认）"],["300","5 分钟"],["600","10 分钟"]].map(([sec, label]) => `<option value="${sec}" ${Number(value.post_roll_seconds || 180) === Number(sec) ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+      <label class="field"><span>采集策略</span><select class="select" name="capture_policy"><option value="prefer_catchup" ${(value.capture_policy || "prefer_catchup") === "prefer_catchup" ? "selected" : ""}>优先回放极速采集（默认）</option><option value="live_only" ${value.capture_policy === "live_only" ? "selected" : ""}>仅实时直播录制</option></select></label>
       <div class="field"><span>自动处理</span><div class="checks"><label class="check"><input type="checkbox" name="asr_enabled" ${value.asr_enabled ? "checked" : ""}>转写</label><label class="check"><input type="checkbox" name="live_asr_enabled" ${value.live_asr_enabled ? "checked" : ""}>录制时转写</label><label class="check"><input type="checkbox" name="llm_enabled" ${value.llm_enabled ? "checked" : ""}>摘要</label><label class="check"><input type="checkbox" name="push_enabled" ${value.push_enabled ? "checked" : ""}>邮件</label><label class="check"><input type="checkbox" name="auto_bookmark" ${value.auto_bookmark ? "checked" : ""}>自动收藏摘要</label></div></div>
       <div class="wide" id="subscription-preview"></div><div class="modal-actions wide"><button class="button secondary" type="button" id="preview-subscription">预览未来 7 天</button><button class="button secondary" data-close-modal type="button">取消</button><button class="button" type="submit">${existing ? "保存修改" : "创建订阅"}</button></div>
     </form>`);
@@ -382,6 +388,7 @@ async function openSubscriptionForm(existing = null, preset = {}) {
       asr_enabled: data.has("asr_enabled"), live_asr_enabled: data.has("live_asr_enabled"), asr_model: data.get("asr_model"),
       llm_enabled: data.has("llm_enabled"), push_enabled: data.has("push_enabled"),
       auto_bookmark: data.has("auto_bookmark"), post_roll_seconds: Number(data.get("post_roll_seconds")),
+      capture_policy: data.get("capture_policy") || "prefer_catchup",
       enabled: existing ? Boolean(existing.enabled) : true,
     };
     return body;
@@ -569,6 +576,10 @@ async function openPlayer(recordingId, title, startSeconds = 0, partId = null) {
   if (appState.recordingHls) {
     appState.recordingHls.destroy();
     appState.recordingHls = null;
+  }
+  if (appState.catchupHls) {
+    appState.catchupHls.destroy();
+    appState.catchupHls = null;
   }
   const mediaBase = `/api/recordings/${encodeURIComponent(recordingId)}${partId ? `/parts/${encodeURIComponent(partId)}` : ""}`;
   const preparingHint = hlsVod
@@ -933,6 +944,187 @@ function openLivePlayer(channelId, title) {
   connect();
 }
 
+async function enqueueCatchupRecording(channelId, startTime, endTime, title, triggerButton = null) {
+  if (triggerButton) triggerButton.disabled = true;
+  try {
+    const res = await api("/api/catchup/recordings", {
+      method: "POST",
+      body: {
+        channel_id: channelId,
+        start_time: startTime,
+        end_time: endTime,
+        program_title: title || "",
+        asr_enabled: true,
+        llm_enabled: true,
+        push_enabled: false,
+      },
+    });
+    if (res.deduplicated) {
+      toast("该时段已存在录制任务，可直接查看进度");
+    } else {
+      toast("已加入回放极速采集队列，完成后将自动转写与摘要");
+    }
+    return res;
+  } catch (error) {
+    toast(error.message, "error");
+    return null;
+  } finally {
+    if (triggerButton) triggerButton.disabled = false;
+  }
+}
+
+async function openCatchupPlayer(channelId, startTime, endTime, title = "") {
+  if (!channelId || !startTime || !endTime) return toast("缺少回放时间段信息", "error");
+  if (appState.catchupHls) {
+    appState.catchupHls.destroy();
+    appState.catchupHls = null;
+  }
+  const displayTitle = title || `${channelName(channelId)} 回放`;
+  openModal(`在线回看 · ${displayTitle}`, `<div class="video-shell">
+    <video id="catchup-player" controls preload="metadata" playsinline></video>
+    <div class="video-preparing" id="catchup-preparing"><span class="spinner"></span><strong>正在连接回放流</strong><small>免落盘在线回看，通过同源签名代理播放。</small></div>
+  </div>
+  <div class="playback-toolbar">
+    <button class="button small secondary" id="catchup-seek-back" type="button">−10 秒</button>
+    <label class="speed-control"><span>播放速度</span><select class="select" id="catchup-playback-rate"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label>
+    <button class="button small secondary" id="catchup-seek-forward" type="button">+10 秒</button>
+    <span class="playback-time" id="catchup-time">00:00 / --:--</span>
+  </div>
+  <div class="live-note">时段：${esc(formatDateTime(startTime))} — ${esc(formatTime(endTime))} · 拖动进度条可直接跳转，不占用 NAS 磁盘。</div>
+  <div class="modal-actions">
+    <button class="button" id="catchup-download-summary" type="button">⚡ 秒下转写摘要</button>
+    <button class="button secondary" data-close-modal type="button">关闭</button>
+  </div>`, true);
+
+  const video = $("#catchup-player");
+  const preparing = $("#catchup-preparing");
+  const timeLabel = $("#catchup-time");
+  const clock = value => {
+    if (!Number.isFinite(value)) return "--:--";
+    const s = Math.max(0, Math.floor(value));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = s % 60;
+    return h > 0
+      ? `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`
+      : `${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+  };
+  const updateTime = () => { timeLabel.textContent = `${clock(video.currentTime)} / ${clock(video.duration)}`; };
+  video.addEventListener("timeupdate", updateTime);
+  video.addEventListener("loadedmetadata", () => { updateTime(); preparing.hidden = true; });
+  video.addEventListener("canplay", () => { preparing.hidden = true; });
+  $("#catchup-seek-back").addEventListener("click", () => { video.currentTime = Math.max(0, video.currentTime - 10); });
+  $("#catchup-seek-forward").addEventListener("click", () => {
+    video.currentTime = Math.min(Number.isFinite(video.duration) ? video.duration : video.currentTime + 10, video.currentTime + 10);
+  });
+  $("#catchup-playback-rate").addEventListener("change", event => { video.playbackRate = Number(event.currentTarget.value); });
+  $("#catchup-download-summary").addEventListener("click", async event => {
+    await enqueueCatchupRecording(channelId, startTime, endTime, title, event.currentTarget);
+  });
+
+  try {
+    const query = new URLSearchParams({ channel_id: channelId, start_time: startTime, end_time: endTime });
+    const data = await api(`/api/catchup/play?${query}`);
+    const proxyUrl = data.proxy_url;
+    if (window.Hls?.isSupported()) {
+      const hls = new window.Hls({
+        enableWorker: true,
+        lowLatencyMode: false,
+        startPosition: 0,
+        maxBufferLength: 30,
+        maxMaxBufferLength: 60,
+        backBufferLength: 30,
+        xhrSetup(xhr) {
+          const token = sessionStorage.getItem("iptv_api_token");
+          if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+        },
+      });
+      appState.catchupHls = hls;
+      hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+        preparing.hidden = true;
+        video.play().catch(() => {});
+      });
+      hls.on(window.Hls.Events.ERROR, (_event, info) => {
+        if (!info.fatal) return;
+        if (info.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
+          preparing.hidden = false;
+          preparing.innerHTML = '<strong>回放流加载失败</strong><small>可能是回放鉴权已过期或上游分片不可用，请检查直播源页回放签名。</small>';
+        } else if (info.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
+          hls.recoverMediaError();
+        }
+      });
+      hls.loadSource(proxyUrl);
+      hls.attachMedia(video);
+    } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
+      video.src = proxyUrl;
+      video.load();
+    } else {
+      preparing.hidden = false;
+      preparing.innerHTML = '<strong>浏览器不支持 HLS 回看</strong><small>可使用“⚡ 秒下转写摘要”落盘后再播。</small>';
+    }
+  } catch (error) {
+    preparing.hidden = false;
+    preparing.innerHTML = `<strong>无法打开在线回看</strong><small>${esc(error.message)}</small>`;
+  }
+}
+
+function openCustomCatchupModal(channels, defaultChannelId = null) {
+  const catchupChannels = channels.filter(c => c.catchup?.enabled);
+  const options = catchupChannels.length ? catchupChannels : channels;
+  const now = new Date();
+  const endDefault = new Date(now.getTime() - 10 * 60000);
+  const startDefault = new Date(endDefault.getTime() - 30 * 60000);
+  const fmtTime = d => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const selectedId = (defaultChannelId && options.some(c => c.channel_id === defaultChannelId))
+    ? defaultChannelId
+    : (options[0]?.channel_id || "");
+
+  openModal("自定义历史回放 / 提取", `<form id="custom-catchup-form" class="form-grid">
+    ${!catchupChannels.length ? '<div class="notice warning wide">当前尚未有频道绑定回放源，请先到「直播源管理 → 导入 M3U / 回放源」绑定。</div>' : ""}
+    <label class="field wide"><span>频道</span><select class="select" name="channel_id" required>${channelOptions(options, selectedId, false)}</select></label>
+    <label class="field"><span>日期</span><input class="input" type="date" name="date" required value="${localDateValue(startDefault)}"></label>
+    <label class="field"><span>开始时间</span><input class="input" type="time" name="start_hm" required value="${fmtTime(startDefault)}"></label>
+    <label class="field"><span>结束时间</span><input class="input" type="time" name="end_hm" required value="${fmtTime(endDefault)}"></label>
+    <label class="field wide"><span>自定义标题（可选）</span><input class="input" name="program_title" maxlength="200" placeholder="留空自动生成，如：CCTV-1 回放 19:00–19:30"></label>
+    <p class="form-hint wide">无 EPG 或跨节目边界时可直接指定历史时段（单次最长 6 小时，须在频道回放天数窗口内）。</p>
+    <div class="modal-actions wide">
+      <button class="button secondary" data-close-modal type="button">取消</button>
+      <button class="button secondary" type="button" id="custom-catchup-play">▶ 在线回看</button>
+      <button class="button" type="submit">⚡ 秒下转写摘要</button>
+    </div>
+  </form>`);
+
+  const resolveRange = () => {
+    const form = $("#custom-catchup-form");
+    const data = new FormData(form);
+    const chId = data.get("channel_id");
+    const day = data.get("date");
+    const startHm = data.get("start_hm");
+    const endHm = data.get("end_hm");
+    const title = (data.get("program_title") || "").trim();
+    const start = new Date(`${day}T${startHm}:00`);
+    let end = new Date(`${day}T${endHm}:00`);
+    if (end <= start) end = new Date(end.getTime() + 24 * 3600 * 1000);
+    return { chId, startIso: start.toISOString(), endIso: end.toISOString(), title };
+  };
+
+  $("#custom-catchup-play").addEventListener("click", () => {
+    const { chId, startIso, endIso, title } = resolveRange();
+    closeModal();
+    openCatchupPlayer(chId, startIso, endIso, title || `${channelName(chId)} 自定义回放`);
+  });
+
+  $("#custom-catchup-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const { chId, startIso, endIso, title } = resolveRange();
+    const res = await enqueueCatchupRecording(chId, startIso, endIso, title);
+    if (res) {
+      closeModal();
+      renderRoute();
+    }
+  });
+}
+
 async function openSummaryDetail(summaryId) {
   openModal("摘要详情", '<div class="page-loading"><span class="spinner"></span></div>', true);
   try {
@@ -1053,6 +1245,7 @@ async function openChannelDetail(channelId) {
         <div><dt>分类</dt><dd>${esc(row.category)}</dd></div>
         <div><dt>EPG 匹配</dt><dd>${detail.epg?.matched ? `<span class="badge success">已匹配 · ${detail.epg.program_count} 条节目</span>` : '<span class="badge">未匹配</span>'}</dd></div>
         <div><dt>线路数</dt><dd>${streams.length} 条</dd></div>
+        <div><dt>回放能力</dt><dd>${row.catchup?.enabled ? (row.catchup.health === "auth_expired" ? '<span class="badge danger">鉴权失效</span>' : `<span class="badge success">${esc(row.catchup.days || 7)} 天 (${esc(row.catchup.mode || "default")})</span>`) : '<span class="badge">未配置</span>'}</dd></div>
       </dl>
       <section class="detail-section"><h3>直播线路</h3>
         <div class="button-row" style="margin-bottom:8px"><button class="button small secondary" type="button" data-detail-add-source>＋ 新增线路</button></div>
@@ -1130,7 +1323,7 @@ async function handleSourceActions(event, rows, channels) {
   const toggle = event.target.closest("[data-source-toggle]");
   const edit = event.target.closest("[data-source-edit]");
   const del = event.target.closest("[data-source-delete]");
-  if (test) return testSourceUrl(test.dataset.sourceTest, test.dataset.sourceName);
+  if (test) return testSourceUrl(test.dataset.sourceTest, test.dataset.sourceName, test.dataset.sourceId || null);
   if (preferred) {
     if (!confirm("设为该频道的首选源后，它会锁定并排在第一位。确定继续？")) return;
     try {
@@ -1195,8 +1388,14 @@ function openSourceForm(channels, existing = null) {
 }
 
 function openImportForm() {
-  openModal("导入备用 M3U", `<form id="import-form" class="form-grid">
-    <label class="field wide"><span>M3U 地址或容器内文件路径</span><input class="input" name="source" required placeholder="https://... 或 /data/m3u/backup.m3u"></label>
+  openModal("导入 M3U / 回放源", `<form id="import-form" class="form-grid">
+    <label class="field wide"><span>M3U 地址或容器内文件路径</span><input class="input" name="source" required placeholder="https://... 或 /data/m3u/catchup.m3u"></label>
+    <label class="field wide"><span>导入模式</span>
+      <select class="select" name="import_mode">
+        <option value="catchup_only">仅绑定回放源模板（catchup_only，零侵入既有直播源）</option>
+        <option value="backup_live">导入备用直播源（保留锁定首选，同时自动绑定回放属性）</option>
+      </select>
+    </label>
     <label class="field wide"><span>匹配方式</span>
       <div class="inline-checks">
         <label><input type="checkbox" name="match" value="tvg_id" checked> tvg-id</label>
@@ -1204,16 +1403,25 @@ function openImportForm() {
         <label><input type="checkbox" name="match" value="normalized_name" checked> 归一化名称</label>
       </div>
     </label>
-    <p class="form-hint wide">导入只会新增备用源，不会替换任何首选源。先预览，确认后再写入。</p>
+    <p class="form-hint wide">两种模式均不会替换频道已锁定的首选直播源；URL 中的鉴权参数在预览和界面中自动脱敏。先预览，确认后再写入。</p>
     <div id="import-preview" class="wide"></div>
     <div class="modal-actions wide"><button class="button secondary" data-close-modal type="button">取消</button><button class="button" type="button" id="import-preview-btn">预览</button><button class="button secondary" type="button" id="import-apply-btn" disabled>确认导入</button></div>
   </form>`);
   let lastSource = "";
   let lastMatch = [];
+  let lastMode = "catchup_only";
   const collect = () => ({
     source: $("#import-form [name=source]").value.trim(),
+    import_mode: $("#import-form [name=import_mode]").value,
     match: [...document.querySelectorAll("#import-form [name=match]:checked")].map(item => item.value),
   });
+  const actionBadge = row => {
+    if (row.action === "create") return '<span class="badge success">新增备用</span>';
+    if (row.action === "update_catchup") return `<span class="badge success">绑定回放 (${esc(row.catchup_days || 7)}天)</span>`;
+    if (row.action === "exists") return '<span class="badge">已存在</span>';
+    if (row.action === "no_catchup") return '<span class="badge">无回放属性</span>';
+    return '<span class="badge warning">未匹配</span>';
+  };
   $("#import-preview-btn").addEventListener("click", async () => {
     const body = collect();
     if (!body.source) return toast("请填写 M3U 地址或路径", "error");
@@ -1222,10 +1430,14 @@ function openImportForm() {
       const result = await api("/api/sources/import", { method: "POST", body: { ...body, dry_run: true } });
       lastSource = body.source;
       lastMatch = body.match;
+      lastMode = body.import_mode;
       const counts = result.counts || {};
-      $("#import-preview").innerHTML = `<div class="meta-row"><span class="badge success">可新增 ${counts.create || 0}</span><span class="badge">已存在 ${counts.exists || 0}</span><span class="badge warning">未匹配 ${counts.unbound || 0}</span></div>
-        <div class="data-table-wrap"><table class="data-table"><thead><tr><th>频道</th><th>匹配方式</th><th>线路名称</th><th>结果</th></tr></thead><tbody>${(result.rows || []).slice(0, 50).map(row => `<tr><td>${esc(row.channel_name || row.channel_id || "—")}</td><td>${esc(row.matched_by || "未匹配")}</td><td>${esc(shorten(row.name, 40))}</td><td>${row.action === "create" ? '<span class="badge success">新增备用</span>' : row.action === "exists" ? '<span class="badge">已存在</span>' : '<span class="badge warning">待绑定</span>'}</td></tr>`).join("")}</tbody></table></div>`;
-      $("#import-apply-btn").disabled = !(counts.create > 0);
+      const badges = body.import_mode === "catchup_only"
+        ? `<span class="badge success">可绑定回放 ${counts.update_catchup || 0}</span><span class="badge">已一致 ${counts.exists || 0}</span><span class="badge">无回放属性 ${counts.no_catchup || 0}</span><span class="badge warning">未匹配 ${counts.unbound || 0}</span>`
+        : `<span class="badge success">可新增 ${counts.create || 0}</span><span class="badge">已存在 ${counts.exists || 0}</span><span class="badge warning">未匹配 ${counts.unbound || 0}</span>`;
+      $("#import-preview").innerHTML = `<div class="meta-row">${badges}</div>
+        <div class="data-table-wrap"><table class="data-table"><thead><tr><th>频道</th><th>匹配方式</th><th>线路名称</th><th>结果</th></tr></thead><tbody>${(result.rows || []).slice(0, 50).map(row => `<tr><td>${esc(row.channel_name || row.channel_id || "—")}</td><td>${esc(row.matched_by || "未匹配")}</td><td>${esc(shorten(row.name, 40))}</td><td>${actionBadge(row)}</td></tr>`).join("")}</tbody></table></div>`;
+      $("#import-apply-btn").disabled = !((counts.create || 0) > 0 || (counts.update_catchup || 0) > 0);
     } catch (error) {
       $("#import-preview").innerHTML = `<p class="danger">${esc(error.message)}</p>`;
       $("#import-apply-btn").disabled = true;
@@ -1233,19 +1445,51 @@ function openImportForm() {
   });
   $("#import-apply-btn").addEventListener("click", async () => {
     try {
-      const result = await api("/api/sources/import", { method: "POST", body: { source: lastSource, match: lastMatch, dry_run: false } });
-      toast(`已导入 ${result.created || 0} 条备用线路`);
+      const result = await api("/api/sources/import", { method: "POST", body: { source: lastSource, match: lastMatch, import_mode: lastMode, dry_run: false } });
+      if (lastMode === "catchup_only") {
+        toast(`已为 ${result.catchup_updated || 0} 个频道绑定回放模板（直播源未改动）`);
+      } else {
+        toast(`已导入 ${result.created || 0} 条备用线路${result.catchup_updated ? `，同步绑定 ${result.catchup_updated} 个回放模板` : ""}`);
+      }
+      appState.channels = null;
       closeModal();
       renderRoute();
     } catch (error) { toast(error.message, "error"); }
   });
 }
 
-async function testSourceUrl(url, channelId) {
+function openCatchupAuthRefreshForm() {
+  openModal("批量刷新回放鉴权参数", `<form id="catchup-refresh-form" class="form-grid">
+    <label class="field wide"><span>方式一：粘贴一条新的示例回放 URL（推荐，自动提取敏感参数）</span><input class="input" name="sample_url" placeholder="http://.../index.m3u8?accountinfo=...&token=..."></label>
+    <label class="field"><span>方式二：参数名（可选覆盖）</span><input class="input" name="param_name" placeholder="例如：accountinfo 或 token"></label>
+    <label class="field"><span>参数新值</span><input class="input" name="param_value" type="password" autocomplete="new-password" placeholder="粘贴新的签名值"></label>
+    <p class="form-hint wide">系统将批量替换所有已绑定回放模板中的对应查询参数（保留时间占位符原样），并自动清除 <code>auth_expired</code> 失效状态。</p>
+    <div class="modal-actions wide"><button class="button secondary" data-close-modal type="button">取消</button><button class="button" type="submit">立即批量刷新</button></div>
+  </form>`);
+  $("#catchup-refresh-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const body = {
+      sample_url: (data.get("sample_url") || "").trim() || null,
+      param_name: (data.get("param_name") || "").trim() || null,
+      param_value: (data.get("param_value") || "").trim() || null,
+    };
+    try {
+      const result = await api("/api/sources/catchup/refresh-auth", { method: "POST", body });
+      toast(`已刷新 ${result.updated || 0} 个频道的回放参数（${(result.param_names || []).join(", ")}）`);
+      appState.channels = null;
+      closeModal();
+      renderRoute();
+    } catch (error) { toast(error.message, "error"); }
+  });
+}
+
+async function testSourceUrl(url, channelId, sourceId = null) {
   openModal("线路测试", '<div class="page-loading"><span class="spinner"></span><p>正在探测线路…</p></div>', true);
   $("#modal-title").textContent = `测试 · ${channelId}`;
   try {
-    const result = await api("/api/sources/test", { method: "POST", body: { url } });
+    const body = sourceId ? { source_id: sourceId } : { url };
+    const result = await api("/api/sources/test", { method: "POST", body });
     const seg = result.first_segment;
     $("#modal-body").innerHTML = `<div class="detail-stack">
       <dl class="definition-grid">

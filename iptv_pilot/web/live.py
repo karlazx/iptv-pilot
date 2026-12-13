@@ -17,6 +17,10 @@ import httpx
 class LiveProxyError(RuntimeError):
     """The upstream live stream could not be proxied safely."""
 
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
 
 @dataclass(frozen=True)
 class LiveAsset:
@@ -112,6 +116,13 @@ async def open_live_response(client: httpx.AsyncClient, url: str) -> httpx.Respo
     try:
         request = client.build_request("GET", url, headers=LIVE_HEADERS)
         response = await client.send(request, stream=True)
+        if response.status_code in {401, 403}:
+            code = response.status_code
+            await response.aclose()
+            raise LiveProxyError(
+                f"上游直播或回放鉴权失效（HTTP {code}），请刷新鉴权参数",
+                status_code=code,
+            )
         response.raise_for_status()
         content_length = int(response.headers.get("content-length", "0") or 0)
         if content_length > MAXIMUM_LIVE_ASSET_BYTES:
@@ -120,6 +131,11 @@ async def open_live_response(client: httpx.AsyncClient, url: str) -> httpx.Respo
         return response
     except LiveProxyError:
         raise
+    except httpx.HTTPStatusError as exc:
+        raise LiveProxyError(
+            f"上游直播源返回 HTTP {exc.response.status_code}",
+            status_code=exc.response.status_code,
+        ) from exc
     except (httpx.HTTPError, ValueError) as exc:
         raise LiveProxyError("上游直播源不可用") from exc
 

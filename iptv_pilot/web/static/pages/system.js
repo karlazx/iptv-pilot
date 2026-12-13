@@ -11,6 +11,7 @@ function managedPanelsHtml(managed) {
   const asr = managed.asr || {};
   const epg = managed.epg || {};
   const recordingRuntime = managed.recording_runtime || {};
+  const catchup = managed.catchup || {};
   const liveAnalysis = managed.live_analysis || {};
   const streamQuality = managed.stream_quality || {};
   const embedding = managed.embedding || {};
@@ -92,6 +93,17 @@ function managedPanelsHtml(managed) {
       managedInput("转码重试", "encode_max_retries", recordingRuntime.encode_max_retries, "number", "", "单条录像转码失败后的最大重试次数。"),
       managedInput("转码时长比例", "encode_min_duration_ratio", recordingRuntime.encode_min_duration_ratio, "number", 'step="0.01"', "压缩结果短于原片的这个比例时视为失败。"),
       managedSelect("处理积压转码", "encode_backlog", recordingRuntime.encode_backlog ? "true" : "false", [["true", "是"], ["false", "否"]], "打开后在 encoder 启动时补齐历史未标记的录像。").replace('<select class="select"', '<select class="select" data-bool="1"'),
+    ].join("")),
+    managedPanel("catchup", "回放极速采集 / Catchup", "控制 7 天历史在线回看与回放极速下载参数。并发任务数改动需重启 recorder 生效。", [
+      managedSelect("启用回放功能", "enabled", catchup.enabled !== false ? "true" : "false", [["true", "是"], ["false", "否"]], "关闭后新订阅退回实时直播录制，历史在线回看暂停。").replace('<select class="select"', '<select class="select" data-bool="1"'),
+      managedInput("节目落盘等待秒", "settle_seconds", catchup.settle_seconds, "number", 'min="0" max="1800"', "预约节目播完后再等待这么多秒启动回放下载，避免尾片未落盘。"),
+      managedInput("同时下载节目数", "job_concurrency", catchup.job_concurrency, "number", 'min="1" max="2"', "同时拉取几档回放节目（默认 1，独立于实时录制并发池）。"),
+      managedInput("单片并发连接数", "segment_concurrency", catchup.segment_concurrency, "number", 'min="4" max="32"', "单档节目并发下载的分片数（默认 16，建议 8–20）。"),
+      managedInput("默认回放时区", "default_timezone", catchup.default_timezone, "text", 'placeholder="Asia/Shanghai"', "用于渲染本地时间占位符，避免 8 小时时差。"),
+      managedInput("单分片超时秒", "segment_timeout_seconds", catchup.segment_timeout_seconds, "number", 'min="5" max="120" step="1"'),
+      managedInput("最大重试次数", "max_retries", catchup.max_retries, "number", 'min="0" max="10"'),
+      managedInput("最低分片完整率", "min_coverage_ratio", catchup.min_coverage_ratio, "number", 'min="0.5" max="1" step="0.01"', "低于该比例视为下载失败，防止残缺片进入转写。"),
+      managedInput("鉴权失效告警冷却小时", "auth_alert_cooldown_hours", catchup.auth_alert_cooldown_hours, "number", 'min="1" max="72"', "同一频道 401/403 告警冷却窗口，防止邮件轰炸。"),
     ].join("")),
     managedPanel("live_analysis", "直播分析", "下一轮直播分析读取。", [
       managedSelect("启用实时转写", "live_asr_enabled", liveAnalysis.live_asr_enabled ? "true" : "false", [["true", "是"], ["false", "否"]], "关闭后不再为正在看的直播做实时转写。").replace('<select class="select"', '<select class="select" data-bool="1"'),

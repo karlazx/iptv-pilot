@@ -223,6 +223,8 @@ body:not(.watch-enabled) [data-watch-nav] { display: none; }
 .watch-screenshots { display: flex; flex-wrap: wrap; gap: 10px; }
 .watch-screenshots .button { padding: 4px; max-width: min(45%, 220px); }
 .watch-screenshots img { display: block; width: 100%; height: auto; border-radius: 5px; }
+.date-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.program-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 
 @media (max-width: 1120px) {
   .card-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }

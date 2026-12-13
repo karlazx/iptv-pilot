@@ -125,7 +125,7 @@ async function renderSources() {
           setCol(node, "enabled", row.enabled ? "启用" : "禁用");
           setCol(node, "quality", (streamQualityLabel(row.quality) || "").replace(/^ · /, "") || "—");
           const actions = $("[data-col='actions']", node);
-          actions.append(actionButton("button small ghost", "测试", { sourceTest: row.url, sourceName: row.label || row.channel_id }));
+          actions.append(actionButton("button small ghost", "测试", { sourceTest: row.url, sourceName: row.label || row.channel_id, sourceId: row.source_id }));
           if (!row.preferred) {
             actions.append(actionButton("button small secondary", "设为首选", { sourcePreferred: row.source_id }));
             actions.append(actionButton("button small ghost", "临时使用", { sourceUse: row.source_id }));
@@ -169,6 +169,7 @@ async function renderSources() {
       const test = $("[data-source-test]", node);
       test.dataset.sourceTest = row.url;
       test.dataset.sourceName = row.label || row.channel_id || host;
+      test.dataset.sourceId = row.source_id;
       $("[data-source-delete]", node).dataset.sourceDelete = row.source_id;
       body.append(node);
     }
@@ -176,5 +177,6 @@ async function renderSources() {
   bindLibrary("sources", page);
   $("#source-new").addEventListener("click", () => openSourceForm(channels));
   $("#source-import").addEventListener("click", () => openImportForm());
+  $("#catchup-refresh-auth")?.addEventListener("click", () => openCatchupAuthRefreshForm());
   bindSourceDelegation(data.sources || [], channels);
 }

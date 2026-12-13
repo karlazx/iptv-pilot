@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from typing import Any, Callable
+from zoneinfo import ZoneInfo
 
 from iptv_pilot.settings import store
 
@@ -19,6 +20,7 @@ EMBEDDING_KEY = "embedding_config"
 MEDIA_KEY = "media_config"
 LIVE_NORMALIZE_KEY = "live_normalize"
 PUSH_RUNTIME_KEY = "push_runtime"
+CATCHUP_KEY = "catchup_config"
 
 LLM_PROVIDERS = {"mock", "ark", "openai", "custom"}
 LLM_EFFORTS = {"", "none", "minimal", "low", "medium", "high", "xhigh", "max"}
@@ -528,12 +530,58 @@ def public_push_runtime(database) -> dict[str, Any]:
     return store.publicize(load_push_runtime(database), PUSH_RUNTIME_SECRETS)
 
 
+def _catchup_defaults() -> dict[str, Any]:
+    return {
+        "enabled": store.env_bool("CATCHUP_ENABLED", True),
+        "settle_seconds": store.env_int("CATCHUP_SETTLE_SECONDS", 120),
+        "job_concurrency": store.env_int("CATCHUP_JOB_CONCURRENCY", 1),
+        "segment_concurrency": store.env_int("CATCHUP_SEGMENT_CONCURRENCY", 16),
+        "default_timezone": store.env_str("CATCHUP_DEFAULT_TIMEZONE", "Asia/Shanghai") or "Asia/Shanghai",
+        "segment_timeout_seconds": store.env_float("CATCHUP_SEGMENT_TIMEOUT_SECONDS", 20.0),
+        "max_retries": store.env_int("CATCHUP_MAX_RETRIES", 3),
+        "min_coverage_ratio": store.env_float("CATCHUP_MIN_COVERAGE_RATIO", 0.98),
+        "auth_alert_cooldown_hours": store.env_int("CATCHUP_AUTH_ALERT_COOLDOWN_HOURS", 6),
+    }
+
+
+def _catchup_normalize(value: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
+    tz = store.clean(value.get("default_timezone", base["default_timezone"])) or base["default_timezone"]
+    try:
+        ZoneInfo(tz)
+    except Exception:
+        tz = base["default_timezone"]
+    return {
+        "enabled": bool(value.get("enabled", base["enabled"])),
+        "settle_seconds": store.clamp_int(value.get("settle_seconds", base["settle_seconds"]), base["settle_seconds"], 0, 1800),
+        "job_concurrency": store.clamp_int(value.get("job_concurrency", base["job_concurrency"]), base["job_concurrency"], 1, 2),
+        "segment_concurrency": store.clamp_int(value.get("segment_concurrency", base["segment_concurrency"]), base["segment_concurrency"], 4, 32),
+        "default_timezone": tz,
+        "segment_timeout_seconds": store.clamp_float(value.get("segment_timeout_seconds", base["segment_timeout_seconds"]), base["segment_timeout_seconds"], 5.0, 120.0),
+        "max_retries": store.clamp_int(value.get("max_retries", base["max_retries"]), base["max_retries"], 0, 10),
+        "min_coverage_ratio": store.clamp_float(value.get("min_coverage_ratio", base["min_coverage_ratio"]), base["min_coverage_ratio"], 0.5, 1.0),
+        "auth_alert_cooldown_hours": store.clamp_int(value.get("auth_alert_cooldown_hours", base["auth_alert_cooldown_hours"]), base["auth_alert_cooldown_hours"], 1, 72),
+    }
+
+
+def load_catchup(database) -> dict[str, Any]:
+    return store.load_section(database, CATCHUP_KEY, _catchup_defaults, _catchup_normalize)
+
+
+def save_catchup(database, payload: dict[str, Any]) -> dict[str, Any]:
+    return store.save_section(database, CATCHUP_KEY, payload, _catchup_defaults, _catchup_normalize)
+
+
+def public_catchup_settings(database) -> dict[str, Any]:
+    return load_catchup(database)
+
+
 SECTIONS: dict[str, tuple[Callable, Callable, Callable]] = {
     "outbound_proxy": (load_outbound_proxy, save_outbound_proxy, public_outbound_proxy),
     "llm": (load_llm, save_llm, public_llm),
     "asr": (load_asr, save_asr, public_asr),
     "epg": (load_epg, save_epg, public_epg),
     "recording_runtime": (load_recording_runtime, save_recording_runtime, public_recording_runtime),
+    "catchup": (load_catchup, save_catchup, public_catchup_settings),
     "live_analysis": (load_live_analysis, save_live_analysis, public_live_analysis),
     "stream_quality": (load_stream_quality, save_stream_quality, public_stream_quality),
     "embedding": (load_embedding, save_embedding, public_embedding),
