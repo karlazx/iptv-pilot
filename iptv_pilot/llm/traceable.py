@@ -16,6 +16,58 @@ MAX_REDUCE_SCREEN_TEXT_ITEMS = 40
 MAX_REDUCE_SCREEN_TEXT_CHARS = 1500
 MAX_SCREEN_TEXT_ITEM_CHARS = 120
 _SAFE_SCREEN_TEXT_RE = re.compile(r"[^\w\u3400-\u9fff\u3000-\u303f\uff00-\uffef\s.,:;!?/%+()\-—·•'\"，。：；！？（）《》“”‘’、]")
+_QUOTE_NORM_RE = re.compile(r"[^\w\u3400-\u9fff]+")
+
+
+def _normalize_quote_text(text: str) -> str:
+    return _QUOTE_NORM_RE.sub("", text).replace("_", "").casefold()
+
+
+def _quote_matches_source(quote: str, source_text: str) -> bool:
+    cleaned = quote.strip()
+    if not cleaned or len(cleaned) > 600:
+        return False
+    norm_quote = _normalize_quote_text(cleaned)
+    if not norm_quote:
+        return False
+    if cleaned in source_text:
+        return True
+    if len(norm_quote) < 2:
+        return False
+    return norm_quote in _normalize_quote_text(source_text)
+
+
+def normalize_chapters(raw_chapters, known: dict[str, dict]) -> list[dict]:
+    """Validate and chronologically order LLM-native chapter anchors grounded in known segments."""
+    if not isinstance(raw_chapters, list):
+        return []
+    chapters: list[dict] = []
+    seen_titles: set[str] = set()
+    seen_sids: set[str] = set()
+    for item in raw_chapters:
+        if not isinstance(item, dict):
+            continue
+        title = " ".join(str(item.get("title") or "").split()).strip()
+        sid = item.get("segment_id")
+        if not title or not isinstance(sid, str) or sid not in known:
+            continue
+        title_key = _normalize_quote_text(title) or title.casefold()
+        if title_key in seen_titles or sid in seen_sids:
+            continue
+        seen_titles.add(title_key)
+        seen_sids.add(sid)
+        seg = known[sid]
+        summary_line = " ".join(str(item.get("summary") or "").split()).strip()[:120]
+        chapter = {
+            "title": title[:80],
+            **{k: seg[k] for k in ("start", "end", "part_id", "media_start", "media_end")},
+            "segment_id": sid,
+        }
+        if summary_line:
+            chapter["summary"] = summary_line
+        chapters.append(chapter)
+    chapters.sort(key=lambda c: (float(c["start"]), float(c["end"])))
+    return chapters
 
 
 def _sanitize_screen_text(raw) -> str:
@@ -186,7 +238,10 @@ def grounded(provider, segments, notes=None, *, screen_texts=None):
     segments = identify(segments)
     payload = {"segments": [{"id": s["id"], "text": s["text"]} for s in segments]}
     if notes:
-        payload["notes"] = [{k: n[k] for k in ("summary_text", "key_points", "entities")} for n in notes]
+        payload["notes"] = [
+            {k: n[k] for k in ("summary_text", "key_points", "entities", "chapters") if k in n}
+            for n in notes
+        ]
     if screen_texts:
         payload["screen_texts"] = list(screen_texts)
     raw = provider.summarize_grounded(payload) if hasattr(provider, "summarize_grounded") else provider.summarize(json.dumps(payload, ensure_ascii=False))
@@ -200,7 +255,7 @@ def grounded(provider, segments, notes=None, *, screen_texts=None):
         if type(index) is not int or not isinstance(sid, str) or not 0 <= index < len(result["key_points"]) or sid not in known:
             continue
         s = known[sid]
-        if not isinstance(quote, str) or not 0 < len(quote.strip()) <= 600 or quote.strip() not in s.get("source_text", s["text"]):
+        if not isinstance(quote, str) or not _quote_matches_source(quote, s.get("source_text", s["text"])):
             continue
         if (index, sid) in seen or sum(e["point_index"] == index for e in evidence) >= 3:
             continue
@@ -208,6 +263,9 @@ def grounded(provider, segments, notes=None, *, screen_texts=None):
         evidence.append({"point_index": index, "segment_id": sid, "quote": quote.strip(), **{k: s[k] for k in ("start", "end", "part_id", "media_start", "media_end")}})
     result["evidence"] = evidence
     result["unlocated_points"] = [i for i in range(len(result["key_points"])) if not any(e["point_index"] == i for e in evidence)]
+    native_chapters = normalize_chapters(raw.get("chapters"), known)
+    if native_chapters:
+        result["chapters"] = native_chapters
     return result
 
 
@@ -310,6 +368,10 @@ def final_summary(database, recording, transcript, provider):
         for note in part:
             for evidence in note.get("evidence", []):
                 quotes.setdefault(evidence["segment_id"], set()).add(evidence["quote"])
+            for chapter in note.get("chapters", []):
+                sid = chapter.get("segment_id")
+                if sid in known and sid not in quotes:
+                    quotes[sid] = {known[sid]["text"][:200]}
         # Quotes bound the context size while validation still uses the actual
         # canonical paragraph, never a synthetic concatenation of excerpts.
         return [{**known[sid], "text": "\n".join(sorted(texts)), "source_text": known[sid]["text"]}
@@ -341,7 +403,8 @@ def final_summary(database, recording, transcript, provider):
             _record_usage(usage_totals, provider)
         notes = reduced_notes
     result = {k: v for k, v in notes[0].items() if k not in {"_id", "recording_id", "source_ids", "created_at"}}
-    result["chapters"] = topic_chapters(result, segments)
+    if not result.get("chapters"):
+        result["chapters"] = topic_chapters(result, segments)
     result["transcript_revision"] = transcript.get("revision", 0)
     result["incomplete"] = bool(recording.get("partial"))
     if usage_totals["calls"] > 0:
@@ -352,14 +415,18 @@ def final_summary(database, recording, transcript, provider):
 
 
 def topic_chapters(summary, segments):
-    """Topic navigation anchors, never invented editorial boundary times."""
-    chapters, seen = [], set()
+    """Fallback topic navigation anchors (deduplicated per point_index), never invented boundary times."""
+    chapters, seen_points, seen_sids = [], set(), set()
     for evidence in sorted(summary.get("evidence", []), key=lambda e: e["start"]):
+        pidx = evidence.get("point_index")
         sid = evidence["segment_id"]
-        if sid in seen:
+        if pidx in seen_points or sid in seen_sids:
             continue
-        seen.add(sid)
-        title = str(summary["key_points"][evidence["point_index"]])
+        if not isinstance(pidx, int) or not 0 <= pidx < len(summary.get("key_points") or []):
+            continue
+        seen_points.add(pidx)
+        seen_sids.add(sid)
+        title = str(summary["key_points"][pidx])
         chapters.append({"title": title[:80], **{k: evidence[k] for k in (
             "segment_id", "start", "end", "part_id", "media_start", "media_end")}})
     return chapters
