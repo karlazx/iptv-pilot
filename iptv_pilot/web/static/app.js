@@ -979,6 +979,8 @@ async function openCatchupPlayer(channelId, startTime, endTime, title = "") {
     appState.catchupHls.destroy();
     appState.catchupHls = null;
   }
+  const sessionId = (appState.catchupSessionId || 0) + 1;
+  appState.catchupSessionId = sessionId;
   const displayTitle = title || `${channelName(channelId)} 回放`;
   openModal(`在线回看 · ${displayTitle}`, `<div class="video-shell">
     <video id="catchup-player" controls preload="metadata" playsinline></video>
@@ -988,6 +990,7 @@ async function openCatchupPlayer(channelId, startTime, endTime, title = "") {
     <button class="button small secondary" id="catchup-seek-back" type="button">−10 秒</button>
     <label class="speed-control"><span>播放速度</span><select class="select" id="catchup-playback-rate"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label>
     <button class="button small secondary" id="catchup-seek-forward" type="button">+10 秒</button>
+    <button class="button small secondary" id="catchup-retry" type="button" title="重新连接回放流并从当前进度续播">↻ 重试续播</button>
     <span class="playback-time" id="catchup-time">00:00 / --:--</span>
   </div>
   <div class="live-note">时段：${esc(formatDateTime(startTime))} — ${esc(formatTime(endTime))} · 拖动进度条可直接跳转，不占用 NAS 磁盘。</div>
@@ -999,6 +1002,8 @@ async function openCatchupPlayer(channelId, startTime, endTime, title = "") {
   const video = $("#catchup-player");
   const preparing = $("#catchup-preparing");
   const timeLabel = $("#catchup-time");
+  const rateSelect = $("#catchup-playback-rate");
+  const retryButton = $("#catchup-retry");
   const clock = value => {
     if (!Number.isFinite(value)) return "--:--";
     const s = Math.max(0, Math.floor(value));
@@ -1009,7 +1014,24 @@ async function openCatchupPlayer(channelId, startTime, endTime, title = "") {
       ? `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`
       : `${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
   };
-  const updateTime = () => { timeLabel.textContent = `${clock(video.currentTime)} / ${clock(video.duration)}`; };
+  let lastGoodTime = 0;
+  let lastRecoverAt = 0;
+  let autoRecoverAttempts = 0;
+  let reconnecting = false;
+  let recoveredBaselineTime = null;
+  const MAX_AUTO_RECOVER = 2;
+  const isAlive = () => appState.catchupSessionId === sessionId && video.isConnected;
+
+  const updateTime = () => {
+    if (Number.isFinite(video.currentTime) && video.currentTime > 0) {
+      lastGoodTime = video.currentTime;
+      if (recoveredBaselineTime !== null && video.currentTime - recoveredBaselineTime >= 10) {
+        autoRecoverAttempts = 0;
+        recoveredBaselineTime = null;
+      }
+    }
+    timeLabel.textContent = `${clock(video.currentTime)} / ${clock(video.duration)}`;
+  };
   video.addEventListener("timeupdate", updateTime);
   video.addEventListener("loadedmetadata", () => { updateTime(); preparing.hidden = true; });
   video.addEventListener("canplay", () => { preparing.hidden = true; });
@@ -1017,55 +1039,122 @@ async function openCatchupPlayer(channelId, startTime, endTime, title = "") {
   $("#catchup-seek-forward").addEventListener("click", () => {
     video.currentTime = Math.min(Number.isFinite(video.duration) ? video.duration : video.currentTime + 10, video.currentTime + 10);
   });
-  $("#catchup-playback-rate").addEventListener("change", event => { video.playbackRate = Number(event.currentTarget.value); });
+  rateSelect.addEventListener("change", event => { video.playbackRate = Number(event.currentTarget.value); });
   $("#catchup-download-summary").addEventListener("click", async event => {
     await enqueueCatchupRecording(channelId, startTime, endTime, title, event.currentTarget);
   });
 
-  try {
-    const query = new URLSearchParams({ channel_id: channelId, start_time: startTime, end_time: endTime });
-    const data = await api(`/api/catchup/play?${query}`);
-    const proxyUrl = data.proxy_url;
-    if (window.Hls?.isSupported()) {
-      const hls = new window.Hls({
-        enableWorker: true,
-        lowLatencyMode: false,
-        startPosition: 0,
-        maxBufferLength: 30,
-        maxMaxBufferLength: 60,
-        backBufferLength: 30,
-        xhrSetup(xhr) {
-          const token = sessionStorage.getItem("iptv_api_token");
-          if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
-        },
-      });
-      appState.catchupHls = hls;
-      hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
-        preparing.hidden = true;
-        video.play().catch(() => {});
-      });
-      hls.on(window.Hls.Events.ERROR, (_event, info) => {
-        if (!info.fatal) return;
-        if (info.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
-          preparing.hidden = false;
-          preparing.innerHTML = '<strong>回放流加载失败</strong><small>可能是回放鉴权已过期或上游分片不可用，请检查直播源页回放签名。</small>';
-        } else if (info.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
-          hls.recoverMediaError();
-        }
-      });
-      hls.loadSource(proxyUrl);
-      hls.attachMedia(video);
-    } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
-      video.src = proxyUrl;
-      video.load();
-    } else {
-      preparing.hidden = false;
-      preparing.innerHTML = '<strong>浏览器不支持 HLS 回看</strong><small>可使用“⚡ 秒下转写摘要”落盘后再播。</small>';
-    }
-  } catch (error) {
+  function showCatchupError(heading, detail) {
     preparing.hidden = false;
-    preparing.innerHTML = `<strong>无法打开在线回看</strong><small>${esc(error.message)}</small>`;
+    const resumeLabel = lastGoodTime > 1 ? `（从 ${clock(lastGoodTime)} 续播）` : "";
+    preparing.innerHTML = `<strong>${esc(heading)}</strong><small>${esc(detail)}</small>
+      <div style="margin-top:10px;"><button class="button small" id="catchup-overlay-retry" type="button">↻ 重试续播${esc(resumeLabel)}</button></div>`;
+    $("#catchup-overlay-retry")?.addEventListener("click", () => {
+      autoRecoverAttempts = 0;
+      connectCatchupStream(lastGoodTime, { isManual: true });
+    });
   }
+
+  async function connectCatchupStream(resumeSeconds = 0, { isManual = false, statusText = "" } = {}) {
+    if (!isAlive() || reconnecting) return;
+    reconnecting = true;
+    const targetRate = Number(rateSelect.value || 1) || 1;
+    const safeResume = Number.isFinite(resumeSeconds) && resumeSeconds > 0.5 ? resumeSeconds : 0;
+    preparing.hidden = false;
+    preparing.innerHTML = `<span class="spinner"></span><strong>${esc(statusText || (safeResume > 0 ? `正在重连并恢复至 ${clock(safeResume)}` : "正在连接回放流"))}</strong><small>免落盘在线回看，通过同源签名代理播放。</small>`;
+    if (appState.catchupHls) {
+      appState.catchupHls.destroy();
+      appState.catchupHls = null;
+    }
+    let localReloadUsed = false;
+    try {
+      const query = new URLSearchParams({ channel_id: channelId, start_time: startTime, end_time: endTime });
+      const data = await api(`/api/catchup/play?${query}`);
+      if (!isAlive()) return;
+      const proxyUrl = data.proxy_url;
+      if (window.Hls?.isSupported()) {
+        const hls = new window.Hls({
+          enableWorker: true,
+          lowLatencyMode: false,
+          startPosition: safeResume,
+          maxBufferLength: 30,
+          maxMaxBufferLength: 60,
+          backBufferLength: 30,
+          xhrSetup(xhr) {
+            const token = sessionStorage.getItem("iptv_api_token");
+            if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+          },
+        });
+        appState.catchupHls = hls;
+        hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+          if (!isAlive()) return;
+          preparing.hidden = true;
+          video.playbackRate = targetRate;
+          if (safeResume > 0 && Math.abs((video.currentTime || 0) - safeResume) > 2) {
+            try { video.currentTime = safeResume; } catch {}
+          }
+          if (safeResume > 0) recoveredBaselineTime = safeResume;
+          video.play().catch(() => {});
+        });
+        hls.on(window.Hls.Events.ERROR, (_event, info) => {
+          if (!isAlive() || !info.fatal) return;
+          if (info.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
+            hls.recoverMediaError();
+            return;
+          }
+          if (info.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
+            const statusCode = info.response?.code || 0;
+            const nowMs = Date.now();
+            // Transient non-403 hiccup: try in-place reload once before re-signing.
+            if (statusCode !== 403 && !localReloadUsed) {
+              localReloadUsed = true;
+              hls.startLoad();
+              return;
+            }
+            if (autoRecoverAttempts < MAX_AUTO_RECOVER && (nowMs - lastRecoverAt) >= 4000) {
+              autoRecoverAttempts += 1;
+              lastRecoverAt = nowMs;
+              const reason = statusCode === 403 ? "令牌已刷新，正在自动续播" : `网络波动，正在自动重连 (${autoRecoverAttempts}/${MAX_AUTO_RECOVER})`;
+              connectCatchupStream(lastGoodTime, { statusText: reason });
+              return;
+            }
+            const detail = statusCode === 403
+              ? "回放访问令牌已过期或上游鉴权失效，可点击重试续播，若持续失败请刷新直播源回放签名。"
+              : "回放流加载中断（可能是网络抖动或上游分片不可用），可点击重试从当前位置续播。";
+            showCatchupError("回放流加载失败", detail);
+          }
+        });
+        hls.loadSource(proxyUrl);
+        hls.attachMedia(video);
+      } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
+        video.src = proxyUrl;
+        video.load();
+        if (safeResume > 0) {
+          video.addEventListener("loadedmetadata", () => {
+            try { video.currentTime = safeResume; } catch {}
+            video.playbackRate = targetRate;
+            video.play().catch(() => {});
+          }, { once: true });
+        }
+      } else {
+        preparing.hidden = false;
+        preparing.innerHTML = '<strong>浏览器不支持 HLS 回看</strong><small>可使用“⚡ 秒下转写摘要”落盘后再播。</small>';
+      }
+      if (isManual) toast(safeResume > 0 ? `正在从 ${clock(safeResume)} 重新连接回放` : "正在重新连接回放");
+    } catch (error) {
+      if (!isAlive()) return;
+      showCatchupError("无法打开在线回看", error.message || "请求失败");
+    } finally {
+      reconnecting = false;
+    }
+  }
+
+  retryButton.addEventListener("click", () => {
+    autoRecoverAttempts = 0;
+    connectCatchupStream(lastGoodTime, { isManual: true });
+  });
+
+  await connectCatchupStream(0);
 }
 
 function openCustomCatchupModal(channels, defaultChannelId = null) {

@@ -30,18 +30,30 @@ class LiveAsset:
     is_playlist: bool
 
 
+CATCHUP_TOKEN_MIN_LIFETIME_SECONDS = 21600
+
+
+def is_vod_playlist(text: str) -> bool:
+    """Return True when an HLS manifest represents a static VOD/catchup playlist."""
+    for raw_line in text.splitlines():
+        line = raw_line.strip().upper()
+        if line == "#EXT-X-ENDLIST" or line == "#EXT-X-PLAYLIST-TYPE:VOD":
+            return True
+    return False
+
+
 class LiveTokenSigner:
     def __init__(self, secret: bytes | None = None, lifetime_seconds: int = 900):
         self.secret = secret or secrets.token_bytes(32)
         self.lifetime_seconds = lifetime_seconds
 
-    def sign(self, url: str) -> str:
+    def sign(self, url: str, *, lifetime_seconds: int | None = None) -> str:
         # Keep the token stable within a time bucket. A sliding ``now + ttl``
         # expiry changed every time a live playlist refreshed, so hls.js saw
         # the same upstream segment as a new URL and downloaded it repeatedly.
         # Two buckets keep tokens valid across the boundary while retaining a
         # finite lifetime.
-        lifetime = max(1, self.lifetime_seconds)
+        lifetime = max(1, int(lifetime_seconds if lifetime_seconds is not None else self.lifetime_seconds))
         expires = ((int(time.time()) // lifetime) + 2) * lifetime
         payload = f"{expires}\n{url}".encode()
         encoded = base64.urlsafe_b64encode(payload).decode().rstrip("=")
@@ -50,12 +62,20 @@ class LiveTokenSigner:
         return f"{encoded}.{encoded_signature}"
 
     def verify(self, token: str) -> str:
-        url = self.verify_payload(token)
-        if urlparse(url).scheme not in {"http", "https"}:
-            raise LiveProxyError("直播访问令牌无效或已过期")
+        url, _expires = self.verify_with_expiry(token)
         return url
 
+    def verify_with_expiry(self, token: str) -> tuple[str, int]:
+        url, expires = self._verify_payload_with_expiry(token)
+        if urlparse(url).scheme not in {"http", "https"}:
+            raise LiveProxyError("直播访问令牌无效或已过期")
+        return url, expires
+
     def verify_payload(self, token: str) -> str:
+        url, _expires = self._verify_payload_with_expiry(token)
+        return url
+
+    def _verify_payload_with_expiry(self, token: str) -> tuple[str, int]:
         try:
             encoded, encoded_signature = token.split(".", 1)
             expected = hmac.new(self.secret, encoded.encode(), hashlib.sha256).digest()
@@ -64,9 +84,10 @@ class LiveTokenSigner:
                 raise ValueError("bad signature")
             payload = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).decode()
             expires_text, url = payload.split("\n", 1)
-            if int(expires_text) < int(time.time()):
+            expires = int(expires_text)
+            if expires < int(time.time()):
                 raise ValueError("expired")
-            return url
+            return url, expires
         except Exception as exc:
             raise LiveProxyError("直播访问令牌无效或已过期") from exc
 
@@ -74,10 +95,16 @@ class LiveTokenSigner:
 URI_ATTRIBUTE = re.compile(r'URI="([^"]+)"')
 
 
-def rewrite_hls_manifest(text: str, base_url: str, signer: LiveTokenSigner) -> str:
+def rewrite_hls_manifest(
+    text: str,
+    base_url: str,
+    signer: LiveTokenSigner,
+    *,
+    lifetime_seconds: int | None = None,
+) -> str:
     def proxy_url(value: str) -> str:
         absolute = urljoin(base_url, value)
-        return f"/api/live/proxy/{signer.sign(absolute)}"
+        return f"/api/live/proxy/{signer.sign(absolute, lifetime_seconds=lifetime_seconds)}"
 
     lines = []
     for raw_line in text.splitlines():

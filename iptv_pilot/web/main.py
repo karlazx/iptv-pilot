@@ -72,8 +72,10 @@ from iptv_pilot.watch import enabled as watch_enabled
 from iptv_pilot.watch.api import router as watch_router
 from iptv_pilot.web.hls_vod import hls_vod_manager, is_ts_media
 from iptv_pilot.web.live import (
+    CATCHUP_TOKEN_MIN_LIFETIME_SECONDS,
     LiveProxyError,
     LiveTokenSigner,
+    is_vod_playlist,
     live_media_type,
     open_live_response,
     read_live_response,
@@ -1431,7 +1433,7 @@ async def _probe_live_url(url: str) -> None:
         raise LiveProxyError("上游直播源返回了无效的 HLS 播放列表")
 
 
-async def live_response(url: str) -> Response:
+async def live_response(url: str, *, token_lifetime_seconds: int | None = None) -> Response:
     if live_http_client is None:
         raise HTTPException(status_code=503, detail="直播代理尚未就绪")
     live_http_client.timeout = httpx.Timeout(float(media_settings()["live_proxy_timeout_seconds"]))
@@ -1439,10 +1441,10 @@ async def live_response(url: str) -> Response:
         upstream = await open_live_response(live_http_client, url)
     except LiveProxyError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    return await build_live_response(upstream)
+    return await build_live_response(upstream, token_lifetime_seconds=token_lifetime_seconds)
 
 
-async def build_live_response(upstream) -> Response:
+async def build_live_response(upstream, *, token_lifetime_seconds: int | None = None) -> Response:
     """Proxy an already-opened upstream into a browser-safe response."""
     media_type = live_media_type(upstream)
     if response_is_playlist(upstream):
@@ -1452,8 +1454,17 @@ async def build_live_response(upstream) -> Response:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         if not content.lstrip().startswith(b"#EXTM3U"):
             raise HTTPException(status_code=502, detail="上游直播源返回了无效的 HLS 播放列表")
+        signer = refresh_live_signer()
+        manifest_text = content.decode("utf-8", errors="replace")
+        effective_lifetime = token_lifetime_seconds
+        if is_vod_playlist(manifest_text):
+            vod_ttl = max(CATCHUP_TOKEN_MIN_LIFETIME_SECONDS, signer.lifetime_seconds)
+            effective_lifetime = max(effective_lifetime or 0, vod_ttl)
         rewritten = rewrite_hls_manifest(
-            content.decode("utf-8", errors="replace"), str(upstream.url), refresh_live_signer()
+            manifest_text,
+            str(upstream.url),
+            signer,
+            lifetime_seconds=effective_lifetime,
         ).encode()
         return Response(
             content=rewritten,
@@ -1584,11 +1595,19 @@ def normalized_live_segment(channel_id: str, filename: str) -> Response:
 
 @app.get("/api/live/proxy/{token}")
 async def proxy_live_asset(token: str) -> Response:
+    signer = refresh_live_signer()
     try:
-        url = live_signer.verify(token)
+        url, expires = signer.verify_with_expiry(token)
     except LiveProxyError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
-    return await live_response(url)
+    remaining = expires - int(datetime.now(UTC).timestamp())
+    # Preserve long-lived VOD/catchup token TTL across Master -> Media playlist hops.
+    inherited_lifetime = (
+        max(CATCHUP_TOKEN_MIN_LIFETIME_SECONDS, signer.lifetime_seconds)
+        if remaining > signer.lifetime_seconds * 2
+        else None
+    )
+    return await live_response(url, token_lifetime_seconds=inherited_lifetime)
 
 
 def local_day_window(target_date: date) -> tuple[datetime, datetime]:
@@ -1786,7 +1805,9 @@ def play_catchup(
     start_utc = _ensure_utc(start_time)
     end_utc = _ensure_utc(end_time)
     _channel, rendered = _resolve_catchup_channel(channel_id, start_utc, end_utc, allow_future=False)
-    token = refresh_live_signer().sign(rendered)
+    signer = refresh_live_signer()
+    catchup_ttl = max(CATCHUP_TOKEN_MIN_LIFETIME_SECONDS, signer.lifetime_seconds)
+    token = signer.sign(rendered, lifetime_seconds=catchup_ttl)
     return {
         "proxy_url": f"/api/live/proxy/{token}",
         "channel_id": channel_id,
