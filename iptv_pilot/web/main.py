@@ -1925,7 +1925,16 @@ def summary_detail(summary_id: str) -> dict:
         raise HTTPException(status_code=404, detail="节目摘要不存在")
     transcript = database.transcripts.find_one({"_id": summary.get("transcript_id")}, {"embedding": 0})
     script = script_for_recording(display_script(database), transcript)
-    return serialize({**summary, "transcript": display_transcript(transcript, script)})
+    extra: dict = {}
+    if summary.get("recording_id"):
+        rec = database.recordings.find_one(
+            {"_id": summary["recording_id"]},
+            {"duration_sec": 1, "status": 1, "file_path": 1, "recording_parts": 1},
+        )
+        if rec:
+            extra["recording_duration_sec"] = rec.get("duration_sec")
+            extra["recording_playable"] = bool(rec.get("file_path") or rec.get("recording_parts")) and rec.get("status") not in {"queued", "recording"}
+    return serialize({**summary, **extra, "transcript": display_transcript(transcript, script)})
 
 
 @app.get("/api/search")

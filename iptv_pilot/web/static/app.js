@@ -12,6 +12,9 @@ const appState = {
   liveConnectTimer: null,
   catchupHls: null,
   bufferProfileCache: null,
+  modalStack: [],
+  currentModalContext: null,
+  inlinePlayer: null,
 };
 
 const routeMeta = {
@@ -160,18 +163,7 @@ function toast(message, tone = "") {
   setTimeout(() => node.remove(), 3600);
 }
 
-function openModal(title, html, wide = false) {
-  appState.liveDetailToken = null;
-  const modal = $("#modal");
-  $("#modal-title").textContent = title;
-  $("#modal-body").innerHTML = html;
-  $(".modal-panel", modal).classList.toggle("wide", wide);
-  modal.hidden = false;
-  document.body.style.overflow = "hidden";
-  requestAnimationFrame(() => $("button, input, select, textarea", $("#modal-body"))?.focus());
-}
-
-function closeModal() {
+function cleanupModalMedia() {
   appState.liveDetailToken = null;
   if (appState.liveConnectTimer) {
     clearTimeout(appState.liveConnectTimer);
@@ -193,6 +185,10 @@ function closeModal() {
     appState.catchupHls.destroy();
     appState.catchupHls = null;
   }
+  if (appState.inlinePlayer) {
+    try { appState.inlinePlayer.destroy?.(); } catch {}
+    appState.inlinePlayer = null;
+  }
   appState.liveResumeOnVisible = false;
   const video = $("#modal video");
   if (video) {
@@ -200,6 +196,48 @@ function closeModal() {
     video.removeAttribute("src");
     video.load();
   }
+}
+
+function syncModalBackButton() {
+  const backBtn = $("#modal-back");
+  if (backBtn) backBtn.hidden = !appState.modalStack.length;
+}
+
+function openModal(title, html, wide = false, options = {}) {
+  const modal = $("#modal");
+  if (options.preserveParent && !modal.hidden && appState.currentModalContext?.restore) {
+    appState.modalStack.push({
+      restore: appState.currentModalContext.restore,
+      scrollTop: $("#modal-body").scrollTop || 0,
+    });
+  } else if (!options.preserveParent && !options.fromStack) {
+    appState.modalStack = [];
+  }
+  cleanupModalMedia();
+  appState.currentModalContext = options.context || null;
+  $("#modal-title").textContent = title;
+  $("#modal-body").innerHTML = html;
+  $(".modal-panel", modal).classList.toggle("wide", wide);
+  syncModalBackButton();
+  modal.hidden = false;
+  document.body.style.overflow = "hidden";
+  requestAnimationFrame(() => $("button, input, select, textarea", $("#modal-body"))?.focus());
+}
+
+function closeModal(forceAll = false) {
+  cleanupModalMedia();
+  if (!forceAll && appState.modalStack.length > 0) {
+    const previous = appState.modalStack.pop();
+    appState.currentModalContext = null;
+    syncModalBackButton();
+    if (previous?.restore) {
+      previous.restore(previous.scrollTop || 0);
+      return;
+    }
+  }
+  appState.modalStack = [];
+  appState.currentModalContext = null;
+  syncModalBackButton();
   $("#modal").hidden = true;
   $("#modal-body").innerHTML = "";
   document.body.style.overflow = "";
@@ -447,8 +485,11 @@ function transcriptSegmentText(segment, editable) {
   return field;
 }
 
-async function openTranscriptEditor(recordingId, focus = null, offset = 0, search = "") {
-  openModal('转写时间轴与人工校正', '<div class="page-loading">加载原文…</div>', true);
+async function openTranscriptEditor(recordingId, focus = null, offset = 0, search = "", preserveParent = false) {
+  openModal('转写时间轴与人工校正', '<div class="page-loading">加载原文…</div>', true, {
+    preserveParent,
+    context: { restore: () => openTranscriptEditor(recordingId, focus, offset, search, false) },
+  });
   const token = Symbol('transcript-editor');
   appState.liveDetailToken = token;
   try {
@@ -456,13 +497,13 @@ async function openTranscriptEditor(recordingId, focus = null, offset = 0, searc
     if (focus) query.set('focus', focus);
     const page = await api(`/api/recordings/${encodeURIComponent(recordingId)}/transcript?${query}`);
     if (appState.liveDetailToken !== token) return;
-    $('#modal-body').innerHTML = `<div class="detail-stack"><form data-transcript-search class="button-row"><input class="input" name="query" maxlength="200" placeholder="检索转写文字" value="${esc(search)}"><button class="button secondary" type="submit">检索</button></form><p>文本版本 ${page.revision} · 共 ${page.total} 段。校正后只重算受影响的分段笔记，再汇总正式摘要；录像保持原样。</p>${!page.editable ? '<div class="notice">录制或分析尚未完成，当前可查看文字，完成后可校正。</div>' : ''}${page.segments.map(s => `<section class="detail-section"><h4>${analysisClock(s.start)}–${analysisClock(s.end)} ${s.edited_at ? '· 已人工校正' : ''}</h4><div class="button-row"><button class="button small secondary" data-evidence-play="${esc(recordingId)}" data-part-id="${esc(s.part_id === 'main' ? '' : s.part_id || '')}" data-start="${Number(s.media_start ?? s.start) || 0}">▶ 回看此段</button></div><form data-segment-form="${esc(s.id)}">${transcriptSegmentText(s, page.editable)}${s.original_text ? `<details><summary>识别原文</summary><p>${esc(s.original_text)}</p></details>` : ''}${page.editable ? '<label class="check"><input type="checkbox" name="notify">完成后重新推送（默认关闭）</label><button class="button small" type="submit">保存并重新生成受影响摘要</button>' : ''}</form></section>`).join('')}<div class="button-row"><button class="button secondary" data-transcript-prev ${page.offset === 0 ? 'disabled' : ''}>上一页</button><button class="button secondary" data-transcript-next ${page.offset + page.segments.length >= page.total ? 'disabled' : ''}>下一页</button><button class="button secondary" data-transcript-history>修订记录</button></div><div data-edit-history></div></div>`;
+    $('#modal-body').innerHTML = `<div class="detail-stack"><form data-transcript-search class="button-row"><input class="input" name="query" maxlength="200" placeholder="检索转写文字" value="${esc(search)}"><button class="button secondary" type="submit">检索</button></form><p>文本版本 ${page.revision} · 共 ${page.total} 段。校正后将重新生成正式可追溯摘要；录像保持原样。</p>${!page.editable ? '<div class="notice">录制或分析尚未完成，当前可查看文字，完成后可校正。</div>' : ''}${page.segments.map(s => `<section class="detail-section"><h4>${analysisClock(s.start)}–${analysisClock(s.end)} ${s.edited_at ? '· 已人工校正' : ''}</h4><div class="button-row"><button class="button small secondary" data-evidence-play="${esc(recordingId)}" data-part-id="${esc(s.part_id === 'main' ? '' : s.part_id || '')}" data-start="${Number(s.media_start ?? s.start) || 0}" data-preroll="1">▶ 回看此段</button></div><form data-segment-form="${esc(s.id)}">${transcriptSegmentText(s, page.editable)}${s.original_text ? `<details><summary>识别原文</summary><p>${esc(s.original_text)}</p></details>` : ''}${page.editable ? '<label class="check"><input type="checkbox" name="notify">完成后重新推送（默认关闭）</label><button class="button small" type="submit">保存并重新生成受影响摘要</button>' : ''}</form></section>`).join('')}<div class="button-row"><button class="button secondary" data-transcript-prev ${page.offset === 0 ? 'disabled' : ''}>上一页</button><button class="button secondary" data-transcript-next ${page.offset + page.segments.length >= page.total ? 'disabled' : ''}>下一页</button><button class="button secondary" data-transcript-history>修订记录</button></div><div data-edit-history></div></div>`;
     $('[data-transcript-search]').onsubmit = event => {
       event.preventDefault();
-      openTranscriptEditor(recordingId, null, 0, new FormData(event.currentTarget).get('query'));
+      openTranscriptEditor(recordingId, null, 0, new FormData(event.currentTarget).get('query'), false);
     };
-    $('[data-transcript-prev]').onclick = () => openTranscriptEditor(recordingId, null, Math.max(0, page.offset - 50), search);
-    $('[data-transcript-next]').onclick = () => openTranscriptEditor(recordingId, null, page.offset + 50, search);
+    $('[data-transcript-prev]').onclick = () => openTranscriptEditor(recordingId, null, Math.max(0, page.offset - 50), search, false);
+    $('[data-transcript-next]').onclick = () => openTranscriptEditor(recordingId, null, page.offset + 50, search, false);
     $('[data-transcript-history]').onclick = async () => {
       try {
         const rows = await api(`/api/recordings/${encodeURIComponent(recordingId)}/transcript/edits`);
@@ -487,18 +528,55 @@ async function openTranscriptEditor(recordingId, focus = null, offset = 0, searc
 }
 
 document.addEventListener('click', async event => {
+  const entityBtn = event.target.closest('[data-entity-search]');
+  if (entityBtn) {
+    const q = (entityBtn.dataset.entitySearch || '').trim();
+    if (q) {
+      const state = listState('summaries');
+      state.q = q;
+      state.cursor = '';
+      closeModal(true);
+      if (location.hash === '#/summaries') {
+        renderRoute();
+      } else {
+        location.hash = '#/summaries';
+      }
+    }
+    return;
+  }
+  const toggleInline = event.target.closest('[data-inline-player-toggle]');
+  if (toggleInline) {
+    const host = $('#inline-player-mount');
+    if (host && !host.hidden && appState.inlinePlayer) {
+      appState.inlinePlayer.destroy?.();
+      appState.inlinePlayer = null;
+      host.innerHTML = '';
+      host.hidden = true;
+      toggleInline.textContent = '▶ 展开播放器';
+    } else {
+      const recId = toggleInline.dataset.inlinePlayerToggle;
+      playInModalOrInline(recId, toggleInline.dataset.title || '节目录像', 0, null, false);
+    }
+    return;
+  }
   const play = event.target.closest('[data-evidence-play]');
-  if (play) return openPlayer(play.dataset.evidencePlay, '原文对应录像', Number(play.dataset.start), play.dataset.partId || null);
+  if (play) {
+    const rawStart = Number(play.dataset.start) || 0;
+    const preRoll = play.dataset.preroll === '1' ? 1.5 : 0;
+    const targetStart = Math.max(0, rawStart - preRoll);
+    const partId = play.dataset.partId || null;
+    return playInModalOrInline(play.dataset.evidencePlay, '原文对应录像', targetStart, partId, true);
+  }
   const archived = event.target.closest('[data-partial-transcripts]');
   if (archived) {
     try {
       const rows = await api(`/api/recordings/${encodeURIComponent(archived.dataset.partialTranscripts)}/partial-transcripts`);
-      openModal('中断前保留的转写草稿', rows.map(r => `<section class="detail-section"><h3>${analysisClock(r.offset)} 起</h3><p style="white-space:pre-wrap">${esc(r.text)}</p></section>`).join('') || '<p>中断前尚无已完成的实时转写；保留片段会在采集结束后统一补转写。</p>', true);
+      openModal('中断前保留的转写草稿', rows.map(r => `<section class="detail-section"><h3>${analysisClock(r.offset)} 起</h3><p style="white-space:pre-wrap">${esc(r.text)}</p></section>`).join('') || '<p>中断前尚无已完成的实时转写；保留片段会在采集结束后统一补转写。</p>', true, { preserveParent: true });
     } catch (error) { toast(error.message, 'error'); }
     return;
   }
   const edit = event.target.closest('[data-evidence-edit]');
-  if (edit) return openTranscriptEditor(edit.dataset.evidenceEdit, edit.dataset.segmentId || null);
+  if (edit) return openTranscriptEditor(edit.dataset.evidenceEdit, edit.dataset.segmentId || null, 0, '', true);
   const regenerate = event.target.closest('[data-analysis-regenerate]');
   if (regenerate) {
     regenerate.disabled = true;
@@ -510,25 +588,107 @@ document.addEventListener('click', async event => {
   }
 });
 
-function summarySections(summary, transcript) {
+function formatLlmUsageNote(usage) {
+  if (!usage || !usage.calls) return '';
+  const fmt = n => Number(n || 0).toLocaleString('zh-CN');
+  return `<p class="llm-usage-note">本次摘要：${fmt(usage.calls)} 次调用 · 输入 ${fmt(usage.prompt_tokens)}（缓存 ${fmt(usage.cached_prompt_tokens)}）· 输出 ${fmt(usage.completion_tokens)} · 思考 ${fmt(usage.reasoning_tokens)} · 合计 ${fmt(usage.total_tokens)} tokens</p>`;
+}
+
+function renderChapterListHtml(chapters, recordingId) {
+  if (!chapters || !chapters.length) return '';
+  return `<div class="chapter-list" data-chapter-list>${chapters.map((c, idx) => `
+    <button class="chapter-item" type="button" data-chapter-index="${idx}" data-evidence-play="${esc(recordingId)}" data-part-id="${esc(c.part_id === 'main' ? '' : c.part_id || '')}" data-start="${Number(c.media_start ?? c.start) || 0}">
+      <span class="chapter-clock">${analysisClock(c.start)}</span>
+      <span class="chapter-meta">
+        <span class="chapter-title">${esc(c.title)}</span>
+        ${c.summary ? `<span class="chapter-desc">${esc(c.summary)}</span>` : ''}
+      </span>
+    </button>`).join('')}</div>`;
+}
+
+function summarySections(summary, transcript, options = {}) {
   if (!summary && !transcript) return '<div class="notice">当前还没有转写或摘要。</div>';
+  const recId = summary ? idOf(summary.recording_id) : (options.recordingId || '');
+  const chapters = summary?.chapters || [];
+  const playable = Boolean(recId) && options.playable !== false;
+  const followUp = String(summary?.follow_up || '').trim();
+  const entities = summary?.entities || [];
   return `<div class="detail-stack">
     ${summary ? `<section class="detail-section"><h3>内容摘要</h3><p>${esc(summary.summary_text)}</p></section>
-      <section class="detail-section"><h3>新闻 / 话题章节</h3><p>按原文依据定位话题；起点供回看参考，不代表节目编辑边界。</p><div class="button-row">${(summary.chapters || []).map(c => `<button class="button small secondary" data-evidence-play="${esc(summary.recording_id)}" data-part-id="${esc(c.part_id === 'main' ? '' : c.part_id || '')}" data-start="${Number(c.media_start ?? c.start) || 0}">${analysisClock(c.start)} · ${esc(c.title)}</button>`).join('') || '<span>尚无章节，请重新生成可追溯摘要。</span>'}</div></section><section class="detail-section"><h3>核心要点与原文依据</h3><ol class="key-points">${(summary.key_points || []).map((point, index) => `<li><p>${esc(point)}</p>${(summary.evidence || []).filter(e => e.point_index === index).map(e => `<blockquote><p>${esc(e.quote)}</p><button class="button small secondary" data-evidence-play="${esc(summary.recording_id)}" data-part-id="${esc(e.part_id === 'main' ? '' : e.part_id || '')}" data-start="${Number(e.media_start ?? e.start) || 0}">▶ ${analysisClock(e.start)}–${analysisClock(e.end)}</button> <button class="button small secondary" data-evidence-edit="${esc(summary.recording_id)}" data-segment-id="${esc(e.segment_id)}">查看 / 校正原文</button></blockquote>`).join("") || '<small>未定位到可核对的原文，不提供推测时间点。</small>'}</li>`).join("") || "<li>暂无</li>"}</ol></section>
-      <section class="detail-section"><h3>实体与跟进</h3><div class="tag-list">${(summary.entities || []).map(entity => `<span class="tag">${esc(typeof entity === "string" ? entity : JSON.stringify(entity))}</span>`).join("") || '<span class="tag">暂无实体</span>'}</div>${summary.follow_up ? `<p style="margin-top:12px">${esc(summary.follow_up)}</p>` : ""}</section>` : ""}
-    ${transcript ? `<section class="detail-section"><h3>转写全文</h3>${!(transcript.has_parts || transcript.segments?.some(s => s.part_id && s.part_id !== 'main')) ? `<div class="button-row"><a class="button small secondary" href="/api/recordings/${encodeURIComponent(transcript.recording_id)}/transcript/subtitles?format=srt">导出 SRT 字幕</a><a class="button small secondary" href="/api/recordings/${encodeURIComponent(transcript.recording_id)}/transcript/subtitles?format=vtt">导出 WebVTT 字幕</a></div>` : '<p>断流录像请在片段列表导出字幕。</p>'}<p>${esc(transcript.full_text || "暂无转写文本")}</p></section>` : ""}
+      <section class="detail-section"><h3>核心要点与原文依据</h3><ol class="key-points">${(summary.key_points || []).map((point, index) => `<li><p>${esc(point)}</p>${(summary.evidence || []).filter(e => e.point_index === index).map(e => `<blockquote><p>${esc(e.quote)}</p><button class="button small secondary" data-evidence-play="${esc(recId)}" data-part-id="${esc(e.part_id === 'main' ? '' : e.part_id || '')}" data-start="${Number(e.media_start ?? e.start) || 0}" data-preroll="1">▶ ${analysisClock(e.start)}–${analysisClock(e.end)}</button> <button class="button small secondary" data-evidence-edit="${esc(recId)}" data-segment-id="${esc(e.segment_id)}">查看 / 校正原文</button></blockquote>`).join("") || '<small>未定位到可核对的原文，不提供推测时间点。</small>'}</li>`).join("") || "<li>暂无</li>"}</ol></section>
+      ${playable || chapters.length ? `<section class="detail-section chapter-player-section" id="chapter-player-section" data-player-recording-id="${esc(recId)}" data-player-title="${esc(summary.program_title || options.title || '')}" data-player-duration="${Number(summary.recording_duration_sec || options.durationSec || 0)}">
+        <div class="section-head-row">
+          <h3>${chapters.length ? `视频播放器与节目章节（${chapters.length} 章）` : '视频播放器'}</h3>
+          ${playable ? `<button class="button small secondary" type="button" data-inline-player-toggle="${esc(recId)}" data-title="${esc(summary.program_title || options.title || '')}">▶ 展开播放器</button>` : ''}
+        </div>
+        ${playable ? '<div class="inline-player-mount" id="inline-player-mount" hidden></div>' : ''}
+        ${chapters.length ? renderChapterListHtml(chapters, recId) : '<p style="font-size:13px;color:var(--muted)">点击上方“展开播放器”或任意原文依据时间戳，即可在此处原位播放对应片段。</p>'}
+      </section>` : ''}
+      ${entities.length || followUp ? `<section class="detail-section"><h3>${followUp ? '关键实体与后续节点' : '关键实体'}</h3>${entities.length ? `<div class="tag-list">${entities.map(entity => { const label = typeof entity === "string" ? entity : JSON.stringify(entity); return `<button class="tag entity-link" type="button" data-entity-search="${esc(label)}" title="点击搜索「${esc(label)}」相关历史摘要">${esc(label)}</button>`; }).join("")}</div>` : ''}${followUp ? `<p style="margin-top:${entities.length ? '12px' : '0'}">${esc(followUp)}</p>` : ""}</section>` : ""}
+      ${formatLlmUsageNote(summary.llm_usage)}` : ""}
+    ${transcript ? `<section class="detail-section"><h3>转写全文</h3>${!(transcript.has_parts || transcript.segments?.some(s => s.part_id && s.part_id !== 'main')) ? `<div class="button-row"><a class="button small secondary" href="/api/recordings/${encodeURIComponent(idOf(transcript.recording_id))}/transcript/subtitles?format=srt">导出 SRT 字幕</a><a class="button small secondary" href="/api/recordings/${encodeURIComponent(idOf(transcript.recording_id))}/transcript/subtitles?format=vtt">导出 WebVTT 字幕</a></div>` : '<p>断流录像请在片段列表导出字幕。</p>'}<p>${esc(transcript.full_text || "暂无转写文本")}</p></section>` : ""}
   </div>`;
 }
 
-async function openRecordingDetail(recordingId) {
-  openModal("录制详情", '<div class="page-loading"><span class="spinner"></span></div>', true);
+async function playInModalOrInline(recordingId, title, startSeconds = 0, partId = null, scrollIntoView = true) {
+  const section = $('#chapter-player-section');
+  const mount = $('#inline-player-mount');
+  if (section && mount && section.dataset.playerRecordingId === recordingId) {
+    const toggleBtn = $('[data-inline-player-toggle]', section);
+    if (toggleBtn) toggleBtn.textContent = '▴ 收起播放器';
+    mount.hidden = false;
+    if (scrollIntoView) {
+      section.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+    if (appState.inlinePlayer && appState.inlinePlayer.recordingId === recordingId && (appState.inlinePlayer.partId || null) === (partId || null)) {
+      appState.inlinePlayer.seekTo(startSeconds, true);
+      return;
+    }
+    const chapters = appState.currentModalContext?.chapters || [];
+    const durationHint = Number(section.dataset.playerDuration) || 0;
+    const controller = await mountRecordingPlayer(mount, {
+      recordingId,
+      title: section.dataset.playerTitle || title,
+      startSeconds,
+      partId,
+      chapters,
+      durationHint,
+      showActions: false,
+      showChapterList: false,
+      externalChapterList: $('[data-chapter-list]', section),
+    });
+    if (controller) {
+      appState.inlinePlayer = controller;
+    } else {
+      mount.hidden = true;
+      if (toggleBtn) toggleBtn.textContent = '▶ 展开播放器';
+    }
+    return;
+  }
+  return openPlayer(recordingId, title, startSeconds, partId, { preserveParent: true });
+}
+
+async function openRecordingDetail(recordingId, initialScroll = 0, fromStack = false) {
+  const ctx = {
+    restore: scrollTop => openRecordingDetail(recordingId, scrollTop, true),
+    chapters: [],
+  };
+  openModal("录制详情", '<div class="page-loading"><span class="spinner"></span></div>', true, {
+    fromStack,
+    context: ctx,
+  });
   const token = Symbol("recording-detail");
   appState.liveDetailToken = token;
+  let firstPaint = true;
   const refresh = async () => {
   if (appState.liveDetailToken !== token) return;
   try {
     const detail = await api(`/api/recordings/${recordingId}`);
     if (appState.liveDetailToken !== token) return;
+    if (appState.inlinePlayer && !firstPaint) {
+      setTimeout(refresh, 5000);
+      return;
+    }
     const selection = window.getSelection();
     if (selection?.toString() && $("#modal-body").contains(selection.anchorNode)) {
       setTimeout(refresh, 5000);
@@ -536,8 +696,11 @@ async function openRecordingDetail(recordingId) {
     }
     const row = detail.recording;
     const live = detail.live || {};
+    ctx.chapters = detail.summary?.chapters || [];
+    const playable = Boolean(row.file_path || row.recording_parts?.length) && !["queued", "recording"].includes(row.status);
     const labels = { recording: "录制中", completed: "录制完成", streaming: "持续转写中", done: "已完成", waiting: "等待处理", preview: "预览已更新", finalizing: "生成终版中", fallback: "转为录后处理", failed: "处理失败", disabled: "未启用" };
-    const scroll = $("#modal-body").scrollTop;
+    const scroll = firstPaint ? initialScroll : $("#modal-body").scrollTop;
+    firstPaint = false;
     $("#modal-title").textContent = row.program_title || "录制详情";
     $("#modal-body").innerHTML = `<div class="detail-stack">
       ${row.padding_trimmed ? '<div class="notice">已裁剪与相邻订阅重叠的缓冲，保留节目本身的窗口。</div>' : ""}${row.window_conflicts?.length ? `<div class="notice warning">采集窗口冲突：${row.window_conflicts.map(c => `${esc(c.title)} · ${c.reason === 'programme_overlap' ? '节目内容时间重叠' : '前一采集仍在运行'}`).join('；')}。可能排队或缺失。</div>` : ""}${row.schedule_late_seconds ? `<p>相对计划窗口迟开始 ${esc(row.schedule_late_seconds)} 秒；节目头部缺失估算 ${esc(row.missing_head_seconds ?? '未知')} 秒。</p>` : ""}
@@ -546,33 +709,56 @@ async function openRecordingDetail(recordingId) {
       <dl class="definition-grid"><div><dt>频道</dt><dd>${esc(row.channel_id)}</dd></div><div><dt>状态</dt><dd>${badge(row.status)}</dd></div><div><dt>开始时间</dt><dd>${esc(formatDateTime(row.start_time))}</dd></div><div><dt>时长 / 大小</dt><dd>${esc(row.duration_sec || "—")} 秒 · ${esc(formatBytes(row.size_bytes))}</dd></div>${row.encode_status === "done" ? `<div><dt>压缩</dt><dd><span class="badge success">已压缩</span> ${esc(formatBytes(row.original_size_bytes))} → ${esc(formatBytes(row.encoded_size_bytes))}${row.encode_settings?.height ? ` · ${esc(row.encode_settings.height)}p` : ""}</dd></div>` : row.encode_status === "pending" || row.encode_status === "encoding" ? `<div><dt>压缩</dt><dd><span class="badge">${row.encode_status === "encoding" ? "转码中" : "等待转码"}</span></dd></div>` : row.encode_status === "failed" ? `<div><dt>压缩</dt><dd><span class="badge danger">转码失败</span>${row.encode_error ? `<small class="danger">${esc(shorten(row.encode_error, 80))}</small>` : ""}</dd></div>` : ""}</dl>
       <div class="button-row">${row.file_path ? `<button class="button" data-detail-play type="button">▶ 播放</button><a class="button secondary" href="/api/recordings/${encodeURIComponent(recordingId)}/download">下载原文件</a>` : ""}</div>
       ${live.epoch ? `<section class="detail-section"><h3>实时分析</h3><p>录制：${esc(labels[live.capture] || live.capture)} · 转写：${esc(labels[live.asr] || live.asr)} · 摘要：${esc(labels[live.summary] || live.summary)}</p><p>文字已处理至 ${Math.floor((live.through_seconds || 0) / 60)} 分 ${Math.floor((live.through_seconds || 0) % 60)} 秒 · 落后采集约 ${Math.round(live.lag_seconds || 0)} 秒 · 待处理 ${live.pending_chunks || 0} 段${live.estimated_catchup_seconds == null ? "" : ` · 预计处理当前积压约 ${Math.round(live.estimated_catchup_seconds)} 秒`}</p><p>正式文字已处理至 ${Math.floor((live.verified_through_seconds || 0) / 60)} 分 ${Math.floor((live.verified_through_seconds || 0) % 60)} 秒 · 正式通道待处理 ${live.verified_pending_chunks || 0} 段</p><p>运行设备：${esc(live.runtime?.device || "等待识别")}${live.runtime?.fallback_reason ? "（已降级）" : ""}</p>${live.state === "fallback" ? '<div class="notice">实时分析暂不可用，录像继续保存，录后自动补转写。</div>' : ""}${live.preview && !detail.summary ? `<h4>预览摘要 · 非终版</h4><p style="white-space:pre-wrap">${esc(live.preview.summary_text)}</p><small>更新于 ${esc(formatDateTime(live.updated_at))}；预览不推送。</small>` : ""}${live.text && !detail.transcript ? `<h4>实时文字 · 草稿</h4><small>短窗识别可能有错字，正式文字由长窗结果生成。</small><p style="white-space:pre-wrap">${esc(live.text)}</p>` : ""}</section>` : ""}
-      ${detail.summary || detail.transcript || !live.epoch ? summarySections(detail.summary, detail.transcript) : '<div class="notice">节目分析完成后将显示终版摘要。</div>'}
+      ${detail.summary || detail.transcript || !live.epoch ? summarySections(detail.summary, detail.transcript, { recordingId, title: row.program_title, durationSec: row.duration_sec, playable }) : '<div class="notice">节目分析完成后将显示终版摘要。</div>'}
       ${detail.transcript ? `<div class="button-row"><button class="button secondary" data-evidence-edit="${esc(recordingId)}">转写时间轴 / 人工校正</button><button class="button secondary" data-analysis-regenerate="${esc(recordingId)}">重新生成可追溯摘要</button></div>` : ""}
       ${detail.coverage ? `<section class="detail-section"><h3>已保留录制片段</h3><button class="button small secondary" data-partial-transcripts="${esc(recordingId)}">查看中断前已完成的转写</button><p>片段独立保存。换源可能有延迟或重复，回看时按片段选择。</p>${detail.coverage.parts.map((p, i) => `<p>片段 ${i+1} · ${analysisClock(p.offset)} 起 · ${Math.round(p.duration)} 秒 <button class="button small secondary" data-evidence-play="${esc(recordingId)}" data-part-id="${esc(p.id)}" data-start="0">播放</button> <a class="button small secondary" href="/api/recordings/${encodeURIComponent(recordingId)}/parts/${encodeURIComponent(p.id)}/download">下载</a> <a class="button small secondary" href="/api/recordings/${encodeURIComponent(recordingId)}/transcript/subtitles?format=srt&part_id=${encodeURIComponent(p.id)}">SRT 字幕</a> <a class="button small secondary" href="/api/recordings/${encodeURIComponent(recordingId)}/transcript/subtitles?format=vtt&part_id=${encodeURIComponent(p.id)}">WebVTT 字幕</a></p>`).join('')}<p>估算缺失时段：${detail.coverage.missing_intervals.map(g => `${analysisClock(g.start)}–${analysisClock(g.end)}`).join('、') || '未检测到明显缺口'}</p></section>` : ""}
       <section class="detail-section"><h3>推送事件</h3>${detail.push_events?.length ? detail.push_events.map(item => `<p>${esc(item.provider)} · ${esc(item.status)} · ${esc(formatDateTime(item.updated_at))}</p>`).join("") : "<p>暂无推送事件</p>"}</section>
     </div>`;
-    $("[data-detail-play]")?.addEventListener("click", () => openPlayer(recordingId, row.program_title));
+    $("[data-detail-play]")?.addEventListener("click", () => playInModalOrInline(recordingId, row.program_title, 0, null, true));
     $("#modal-body").scrollTop = scroll;
+    const isTerminal = ["summarized", "failed", "asr_failed", "summary_failed", "cancelled"].includes(row.status) && row.encode_status !== "encoding";
+    if (!isTerminal && appState.liveDetailToken === token) setTimeout(refresh, 5000);
   } catch (error) { if (appState.liveDetailToken === token) $("#modal-body").innerHTML = `<div class="error-panel">${esc(error.message)}</div>`; }
-  if (appState.liveDetailToken === token) setTimeout(refresh, 5000);
   };
   await refresh();
 }
 
-async function openPlayer(recordingId, title, startSeconds = 0, partId = null) {
+async function mountRecordingPlayer(host, options) {
+  const {
+    recordingId,
+    title = "录像",
+    startSeconds = 0,
+    partId = null,
+    chapters: initialChapters = [],
+    durationHint: initialDurationHint = 0,
+    showActions = false,
+    showChapterList = true,
+    externalChapterList = null,
+  } = options;
   let hlsVod = false;
+  let chapters = Array.isArray(initialChapters) ? initialChapters : [];
+  let durationHint = Number(initialDurationHint) || 0;
   try {
     const detail = await api(`/api/recordings/${encodeURIComponent(recordingId)}`);
     if (!partId && ["queued", "recording"].includes(detail.recording.status)) {
-      return toast("录像仍在录制或收尾，完成后即可播放。");
+      toast("录像仍在录制或收尾，完成后即可播放。");
+      return null;
     }
     if (partId) {
       const matchedPart = (detail.coverage?.parts || []).find(p => p.id === partId);
       hlsVod = Boolean(matchedPart?.hls_vod);
+      durationHint = Number(matchedPart?.duration) || durationHint;
     } else {
       hlsVod = Boolean(detail.recording?.hls_vod);
+      durationHint = Number(detail.recording?.duration_sec) || durationHint;
     }
-  } catch (error) { return toast(error.message, "error"); }
+    if (!chapters.length && Array.isArray(detail.summary?.chapters) && detail.summary.chapters.length) {
+      chapters = detail.summary.chapters;
+    }
+  } catch (error) {
+    toast(error.message, "error");
+    return null;
+  }
   if (appState.recordingHls) {
     appState.recordingHls.destroy();
     appState.recordingHls = null;
@@ -585,23 +771,165 @@ async function openPlayer(recordingId, title, startSeconds = 0, partId = null) {
   const preparingHint = hlsVod
     ? "未压缩录像将边切边播，通常 1–3 秒起播（切完后支持全片任意跳转）。"
     : "首次播放需要准备浏览器视频，通常等待数秒。";
-  openModal(`播放 · ${title || "录像"}`, `<div class="video-shell">
-    <video id="recording-player" controls preload="metadata" playsinline></video>
-    <div class="video-preparing" id="video-preparing"><span class="spinner"></span><strong>正在准备浏览器视频</strong><small>${preparingHint}</small></div>
-  </div><div class="playback-toolbar"><button class="button small secondary" id="seek-back" type="button">−10 秒</button><label class="speed-control"><span>播放速度</span><select class="select" id="playback-rate"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label><button class="button small secondary" id="seek-forward" type="button">+10 秒</button><span class="playback-time" id="playback-time">00:00 / --:--</span></div><div class="modal-actions"><a class="button secondary" href="${mediaBase}/download">${partId ? "下载此片段" : "下载原始录像"}</a><button class="button secondary" data-close-modal type="button">关闭</button></div>`, true);
-  const video = $("#recording-player");
-  const preparing = $("#video-preparing");
-  const timeLabel = $("#playback-time");
+  host.innerHTML = `<div class="video-shell">
+    <video data-rec-video controls preload="metadata" playsinline></video>
+    <div class="video-preparing" data-rec-preparing><span class="spinner"></span><strong>正在准备浏览器视频</strong><small>${preparingHint}</small></div>
+  </div>${chapters.length ? '<div class="chapter-scrubber" data-chapter-scrubber></div>' : ''}<div class="playback-toolbar"><button class="button small secondary" data-seek-back type="button">−10 秒</button><label class="speed-control"><span>播放速度</span><select class="select" data-playback-rate><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label><button class="button small secondary" data-seek-forward type="button">+10 秒</button>${chapters.length ? '<span class="chapter-now-badge" data-chapter-now></span>' : ''}<span class="playback-time" data-playback-time>00:00 / --:--</span></div>${showChapterList && chapters.length ? renderChapterListHtml(chapters, recordingId) : ''}${showActions ? `<div class="modal-actions"><a class="button secondary" href="${mediaBase}/download">${partId ? "下载此片段" : "下载原始录像"}</a><button class="button secondary" data-close-modal type="button">关闭</button></div>` : ''}`;
+
+  const video = $("[data-rec-video]", host);
+  const preparing = $("[data-rec-preparing]", host);
+  const timeLabel = $("[data-playback-time]", host);
+  const scrubber = $("[data-chapter-scrubber]", host);
+  const nowBadge = $("[data-chapter-now]", host);
+  const chapterListEl = externalChapterList || $("[data-chapter-list]", host);
+
   const clock = value => {
     if (!Number.isFinite(value)) return "--:--";
     const seconds = Math.max(0, Math.floor(value));
-    return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+    const h = Math.floor(seconds / 3600);
+    const m = Math.floor((seconds % 3600) / 60);
+    const s = seconds % 60;
+    return h > 0
+      ? `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
+      : `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
   };
-  const updateTime = () => { timeLabel.textContent = `${clock(video.currentTime)} / ${clock(video.duration)}`; };
+
   let pendingSeek = Math.max(0, Number(startSeconds) || 0);
   let vodComplete = !hlsVod;
   let programmaticSeek = false;
   let fellBackToMp4 = false;
+  let lastBuiltDuration = 0;
+
+  const getTotalDuration = () => {
+    if (Number.isFinite(video.duration) && video.duration > 0) return video.duration;
+    const maxCh = chapters.length ? Math.max(...chapters.map(c => Number(c.media_start ?? c.start) || 0)) + 60 : 0;
+    return Math.max(durationHint, maxCh, 1);
+  };
+
+  let scrubberSegments = [];
+  const buildScrubber = () => {
+    if (!scrubber || !chapters.length) return;
+    const total = getTotalDuration();
+    if (Math.abs(total - lastBuiltDuration) < 1 && scrubberSegments.length) return;
+    lastBuiltDuration = total;
+    const sorted = chapters.map((c, idx) => ({
+      idx,
+      start: Math.max(0, Number(c.media_start ?? c.start) || 0),
+      title: c.title || "",
+    }));
+    scrubberSegments = [];
+    if (sorted[0].start > 5) {
+      scrubberSegments.push({ idx: -1, start: 0, end: sorted[0].start, title: "开场", intro: true });
+    }
+    for (let i = 0; i < sorted.length; i += 1) {
+      const segStart = sorted[i].start;
+      const segEnd = i + 1 < sorted.length ? Math.max(segStart + 1, sorted[i + 1].start) : Math.max(segStart + 1, total);
+      scrubberSegments.push({ idx: sorted[i].idx, start: segStart, end: segEnd, title: sorted[i].title, intro: false });
+    }
+    scrubber.innerHTML = scrubberSegments.map((seg, i) => {
+      const weight = Math.max(0.5, seg.end - seg.start);
+      return `<div class="chapter-seg${seg.intro ? " is-intro" : ""}" data-seg-i="${i}" style="flex:${weight} 1 0%"><div class="chapter-seg-fill"></div></div>`;
+    }).join("") + '<div class="chapter-scrubber-tip" data-scrubber-tip hidden></div>';
+  };
+
+  const syncChapterUi = () => {
+    if (!chapters.length) return;
+    buildScrubber();
+    const cur = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+    let activeChapterIdx = -1;
+    for (let i = chapters.length - 1; i >= 0; i -= 1) {
+      if (cur + 0.5 >= (Number(chapters[i].media_start ?? chapters[i].start) || 0)) {
+        activeChapterIdx = i;
+        break;
+      }
+    }
+    if (nowBadge) {
+      nowBadge.textContent = activeChapterIdx >= 0 ? `正在播放 · ${chapters[activeChapterIdx].title}` : "";
+    }
+    if (chapterListEl) {
+      $$("[data-chapter-index]", chapterListEl).forEach(btn => {
+        btn.classList.toggle("is-active", Number(btn.dataset.chapterIndex) === activeChapterIdx);
+      });
+    }
+    if (scrubber) {
+      $$("[data-seg-i]", scrubber).forEach(segEl => {
+        const seg = scrubberSegments[Number(segEl.dataset.segI)];
+        if (!seg) return;
+        const fill = $(".chapter-seg-fill", segEl);
+        const span = Math.max(0.1, seg.end - seg.start);
+        const pct = cur <= seg.start ? 0 : cur >= seg.end ? 100 : ((cur - seg.start) / span) * 100;
+        if (fill) fill.style.width = `${pct.toFixed(1)}%`;
+        segEl.classList.toggle("is-active", seg.idx === activeChapterIdx && activeChapterIdx >= 0);
+      });
+    }
+  };
+
+  const seekTo = (targetSec, autoPlay = true) => {
+    const clean = Math.max(0, Number(targetSec) || 0);
+    if (Number.isFinite(video.duration) && video.duration > 0 && (video.duration >= clean + 1 || vodComplete)) {
+      pendingSeek = 0;
+      programmaticSeek = true;
+      video.currentTime = Math.min(clean, Math.max(0, video.duration - 0.1));
+      preparing.hidden = true;
+      syncChapterUi();
+      if (autoPlay) video.play().catch(() => {});
+      return true;
+    }
+    pendingSeek = clean;
+    preparing.hidden = false;
+    const hint = $("small", preparing);
+    if (hint) hint.textContent = `正在定位至 ${clock(pendingSeek)}…`;
+    return false;
+  };
+
+  if (scrubber) {
+    buildScrubber();
+    scrubber.addEventListener("mousemove", event => {
+      const segEl = event.target.closest("[data-seg-i]");
+      const tip = $("[data-scrubber-tip]", scrubber);
+      if (!segEl || !tip) return;
+      const seg = scrubberSegments[Number(segEl.dataset.segI)];
+      if (!seg) return;
+      const rect = scrubber.getBoundingClientRect();
+      const segRect = segEl.getBoundingClientRect();
+      const ratio = Math.min(1, Math.max(0, (event.clientX - segRect.left) / Math.max(1, segRect.width)));
+      const hoverSec = seg.start + ratio * (seg.end - seg.start);
+      tip.textContent = `${clock(hoverSec)} · ${seg.title}`;
+      tip.hidden = false;
+      const x = Math.min(rect.width - 70, Math.max(70, event.clientX - rect.left));
+      tip.style.left = `${x}px`;
+    });
+    scrubber.addEventListener("mouseleave", () => {
+      const tip = $("[data-scrubber-tip]", scrubber);
+      if (tip) tip.hidden = true;
+    });
+    scrubber.addEventListener("click", event => {
+      const segEl = event.target.closest("[data-seg-i]");
+      if (!segEl) return;
+      const seg = scrubberSegments[Number(segEl.dataset.segI)];
+      if (!seg) return;
+      const segRect = segEl.getBoundingClientRect();
+      const ratio = Math.min(1, Math.max(0, (event.clientX - segRect.left) / Math.max(1, segRect.width)));
+      const target = seg.start + ratio * (seg.end - seg.start);
+      seekTo(target, true);
+    });
+  }
+
+  if (showChapterList && chapterListEl && chapterListEl !== externalChapterList) {
+    chapterListEl.addEventListener("click", event => {
+      const btn = event.target.closest("[data-chapter-index]");
+      if (!btn) return;
+      event.stopPropagation();
+      const idx = Number(btn.dataset.chapterIndex);
+      const ch = chapters[idx];
+      if (ch) seekTo(Number(ch.media_start ?? ch.start) || 0, true);
+    });
+  }
+
+  const updateTime = () => {
+    timeLabel.textContent = `${clock(video.currentTime)} / ${clock(video.duration)}`;
+    syncChapterUi();
+  };
 
   const tryPendingSeek = () => {
     if (pendingSeek <= 0) return false;
@@ -612,6 +940,7 @@ async function openPlayer(recordingId, title, startSeconds = 0, partId = null) {
       programmaticSeek = true;
       video.currentTime = target;
       preparing.hidden = true;
+      syncChapterUi();
       return true;
     }
     const hint = $("small", preparing);
@@ -636,7 +965,7 @@ async function openPlayer(recordingId, title, startSeconds = 0, partId = null) {
   video.addEventListener("loadedmetadata", () => {
     updateTime();
     if (pendingSeek > 0) {
-      tryPendingSeek();
+      if (tryPendingSeek()) video.play().catch(() => {});
     } else {
       preparing.hidden = true;
     }
@@ -657,19 +986,19 @@ async function openPlayer(recordingId, title, startSeconds = 0, partId = null) {
       return;
     }
     preparing.hidden = false;
-    preparing.innerHTML = '<strong>浏览器无法播放该录像</strong><small>可使用下方“下载原始录像”在播放器中打开。</small>';
+    preparing.innerHTML = '<strong>浏览器无法播放该录像</strong><small>可使用“下载原始录像”在本地播放器中打开。</small>';
   });
   video.addEventListener("timeupdate", updateTime);
   video.addEventListener("durationchange", () => {
     updateTime();
-    tryPendingSeek();
+    if (tryPendingSeek()) video.play().catch(() => {});
   });
-  $("#seek-back").addEventListener("click", () => { pendingSeek = 0; video.currentTime = Math.max(0, video.currentTime - 10); });
-  $("#seek-forward").addEventListener("click", () => {
+  $("[data-seek-back]", host).addEventListener("click", () => { pendingSeek = 0; video.currentTime = Math.max(0, video.currentTime - 10); });
+  $("[data-seek-forward]", host).addEventListener("click", () => {
     pendingSeek = 0;
     video.currentTime = Math.min(Number.isFinite(video.duration) ? video.duration : video.currentTime + 10, video.currentTime + 10);
   });
-  $("#playback-rate").addEventListener("change", event => { video.playbackRate = Number(event.currentTarget.value); });
+  $("[data-playback-rate]", host).addEventListener("change", event => { video.playbackRate = Number(event.currentTarget.value); });
 
   const hlsUrl = `${mediaBase}/hls/index.m3u8`;
   if (hlsVod && window.Hls?.isSupported()) {
@@ -737,15 +1066,45 @@ async function openPlayer(recordingId, title, startSeconds = 0, partId = null) {
     });
     hls.loadSource(hlsUrl);
     hls.attachMedia(video);
-    return;
-  }
-  if (hlsVod && video.canPlayType("application/vnd.apple.mpegurl")) {
+  } else if (hlsVod && video.canPlayType("application/vnd.apple.mpegurl")) {
     video.src = hlsUrl;
     video.load();
-    return;
+  } else {
+    video.src = `${mediaBase}/play`;
+    video.load();
   }
-  video.src = `${mediaBase}/play`;
-  video.load();
+
+  return {
+    recordingId,
+    partId,
+    seekTo,
+    destroy() {
+      if (appState.recordingHls) {
+        appState.recordingHls.destroy();
+        appState.recordingHls = null;
+      }
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+    },
+  };
+}
+
+async function openPlayer(recordingId, title, startSeconds = 0, partId = null, options = {}) {
+  openModal(`播放 · ${title || "录像"}`, '<div id="standalone-player-host"><div class="page-loading"><span class="spinner"></span></div></div>', true, {
+    preserveParent: Boolean(options.preserveParent),
+  });
+  const host = $("#standalone-player-host");
+  if (!host) return;
+  const controller = await mountRecordingPlayer(host, {
+    recordingId,
+    title,
+    startSeconds,
+    partId,
+    showActions: true,
+    showChapterList: true,
+  });
+  if (!controller) closeModal();
 }
 
 function openLivePlayer(channelId, title) {
@@ -1214,13 +1573,24 @@ function openCustomCatchupModal(channels, defaultChannelId = null) {
   });
 }
 
-async function openSummaryDetail(summaryId) {
-  openModal("摘要详情", '<div class="page-loading"><span class="spinner"></span></div>', true);
+async function openSummaryDetail(summaryId, initialScroll = 0, fromStack = false) {
+  const ctx = {
+    restore: scrollTop => openSummaryDetail(summaryId, scrollTop, true),
+    chapters: [],
+  };
+  openModal("摘要详情", '<div class="page-loading"><span class="spinner"></span></div>', true, {
+    fromStack,
+    context: ctx,
+  });
   try {
     const row = await api(`/api/summaries/${summaryId}`);
+    ctx.chapters = row.chapters || [];
+    const recId = idOf(row.recording_id);
+    const playable = Boolean(recId) && row.recording_playable !== false;
     $("#modal-title").textContent = row.program_title || "摘要详情";
-    $("#modal-body").innerHTML = `<div class="detail-stack"><div class="meta-row"><span class="badge info">${esc(row.channel_id)}</span><span>${esc(formatDateTime(row.start_time || row.created_at))}</span></div>${summarySections(row, row.transcript)}<div class="button-row">${row.recording_id ? `<button class="button" data-summary-play>▶ 播放关联录像</button>` : ""}</div></div>`;
-    $("[data-summary-play]")?.addEventListener("click", () => openPlayer(idOf(row.recording_id), row.program_title));
+    $("#modal-body").innerHTML = `<div class="detail-stack"><div class="meta-row"><span class="badge info">${esc(row.channel_id)}</span><span>${esc(formatDateTime(row.start_time || row.created_at))}</span></div>${summarySections(row, row.transcript, { recordingId: recId, title: row.program_title, durationSec: row.recording_duration_sec, playable })}<div class="button-row">${recId ? `<button class="button" data-summary-play>▶ 播放关联录像</button><button class="button secondary" data-analysis-regenerate="${esc(recId)}">重新生成摘要</button>` : ""}</div></div>`;
+    $("[data-summary-play]")?.addEventListener("click", () => playInModalOrInline(recId, row.program_title, 0, null, true));
+    if (initialScroll > 0) $("#modal-body").scrollTop = initialScroll;
   } catch (error) { $("#modal-body").innerHTML = `<div class="error-panel">${esc(error.message)}</div>`; }
 }
 
@@ -1801,9 +2171,13 @@ async function checkHealth() {
 }
 
 $("#modal").addEventListener("click", event => {
-  if (event.target === $("#modal") || event.target.closest("[data-close-modal]")) closeModal();
+  if (event.target.closest("#modal-back") || event.target.closest("[data-close-modal]")) {
+    closeModal(false);
+  } else if (event.target === $("#modal")) {
+    closeModal(true);
+  }
 });
-document.addEventListener("keydown", event => { if (event.key === "Escape" && !$("#modal").hidden) closeModal(); });
+document.addEventListener("keydown", event => { if (event.key === "Escape" && !$("#modal").hidden) closeModal(false); });
 $("#refresh-button").addEventListener("click", () => { appState.channels = null; appState.bookmarks = null; renderRoute(); checkHealth(); });
 document.querySelectorAll(".nav-group-toggle").forEach(toggle => {
   toggle.addEventListener("click", () => {

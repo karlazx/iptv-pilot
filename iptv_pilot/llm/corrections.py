@@ -101,6 +101,9 @@ def regenerate(database, row):
             database.summary_versions.update_one({"recording_id": row["_id"], "generation": saved.get("generation", 0)},
                 {"$setOnInsert": {"document": saved, "created_at": now}}, upsert=True)
             database.summaries.update_one({"_id": saved["_id"]}, {"$set": {"ready_for_push": False, "push_processed": True, "outdated": True}})
+        notes_col = getattr(database, "analysis_notes", None)
+        if notes_col is not None and hasattr(notes_col, "delete_many"):
+            notes_col.delete_many({"recording_id": row["_id"]})
         queue_summary(database, row["_id"], revision)
         database.transcript_edits.update_one({"_id": token}, {"$set": {"state": "applied"}})
         return {"summary_state": "waiting", "revision": revision}
