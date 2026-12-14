@@ -10,6 +10,10 @@ function markBadge(text, tone, title) {
 
 async function renderRecordings() {
   const viewToken = appState.renderToken;
+  const params = hashQuery();
+  const deepPlay = params.get("play");
+  const deepT = Number(params.get("t")) || 0;
+  if (deepPlay) consumeHashParams(["play", "t"]);
   const [page, channels] = await Promise.all([loadLibrary("recordings"), loadChannels()]);
   if (viewToken !== appState.renderToken) return;
   const recordings = page.items;
@@ -131,6 +135,10 @@ async function renderRecordings() {
       catch (error) { toast(error.message, "error"); }
     }
   });
+  if (deepPlay) {
+    const row = recordings.find(item => item._id === deepPlay);
+    openPlayer(deepPlay, row?.program_title || "录像", deepT);
+  }
 }
 
 function badgeNode(status) {

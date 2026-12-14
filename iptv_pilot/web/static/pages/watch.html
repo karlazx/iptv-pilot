@@ -10,6 +10,19 @@
   <div class="panel-body detail-stack" data-field="rules"></div>
 </section>
 <section class="panel" data-view="events" hidden>
+  <form class="toolbar" id="watch-event-filter">
+    <label class="field grow"><span>关键词</span><input class="input" name="q" maxlength="200" placeholder="命中词或命中原文"></label>
+    <label class="field"><span>频道</span><select class="select" name="channel_id"></select></label>
+    <label class="field"><span>复核状态</span><select class="select" name="review_state">
+      <option value="">全部</option>
+      <option value="pending">待确认</option>
+      <option value="confirmed">已确认</option>
+      <option value="unconfirmed">未确认</option>
+      <option value="unavailable">暂无可用复核</option>
+    </select></label>
+    <button class="button secondary" type="submit">筛选</button>
+    <button class="button ghost" type="button" data-watch-filter-reset>重置</button>
+  </form>
   <div class="panel-body detail-stack" data-field="events"></div>
 </section>
 <template data-template="watch-rule">

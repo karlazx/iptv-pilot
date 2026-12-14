@@ -41,7 +41,12 @@ def env_config() -> dict[str, Any]:
         "recipient": os.getenv("SMTP_TO", ""),
         "use_ssl": _env_bool("SMTP_USE_SSL", True),
     }
-    return {"provider": channels[0], "channels": channels, "email": email}
+    return {
+        "provider": channels[0],
+        "channels": channels,
+        "email": email,
+        "web_base_url": os.getenv("PUSH_WEB_BASE_URL", ""),
+    }
 
 
 def _clean(value: Any) -> str:
@@ -75,7 +80,8 @@ def load_config(database) -> dict[str, Any]:
         email["use_ssl"] = bool(incoming["use_ssl"])
     if incoming.get("password"):
         email["password"] = str(incoming["password"])
-    return {"provider": provider, "channels": channels, "email": email}
+    web_base_url = _clean(stored.get("web_base_url")) if "web_base_url" in stored else base.get("web_base_url", "")
+    return {"provider": provider, "channels": channels, "email": email, "web_base_url": web_base_url}
 
 
 def public_config(database) -> dict[str, Any]:
@@ -85,6 +91,7 @@ def public_config(database) -> dict[str, Any]:
     return {
         "provider": config["provider"],
         "supported_providers": sorted(SUPPORTED_PROVIDERS),
+        "web_base_url": config.get("web_base_url", ""),
         "email": {
             "host": email.get("host", ""),
             "port": email.get("port", 465),
@@ -97,17 +104,19 @@ def public_config(database) -> dict[str, Any]:
     }
 
 
-def save_config(database, provider: str, email: dict[str, Any]) -> dict[str, Any]:
+def save_config(database, provider: str, email: dict[str, Any], web_base_url: str | None = None) -> dict[str, Any]:
     """Persist a new push configuration and return the masked public view.
 
     Fields the UI did not submit keep their stored value; an empty password
-    keeps the stored password instead of clearing it.
+    keeps the stored password instead of clearing it.  ``web_base_url`` is
+    authoritative when provided (an empty string clears the deep-link buttons).
     """
     provider = (provider or "none").strip().lower()
     if provider not in SUPPORTED_PROVIDERS:
         raise ValueError(f"unsupported push provider: {provider}")
     current = database.settings.find_one({"key": PUSH_CONFIG_KEY}) or {}
-    stored = (current.get("value") or {}).get("email") or {}
+    stored_value = current.get("value") or {}
+    stored = stored_value.get("email") or {}
     merged = {
         "host": _clean(email.get("host", stored.get("host", ""))),
         "port": int(email.get("port", stored.get("port", 465)) or 465),
@@ -121,11 +130,16 @@ def save_config(database, provider: str, email: dict[str, Any]) -> dict[str, Any
         merged["password"] = str(password)
     elif stored.get("password"):
         merged["password"] = stored["password"]
+    if web_base_url is None:
+        effective_base = _clean(stored_value.get("web_base_url"))
+    else:
+        effective_base = _clean(web_base_url)
     from datetime import UTC, datetime
 
     database.settings.update_one(
         {"key": PUSH_CONFIG_KEY},
-        {"$set": {"value": {"provider": provider, "email": merged}, "updated_at": datetime.now(UTC)}},
+        {"$set": {"value": {"provider": provider, "email": merged, "web_base_url": effective_base},
+                  "updated_at": datetime.now(UTC)}},
         upsert=True,
     )
     return public_config(database)

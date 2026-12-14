@@ -1,5 +1,6 @@
 """Watch endpoints protected by the application's existing API middleware."""
 
+import re
 from datetime import UTC, datetime, timedelta
 
 from bson import ObjectId
@@ -221,15 +222,27 @@ def router(get_database, serialize, object_id, *, recording_playback=None):
         return save_term(payload, term_id)
 
     @routes.get("/events")
-    def events(before: str | None = None, limit: int = Query(30, ge=1, le=100)):
+    def events(before: str | None = None, limit: int = Query(30, ge=1, le=100),
+               q: str = Query("", max_length=200), channel_id: str | None = Query(None, max_length=100),
+               review_state: str | None = Query(None, max_length=40)):
         collection = database().watch_events
-        filter_ = {}
+        clauses: list[dict] = []
         if before:
             marker = collection.find_one({"_id": object_id(before)}, {"first_at": 1})
             if marker is None:
                 raise HTTPException(404, "分页游标不存在")
-            filter_ = {"$or": [{"first_at": {"$lt": marker["first_at"]}},
-                               {"first_at": marker["first_at"], "_id": {"$lt": marker["_id"]}}]}
+            clauses.append({"$or": [{"first_at": {"$lt": marker["first_at"]}},
+                                    {"first_at": marker["first_at"], "_id": {"$lt": marker["_id"]}}]})
+        keyword = q.strip()
+        if keyword:
+            # re.escape keeps user input literal (no ReDoS) while matching Chinese substrings.
+            pattern = {"$regex": re.escape(keyword), "$options": "i"}
+            clauses.append({"$or": [{"term": pattern}, {"text": pattern}]})
+        if channel_id:
+            clauses.append({"channel_id": channel_id})
+        if review_state:
+            clauses.append({"review_state": review_state})
+        filter_ = {"$and": clauses} if clauses else {}
         items = list(collection.find(filter_, {"rule_first": 0, "verification_forms": 0, "evidence": 0,
                                                "review_token": 0})
                      .sort([("first_at", -1), ("_id", -1)]).limit(limit + 1))

@@ -92,6 +92,58 @@ function idOf(value) {
   return typeof value === "string" ? value : value?.$oid || "";
 }
 
+// ---全站 Hash 行动深链-------------------------------------------------------
+function hashQuery() {
+  return new URLSearchParams(location.hash.split("?")[1] || "");
+}
+function consumeHashParams(keys) {
+  const raw = location.hash.replace(/^#/, "");
+  const [path, qs] = raw.split("?");
+  const params = new URLSearchParams(qs || "");
+  let changed = false;
+  for (const key of keys) if (params.has(key)) { params.delete(key); changed = true; }
+  if (!changed) return;
+  const rest = params.toString();
+  history.replaceState(null, "", "#" + path + (rest ? "?" + rest : ""));
+}
+function navigateHash(target) {
+  closeModal(true);
+  if (location.hash === target) renderRoute();
+  else location.hash = target;
+}
+
+// ---多动作实体行动芯片气泡菜单----------------------------------------------
+function closeEntityActionMenu() {
+  document.getElementById("entity-action-menu")?.remove();
+  appState.entityMenuAnchor = null;
+}
+function openEntityActionMenu(anchor, entity) {
+  closeEntityActionMenu();
+  const q = encodeURIComponent(entity);
+  const items = [
+    ["summaries", "🔍 搜已录摘要", `#/summaries?q=${q}`],
+    ["epg", "📺 搜 7 天节目单与回放", `#/epg?q=${q}`],
+    ["watch", "👁 加入实时关注词", `#/watch?tab=rules&prefill_term=${q}`],
+  ];
+  if (appState.extensionPages?.qa) items.push(["qa", "💬 去知识库问答查证", `#/qa?q=${q}`]);
+  const menu = document.createElement("div");
+  menu.id = "entity-action-menu";
+  menu.className = "entity-action-menu";
+  menu.setAttribute("role", "menu");
+  menu.innerHTML = `<div class="entity-action-head">${esc(entity)}</div>`
+    + items.map(([key, label, target]) =>
+      `<button type="button" class="entity-action-item" role="menuitem" data-entity-action="${key}" data-entity-target="${esc(target)}">${label}</button>`).join("");
+  document.body.appendChild(menu);
+  const rect = anchor.getBoundingClientRect();
+  const mw = menu.offsetWidth, mh = menu.offsetHeight;
+  let left = Math.min(rect.left, window.innerWidth - mw - 8);
+  let top = rect.bottom + 6;
+  if (top + mh > window.innerHeight - 8) top = Math.max(8, rect.top - mh - 6);
+  menu.style.left = `${Math.max(8, left)}px`;
+  menu.style.top = `${top}px`;
+  appState.entityMenuAnchor = anchor;
+}
+
 function badge(status) {
   const [label, tone] = statusMeta[status] || [status || "未知", ""];
   return `<span class="badge ${tone}">${esc(label)}</span>`;
@@ -248,7 +300,7 @@ function loading() {
 }
 
 const pageDocuments = new Map();
-const PAGE_VERSION = "6";
+const PAGE_VERSION = "7";
 
 async function mountPage(name) {
   let parsed = pageDocuments.get(name);
@@ -528,22 +580,20 @@ async function openTranscriptEditor(recordingId, focus = null, offset = 0, searc
 }
 
 document.addEventListener('click', async event => {
+  const actionItem = event.target.closest('[data-entity-action]');
+  if (actionItem) {
+    const target = actionItem.dataset.entityTarget;
+    closeEntityActionMenu();
+    if (target) navigateHash(target);
+    return;
+  }
   const entityBtn = event.target.closest('[data-entity-search]');
   if (entityBtn) {
     const q = (entityBtn.dataset.entitySearch || '').trim();
-    if (q) {
-      const state = listState('summaries');
-      state.q = q;
-      state.cursor = '';
-      closeModal(true);
-      if (location.hash === '#/summaries') {
-        renderRoute();
-      } else {
-        location.hash = '#/summaries';
-      }
-    }
+    if (q) openEntityActionMenu(entityBtn, q);
     return;
   }
+  if (appState.entityMenuAnchor && !event.target.closest('#entity-action-menu')) closeEntityActionMenu();
   const toggleInline = event.target.closest('[data-inline-player-toggle]');
   if (toggleInline) {
     const host = $('#inline-player-mount');
@@ -624,7 +674,8 @@ function summarySections(summary, transcript, options = {}) {
         ${playable ? '<div class="inline-player-mount" id="inline-player-mount" hidden></div>' : ''}
         ${chapters.length ? renderChapterListHtml(chapters, recId) : '<p style="font-size:13px;color:var(--muted)">点击上方“展开播放器”或任意原文依据时间戳，即可在此处原位播放对应片段。</p>'}
       </section>` : ''}
-      ${entities.length || followUp ? `<section class="detail-section"><h3>${followUp ? '关键实体与后续节点' : '关键实体'}</h3>${entities.length ? `<div class="tag-list">${entities.map(entity => { const label = typeof entity === "string" ? entity : JSON.stringify(entity); return `<button class="tag entity-link" type="button" data-entity-search="${esc(label)}" title="点击搜索「${esc(label)}」相关历史摘要">${esc(label)}</button>`; }).join("")}</div>` : ''}${followUp ? `<p style="margin-top:${entities.length ? '12px' : '0'}">${esc(followUp)}</p>` : ""}</section>` : ""}
+      ${entities.length || followUp ? `<section class="detail-section"><h3>${followUp ? '关键实体与后续节点' : '关键实体'}</h3>${entities.length ? `<div class="tag-list">${entities.map(entity => { const label = typeof entity === "string" ? entity : JSON.stringify(entity); return `<button class="tag entity-link" type="button" data-entity-search="${esc(label)}" title="点击展开「${esc(label)}」的多动作行动菜单">${esc(label)}</button>`; }).join("")}</div>` : ''}${followUp ? `<p style="margin-top:${entities.length ? '12px' : '0'}">${esc(followUp)}</p>` : ""}</section>` : ""}
+      <div class="summary-agent-followup-slot" data-summary-agent-followup="${esc(idOf(summary._id))}" hidden></div>
       ${formatLlmUsageNote(summary.llm_usage)}` : ""}
     ${transcript ? `<section class="detail-section"><h3>转写全文</h3>${!(transcript.has_parts || transcript.segments?.some(s => s.part_id && s.part_id !== 'main')) ? `<div class="button-row"><a class="button small secondary" href="/api/recordings/${encodeURIComponent(idOf(transcript.recording_id))}/transcript/subtitles?format=srt">导出 SRT 字幕</a><a class="button small secondary" href="/api/recordings/${encodeURIComponent(idOf(transcript.recording_id))}/transcript/subtitles?format=vtt">导出 WebVTT 字幕</a></div>` : '<p>断流录像请在片段列表导出字幕。</p>'}<p>${esc(transcript.full_text || "暂无转写文本")}</p></section>` : ""}
   </div>`;
@@ -738,8 +789,9 @@ async function mountRecordingPlayer(host, options) {
   let hlsVod = false;
   let chapters = Array.isArray(initialChapters) ? initialChapters : [];
   let durationHint = Number(initialDurationHint) || 0;
+  let detail = null;
   try {
-    const detail = await api(`/api/recordings/${encodeURIComponent(recordingId)}`);
+    detail = await api(`/api/recordings/${encodeURIComponent(recordingId)}`);
     if (!partId && ["queued", "recording"].includes(detail.recording.status)) {
       toast("录像仍在录制或收尾，完成后即可播放。");
       return null;
@@ -759,6 +811,29 @@ async function mountRecordingPlayer(host, options) {
     toast(error.message, "error");
     return null;
   }
+  // Knowledge-preserving purge fallback: local video reclaimed, but the program
+  // is still inside the channel's online catchup window -> play the catchup
+  // stream seamlessly (chapters + seek preserved). Outside the window -> notice.
+  let purgedFallback = false;
+  let catchupProxyUrl = null;
+  const recRow = detail?.recording || {};
+  if (recRow.media_state === "purged") {
+    const stub = { recordingId, partId, seekTo: () => false, destroy() {} };
+    if (!recRow.catchup_fallback_available) {
+      host.innerHTML = '<div class="notice">本地视频文件已按保留策略回收，转写与摘要仍永久可查。该节目已超出频道在线回放窗口，无法再播放视频。</div>';
+      return stub;
+    }
+    try {
+      const query = new URLSearchParams({ channel_id: recRow.channel_id, start_time: recRow.start_time, end_time: recRow.end_time });
+      const play = await api(`/api/catchup/play?${query}`);
+      catchupProxyUrl = play.proxy_url;
+      purgedFallback = true;
+      hlsVod = true;
+    } catch (error) {
+      host.innerHTML = `<div class="notice">本地录像已瘦身回收，在线回放暂时不可用：${esc(error.message)}。转写与摘要仍永久可查。</div>`;
+      return stub;
+    }
+  }
   if (appState.recordingHls) {
     appState.recordingHls.destroy();
     appState.recordingHls = null;
@@ -768,13 +843,17 @@ async function mountRecordingPlayer(host, options) {
     appState.catchupHls = null;
   }
   const mediaBase = `/api/recordings/${encodeURIComponent(recordingId)}${partId ? `/parts/${encodeURIComponent(partId)}` : ""}`;
-  const preparingHint = hlsVod
-    ? "未压缩录像将边切边播，通常 1–3 秒起播（切完后支持全片任意跳转）。"
-    : "首次播放需要准备浏览器视频，通常等待数秒。";
-  host.innerHTML = `<div class="video-shell">
+  const preparingHint = purgedFallback
+    ? "本地录像已瘦身回收，正在连接在线回放流（不占用 NAS 磁盘）。"
+    : hlsVod
+      ? "未压缩录像将边切边播，通常 1–3 秒起播（切完后支持全片任意跳转）。"
+      : "首次播放需要准备浏览器视频，通常等待数秒。";
+  const purgedNotice = purgedFallback ? '<div class="notice" style="margin-bottom:10px;">本地录像已瘦身回收，已自动切换至在线回放流；转写、摘要与章节定位永久可用。</div>' : '';
+  const downloadAction = purgedFallback ? '' : `<a class="button secondary" href="${mediaBase}/download">${partId ? "下载此片段" : "下载原始录像"}</a>`;
+  host.innerHTML = `${purgedNotice}<div class="video-shell">
     <video data-rec-video controls preload="metadata" playsinline></video>
     <div class="video-preparing" data-rec-preparing><span class="spinner"></span><strong>正在准备浏览器视频</strong><small>${preparingHint}</small></div>
-  </div>${chapters.length ? '<div class="chapter-scrubber" data-chapter-scrubber></div>' : ''}<div class="playback-toolbar"><button class="button small secondary" data-seek-back type="button">−10 秒</button><label class="speed-control"><span>播放速度</span><select class="select" data-playback-rate><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label><button class="button small secondary" data-seek-forward type="button">+10 秒</button>${chapters.length ? '<span class="chapter-now-badge" data-chapter-now></span>' : ''}<span class="playback-time" data-playback-time>00:00 / --:--</span></div>${showChapterList && chapters.length ? renderChapterListHtml(chapters, recordingId) : ''}${showActions ? `<div class="modal-actions"><a class="button secondary" href="${mediaBase}/download">${partId ? "下载此片段" : "下载原始录像"}</a><button class="button secondary" data-close-modal type="button">关闭</button></div>` : ''}`;
+  </div>${chapters.length ? '<div class="chapter-scrubber" data-chapter-scrubber></div>' : ''}<div class="playback-toolbar"><button class="button small secondary" data-seek-back type="button">−10 秒</button><label class="speed-control"><span>播放速度</span><select class="select" data-playback-rate><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label><button class="button small secondary" data-seek-forward type="button">+10 秒</button>${chapters.length ? '<span class="chapter-now-badge" data-chapter-now></span>' : ''}<span class="playback-time" data-playback-time>00:00 / --:--</span></div>${showChapterList && chapters.length ? renderChapterListHtml(chapters, recordingId) : ''}${showActions ? `<div class="modal-actions">${downloadAction}<button class="button secondary" data-close-modal type="button">关闭</button></div>` : ''}`;
 
   const video = $("[data-rec-video]", host);
   const preparing = $("[data-rec-preparing]", host);
@@ -949,6 +1028,11 @@ async function mountRecordingPlayer(host, options) {
   };
 
   const loadMp4Fallback = () => {
+    if (purgedFallback) {
+      preparing.hidden = false;
+      preparing.innerHTML = '<strong>在线回放流中断</strong><small>本地录像已回收，请关闭后重新打开以重连在线回放，或稍后再试。</small>';
+      return;
+    }
     if (fellBackToMp4) return;
     fellBackToMp4 = true;
     vodComplete = true;
@@ -1000,13 +1084,13 @@ async function mountRecordingPlayer(host, options) {
   });
   $("[data-playback-rate]", host).addEventListener("change", event => { video.playbackRate = Number(event.currentTarget.value); });
 
-  const hlsUrl = `${mediaBase}/hls/index.m3u8`;
+  const hlsUrl = purgedFallback ? catchupProxyUrl : `${mediaBase}/hls/index.m3u8`;
   if (hlsVod && window.Hls?.isSupported()) {
     let startedPlayback = false;
     const hls = new window.Hls({
       enableWorker: true,
       lowLatencyMode: false,
-      startPosition: 0,
+      startPosition: purgedFallback ? Math.max(0, Number(startSeconds) || 0) : 0,
       maxBufferLength: 30,
       maxMaxBufferLength: 60,
       backBufferLength: 30,
@@ -2177,7 +2261,11 @@ $("#modal").addEventListener("click", event => {
     closeModal(true);
   }
 });
-document.addEventListener("keydown", event => { if (event.key === "Escape" && !$("#modal").hidden) closeModal(false); });
+document.addEventListener("keydown", event => {
+  if (event.key !== "Escape") return;
+  if (document.getElementById("entity-action-menu")) { closeEntityActionMenu(); return; }
+  if (!$("#modal").hidden) closeModal(false);
+});
 $("#refresh-button").addEventListener("click", () => { appState.channels = null; appState.bookmarks = null; renderRoute(); checkHealth(); });
 document.querySelectorAll(".nav-group-toggle").forEach(toggle => {
   toggle.addEventListener("click", () => {

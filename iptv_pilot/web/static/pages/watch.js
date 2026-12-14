@@ -29,23 +29,43 @@ const watchWeekdays = ["一", "二", "三", "四", "五", "六", "日"];
 const watchLanguages = { auto: "自动", zh: "中文", en: "英语", ja: "日语", ko: "韩语" };
 const watchTextList = value => value.split(/[\n,，]+/).map(item => item.trim()).filter(Boolean);
 
+const watchFilterState = { q: "", channel: "", review: "" };
+
 async function renderWatch() {
   const token = appState.renderToken;
-  const query = new URLSearchParams(location.hash.split("?")[1]);
+  const query = hashQuery();
   const rulesView = query.get("tab") === "rules";
   const before = query.get("before");
-  const path = rulesView ? "/api/watch/rules" : "/api/watch/events"
-    + (before ? `?before=${encodeURIComponent(before)}` : "");
+  const prefillTerm = query.get("prefill_term");
+  const deepQ = query.get("q"), deepChannel = query.get("channel"), deepReview = query.get("review");
+  if (deepQ != null) watchFilterState.q = deepQ;
+  if (deepChannel != null) watchFilterState.channel = deepChannel;
+  if (deepReview != null) watchFilterState.review = deepReview;
+  if (deepQ != null || deepChannel != null || deepReview != null || prefillTerm) {
+    consumeHashParams(["q", "channel", "review", "prefill_term"]);
+  }
+  const effectiveRulesView = rulesView || Boolean(prefillTerm);
+  let path;
+  if (effectiveRulesView) {
+    path = "/api/watch/rules";
+  } else {
+    const params = new URLSearchParams();
+    if (before) params.set("before", before);
+    if (watchFilterState.q) params.set("q", watchFilterState.q);
+    if (watchFilterState.channel) params.set("channel_id", watchFilterState.channel);
+    if (watchFilterState.review) params.set("review_state", watchFilterState.review);
+    path = "/api/watch/events" + (params.toString() ? `?${params}` : "");
+  }
   const [data, channels] = await Promise.all([api(path), loadChannels()]);
   if (token !== appState.renderToken) return;
   const view = await mountPage("watch");
   if (token !== appState.renderToken) return;
-  fillText(view, "intro", rulesView ? "设定关注频道和时段，进入时段后自动监测。" : "查看命中原文、提醒结果和可回看的证据。");
-  $("[data-field='events-link']", view).classList.toggle("secondary", rulesView);
-  $("[data-field='rules-link']", view).classList.toggle("secondary", !rulesView);
-  $("[data-view='rules']", view).hidden = !rulesView;
-  $("[data-view='events']", view).hidden = rulesView;
-  if (rulesView) {
+  fillText(view, "intro", effectiveRulesView ? "设定关注频道和时段，进入时段后自动监测。" : "查看命中原文、提醒结果和可回看的证据。");
+  $("[data-field='events-link']", view).classList.toggle("secondary", effectiveRulesView);
+  $("[data-field='rules-link']", view).classList.toggle("secondary", !effectiveRulesView);
+  $("[data-view='rules']", view).hidden = !effectiveRulesView;
+  $("[data-view='events']", view).hidden = effectiveRulesView;
+  if (effectiveRulesView) {
     const list = $("[data-field='rules']", view);
     if (!data.length) showEmpty(list, "暂无关注规则", "选择一个频道和时段，配置要查找的词。");
     for (const rule of data) {
@@ -74,7 +94,26 @@ async function renderWatch() {
     $("#watch-new-rule").addEventListener("click", () => open(null));
     $$("[data-watch-rule]").forEach(button => button.addEventListener("click", () =>
       open(data.find(rule => idOf(rule._id) === button.dataset.watchRule))));
+    if (prefillTerm) showWatchRule(channels, null, prefillTerm).catch(error => toast(error.message, "error"));
     return;
+  }
+  const filterForm = $("#watch-event-filter", view);
+  if (filterForm) {
+    filterForm.elements.q.value = watchFilterState.q;
+    filterForm.elements.channel_id.innerHTML = '<option value="">全部频道</option>'
+      + channels.map(c => `<option value="${esc(c.channel_id)}" ${c.channel_id === watchFilterState.channel ? "selected" : ""}>${esc(c.name || c.channel_id)}</option>`).join("");
+    filterForm.elements.review_state.value = watchFilterState.review;
+    filterForm.onsubmit = event => {
+      event.preventDefault();
+      watchFilterState.q = filterForm.elements.q.value.trim();
+      watchFilterState.channel = filterForm.elements.channel_id.value;
+      watchFilterState.review = filterForm.elements.review_state.value;
+      renderRoute();
+    };
+    $("[data-watch-filter-reset]", filterForm).onclick = () => {
+      watchFilterState.q = ""; watchFilterState.channel = ""; watchFilterState.review = "";
+      renderRoute();
+    };
   }
   const list = $("[data-field='events']", view);
   if (!data.items.length) showEmpty(list, "暂无命中", "有符合规则的实时转写时会在这里显示。");
@@ -165,10 +204,11 @@ function watchNumberField(label, name, value, min, max) {
   return `<label class="field"><span>${esc(label)}</span><input class="input" name="${esc(name)}" type="number" min="${min}" max="${max}" required value="${esc(String(value))}"></label>`;
 }
 
-async function showWatchRule(channels, rule) {
+async function showWatchRule(channels, rule, prefillTerm = "") {
   const token = appState.renderToken;
   const terms = await api("/api/watch/terms");
   if (token !== appState.renderToken) return;
+  const initialKeywords = rule?.keywords || (prefillTerm ? [prefillTerm] : []);
   const schedule = rule?.time_rule || {};
   const language = rule?.language || "auto";
   openModal(rule ? "编辑关注规则" : "新建关注规则", `<form class="form-grid" id="watch-rule-form">
@@ -181,7 +221,7 @@ async function showWatchRule(channels, rule) {
     <label class="field"><span>时区</span><input class="input" name="timezone" required value="${esc(schedule.timezone || "Asia/Shanghai")}"></label>
     <label class="field"><span>独立监测识别语言</span><select class="select" name="language">${Object.entries(watchLanguages).map(([value, text]) =>
       `<option value="${value}" ${value === language ? "selected" : ""}>${text}</option>`).join("")}</select></label>
-    <label class="field wide"><span>命中词（逗号或换行分隔）</span><textarea class="input" name="keywords">${esc((rule?.keywords || []).join("\n"))}</textarea></label>
+    <label class="field wide"><span>命中词（逗号或换行分隔）</span><textarea class="input" name="keywords">${esc(initialKeywords.join("\n"))}</textarea></label>
     <label class="field wide"><span>词表词条（可多选）</span><select class="select" name="term_ids" multiple></select></label>
     <label class="field wide"><span>排除词（逗号或换行分隔）</span><textarea class="input" name="exclude">${esc((rule?.exclude || []).join("\n"))}</textarea></label>
     <details class="wide"><summary>提醒与证据</summary><div class="form-grid">

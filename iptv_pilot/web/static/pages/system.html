@@ -46,6 +46,7 @@
         <label class="field"><span>密码 / 授权码</span><input class="input" name="password" type="password" autocomplete="new-password"></label>
         <label class="field"><span>发件人</span><input class="input" name="sender" placeholder="留空则使用账号"></label>
         <label class="field"><span>加密</span><select class="select" name="use_ssl"><option value="true">SSL / 465</option><option value="false">STARTTLS</option></select></label>
+        <label class="field wide"><span>Web 深链基址（可选）</span><input class="input" name="web_base_url" type="url" placeholder="https://iptv.example.com（留空则邮件不显示外跳按钮）"></label>
         <div class="button-row wide"><button class="button" type="submit">保存推送配置</button><button class="button secondary" type="button" id="push-test">发送测试邮件</button></div>
         <p class="form-hint wide">保存后推送服务即时生效，无需重启容器。修改的配置优先于 .env。</p>
       </form>
