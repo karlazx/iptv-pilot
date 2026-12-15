@@ -60,6 +60,11 @@ class Rule(BaseModel):
     pre_seconds: int = Field(default=30, ge=0, le=300)
     post_seconds: int = Field(default=60, ge=0, le=300)
     screenshots: int = Field(default=2, ge=0, le=5)
+    # Watch 2.0 intelligence policy.  Documents stored before rc.38 lack these
+    # keys; readers must treat missing as these defaults.
+    llm_triage: bool = True
+    filter_noise: bool = True
+    auto_catchup: Literal["off", "relevant_only", "always"] = "off"
 
 
 class Term(BaseModel):

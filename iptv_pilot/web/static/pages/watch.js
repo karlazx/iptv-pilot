@@ -38,11 +38,12 @@ async function renderWatch() {
   const before = query.get("before");
   const prefillTerm = query.get("prefill_term");
   const deepQ = query.get("q"), deepChannel = query.get("channel"), deepReview = query.get("review");
+  const deepEvent = query.get("event"), deepEscalate = query.get("escalate") === "1";
   if (deepQ != null) watchFilterState.q = deepQ;
   if (deepChannel != null) watchFilterState.channel = deepChannel;
   if (deepReview != null) watchFilterState.review = deepReview;
-  if (deepQ != null || deepChannel != null || deepReview != null || prefillTerm) {
-    consumeHashParams(["q", "channel", "review", "prefill_term"]);
+  if (deepQ != null || deepChannel != null || deepReview != null || prefillTerm || deepEvent) {
+    consumeHashParams(["q", "channel", "review", "prefill_term", "event", "escalate"]);
   }
   const effectiveRulesView = rulesView || Boolean(prefillTerm);
   let path;
@@ -125,7 +126,7 @@ async function renderWatch() {
     setCol(node, "review", watchReviewLabels[event.review_state]);
     setCol(node, "source", event.source === "independent" ? "独立监测" : "复用录制");
     setCol(node, "notice", watchNotificationLabels[event.notification_state]);
-    setCol(node, "text", shorten(event.text));
+    setCol(node, "text", shorten(event.triage?.headline || event.text));
     $("[data-watch-event]", node).dataset.watchEvent = idOf(event._id);
     list.append(node);
   }
@@ -148,11 +149,56 @@ async function renderWatch() {
   if (pager.childElementCount) list.append(pager);
   $$("[data-watch-event]").forEach(button => button.addEventListener("click", () =>
     showWatchEvent(button.dataset.watchEvent, token).catch(error => toast(error.message, "error"))));
+  if (deepEvent) showWatchEvent(deepEvent, token, { autoEscalate: deepEscalate }).catch(error => toast(error.message, "error"));
 }
 
-async function showWatchEvent(id, token) {
+const watchTriageLabels = { done: "LLM 已核验", fallback: "语境摘录（LLM 降级）", disabled: "未启用核验", filtered_noise: "已过滤噪声" };
+const watchCatchupLabels = { scheduled: "已预约整档回放追录", unavailable: "追录不可用" };
+
+function watchIntelligenceHtml(event) {
+  const program = event.epg_program || {};
+  const triage = event.triage || {};
+  const parts = [];
+  if (program.title) {
+    const range = program.start_time ? `（${formatTime(program.start_time)}–${program.end_time ? formatTime(program.end_time) : "…"}）` : "";
+    parts.push(`<p class="meta-row"><span class="badge info">📺 所属节目</span>${esc(program.title)}${esc(range)}</p>`);
+  }
+  if (triage.headline || (triage.brief_points || []).length) {
+    const points = (triage.brief_points || []).map(point => `<li>${esc(point)}</li>`).join("");
+    parts.push(`<section class="detail-section"><h3>⚡ 快讯提炼${triage.category ? ` · ${esc(triage.category)}` : ""}</h3>${triage.headline ? `<p><strong>${esc(triage.headline)}</strong></p>` : ""}${points ? `<ol style="margin:8px 0 0;">${points}</ol>` : ""}<p class="meta-row" style="margin-top:8px;"><span class="badge">${esc(watchTriageLabels[triage.state] || triage.state || "")}</span>${triage.is_relevant === false ? '<span class="badge danger">LLM 判定为噪声，已过滤邮件并返还额度</span>' : ""}${triage.reason ? ` <span>${esc(triage.reason)}</span>` : ""}</p></section>`);
+  } else if (triage.state) {
+    parts.push(`<p class="meta-row"><span class="badge">${esc(watchTriageLabels[triage.state] || triage.state)}</span>${triage.is_relevant === false ? '<span class="badge danger">已过滤噪声并返还额度</span>' : ""}</p>`);
+  }
+  if (event.context_text && event.context_text !== event.text) {
+    parts.push(`<details class="detail-section"><summary>📖 前后完整语境（约 ±60–90 秒）</summary><p style="white-space:pre-wrap;">${esc(event.context_text)}</p></details>`);
+  }
+  if (event.catchup_recording_id) {
+    parts.push(`<p class="meta-row"><span class="badge success">${esc(watchCatchupLabels[event.catchup_state] || "已追录")}</span><a class="button small secondary" href="#/recordings?play=${encodeURIComponent(idOf(event.catchup_recording_id))}">查看追录任务</a></p>`);
+  } else if (event.catchup_state === "unavailable") {
+    parts.push(`<p class="meta-row"><span class="badge warning">${esc(watchCatchupLabels.unavailable)}</span><span>${esc(event.catchup_reason || "")}</span></p>`);
+  }
+  return parts.join("");
+}
+
+async function escalateWatchEvent(id, button) {
+  if (button) button.disabled = true;
+  try {
+    const result = await api(`/api/watch/events/${encodeURIComponent(id)}/escalate-catchup`, { method: "POST" });
+    if (result.unavailable) toast(`追录不可用：${result.reason}`, "error");
+    else toast(result.deduplicated ? "该节目已在追录队列（幂等复用）" : "已预约播完后 30× 极速追录整档节目");
+    await showWatchEvent(id, appState.renderToken);
+  } catch (error) {
+    if (button) button.disabled = false;
+    toast(error.message, "error");
+  }
+}
+
+async function showWatchEvent(id, token, options = {}) {
   const event = await api(`/api/watch/events/${encodeURIComponent(id)}`);
   if (token !== appState.renderToken) return;
+  if (options.autoEscalate && !event.catchup_recording_id && event.catchup_state !== "unavailable") {
+    return escalateWatchEvent(id).then(() => {});
+  }
   const playback = event.media.state === "available";
   const channel = channelName(event.channel_id);
   const evidence = event.evidence || {};
@@ -160,9 +206,12 @@ async function showWatchEvent(id, token) {
   const showClip = playback && event.media.url;
   const reason = event.media.state === "expired" ? "证据已过期"
     : watchEvidenceReasons[evidence.reason] || (event.media.state === "saving" ? "证据正在生成" : "暂无可用录像");
+  const assistant = appState.extensionPages?.assistant
+    ? `<a class="button secondary" href="#/assistant?watch_event=${encodeURIComponent(idOf(event._id))}">✦ 带着此语境问智能助手</a>` : "";
   openModal(event.term, `<div class="detail-stack">
     <p class="meta-row">${esc(channel)} · ${esc(formatDateTime(event.first_at))} · ${esc(watchReviewLabels[event.review_state])}</p>
     <p>${esc(event.text)}</p>
+    ${watchIntelligenceHtml(event)}
     <p class="meta-row">提醒 ${esc(watchNotificationLabels[event.notification_state])}
       ${esc(watchNotificationReasons[event.notification_reason] || "")}</p>
     ${evidence.start_at ? `<p class="meta-row">片段 ${esc(formatTime(evidence.start_at))} 至 ${esc(formatTime(evidence.end_at))}
@@ -173,7 +222,9 @@ async function showWatchEvent(id, token) {
     ${playback ? '<button class="button" id="watch-play" type="button">从命中位置回看</button>'
     : `<p class="meta-row">${esc(reason)} · 此处保留命中原文</p>`}
     ${showClip ? '<div class="video-shell" id="watch-video-shell" hidden><video id="watch-video" controls preload="metadata" playsinline></video></div>' : ""}
+    <div class="button-row">${!event.catchup_recording_id && event.catchup_state !== "unavailable" ? '<button class="button" id="watch-escalate" type="button" title="播完后由 Catchup 30× 极速拉回整期节目并转写摘要">⚡ 追录当期完整节目并摘要</button>' : ""}${assistant}</div>
     </div>`);
+  $("#watch-escalate")?.addEventListener("click", event2 => escalateWatchEvent(idOf(event._id), event2.currentTarget));
   let pendingOffset = 0;
   const play = offset => {
     if (!showClip) {
@@ -233,6 +284,14 @@ async function showWatchRule(channels, rule, prefillTerm = "") {
       ${watchNumberField("命中前留存（秒）", "pre_seconds", rule?.pre_seconds ?? 30, 0, 300)}
       ${watchNumberField("命中后留存（秒）", "post_seconds", rule?.post_seconds ?? 60, 0, 300)}
       ${watchNumberField("每条命中的截图上限", "screenshots", rule?.screenshots ?? 2, 0, 5)}
+      <label class="check wide"><input name="llm_triage" type="checkbox" ${rule?.llm_triage !== false ? "checked" : ""}> LLM 误报过滤与快讯提炼（异常时自动降级为语境摘录，绝不漏报）</label>
+      <label class="check wide"><input name="filter_noise" type="checkbox" ${rule?.filter_noise !== false ? "checked" : ""}> 判定为广告/同音误报时不发邮件并返还当日额度（事件仍保留可复查）</label>
+      <label class="field wide"><span>整档节目自动追录</span><select class="select" name="auto_catchup">
+        <option value="off" ${(rule?.auto_catchup || "off") === "off" ? "selected" : ""}>关闭</option>
+        <option value="relevant_only" ${rule?.auto_catchup === "relevant_only" ? "selected" : ""}>仅 LLM 判定高相关时（推荐）</option>
+        <option value="always" ${rule?.auto_catchup === "always" ? "selected" : ""}>每次命中都追录当期节目</option>
+      </select></label>
+      <p class="form-hint wide">开启后命中播完约 2 分钟由 Catchup 30× 极速拉回整期节目转写摘要；同档节目多次命中只拉取一次。需频道已绑定可用回放源。</p>
     </div></details>
     <label><input name="enabled" type="checkbox" ${rule?.enabled ? "checked" : ""}> 启用关注</label>
     <div class="modal-actions wide"><button class="button" type="submit">保存规则</button></div>
@@ -266,6 +325,8 @@ async function showWatchRule(channels, rule, prefillTerm = "") {
       cooldown_minutes: Number(formData.get("cooldown_minutes")),
       pre_seconds: Number(formData.get("pre_seconds")), post_seconds: Number(formData.get("post_seconds")),
       screenshots: Number(formData.get("screenshots")),
+      llm_triage: formData.has("llm_triage"), filter_noise: formData.has("filter_noise"),
+      auto_catchup: formData.get("auto_catchup") || "off",
     };
   });
 }

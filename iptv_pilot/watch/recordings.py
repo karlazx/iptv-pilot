@@ -49,6 +49,14 @@ def store_hit(database, recording, chunk, rule, match, now, session):
         window = next((item["start_time"] for item in occurrences(rule, instant, instant)
                        if item["start_time"] <= instant < item["end_time"]), instant)
         scope = f"{recording['channel_id']}:{window.isoformat()}" if independent else str(recording["_id"])
+        program = database.epg_programs.find_one(
+            {"channel_id": recording["channel_id"],
+             "start_time": {"$lte": instant}, "end_time": {"$gt": instant}},
+            {"title": 1, "start_time": 1, "end_time": 1}, session=session,
+        )
+        epg_program = {"title": program["title"], "start_time": program["start_time"],
+                       "end_time": program["end_time"]} if program else None
+        ready_delay = min(max(rule.get("post_seconds", 60), 45), 90)
         collection.insert_one({
             "_id": event_id, **identity, "term": match["term"], "text": match["text"],
             "first_at": instant, "created_at": now, "review_after": now,
@@ -62,6 +70,8 @@ def store_hit(database, recording, chunk, rule, match, now, session):
             "evidence_scope": scope, "evidence": {"state": "pending", "next_at": now},
             "pre_seconds": rule["pre_seconds"], "post_seconds": rule["post_seconds"],
             "screenshots": rule.get("screenshots", 2),
+            "epg_program": epg_program,
+            "enrichment": {"state": "pending", "ready_at": instant + timedelta(seconds=ready_delay)},
         }, session=session)
     else:
         event_id = event["_id"]
