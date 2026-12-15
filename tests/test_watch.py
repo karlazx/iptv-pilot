@@ -156,8 +156,13 @@ def test_recording_match_retries_and_delivery_share_one_daily_charge(database, m
     assert database.watch_events.count_documents({}) == 1
     event = database.watch_events.find_one()
     assert len(event["rule_ids"]) == 2
+    # rc.38 Watch 2.0: EPG binding (no rows here -> None) and the enrichment delay gate.
+    assert event["epg_program"] is None
+    assert event["enrichment"]["state"] == "pending"
+    assert now <= event["enrichment"]["ready_at"] <= event["first_at"] + timedelta(seconds=90)
     assert database.watch_event_points.count_documents({"event_id": event["_id"]}) == 2
     assert database.watch_deliveries.count_documents({}) == 1
+    assert database.watch_deliveries.find_one()["ready_at"] == event["enrichment"]["ready_at"]
     assert database.watch_delivery_days.find_one()["count"] == 1
     assert not list(recordings.recent_chunks(database, now))
 
@@ -167,16 +172,20 @@ def test_recording_match_retries_and_delivery_share_one_daily_charge(database, m
     sent = []
 
     class Provider:
-        def __init__(self, config):
+        def __init__(self, config, web_base_url=""):
             assert config["recipient"] == "to@example.test"
 
-        def push_text(self, text):
-            sent.append(text)
+        def send_rich(self, subject, text_body, html_body=None, inline_images=None):
+            sent.append((subject, text_body, html_body))
             return True
 
-    delivery.send_once(database, now, Provider)
-    delivery.send_once(database, now, Provider)
-    assert len(sent) == 1 and "待确认" in sent[0]
+    # Deliveries wait for the enrichment ready_at (45–90s after the hit).
+    later = now + timedelta(seconds=120)
+    delivery.send_once(database, later, Provider)
+    delivery.send_once(database, later, Provider)
+    assert len(sent) == 1
+    subject, text_body, html_body = sent[0]
+    assert subject.startswith("直播关注快讯 · ") and text_body != html_body
 
     transcript = database.transcripts.insert_one({"segments": [segment(10, 11, "美國")]}).inserted_id
     database.recordings.update_one({"_id": row["_id"]}, {"$set": {
@@ -241,11 +250,11 @@ def test_delivery_failure_preserves_budget_only_when_outcome_unknown(
     attempted = []
 
     class Provider:
-        def __init__(self, config):
+        def __init__(self, config, web_base_url=""):
             pass
 
-        def push_text(self, text):
-            attempted.append(text)
+        def send_rich(self, subject, text_body, html_body=None, inline_images=None):
+            attempted.append(subject)
             raise failure
 
     for _ in range(2):
@@ -472,7 +481,9 @@ def test_watch_mail_is_delivered_once_to_a_loopback_smtp_receiver(database, tmp_
             delivery.send_once(database, now)
             assert len(received) == 1
             assert received[0]["To"] == "receiver@example.test"
-            assert "待确认" in received[0].get_content() and "人工智能" in received[0].get_content()
+            plain = received[0].get_body(preferencelist=("plain",)).get_content()
+            assert "实时关注快讯" in plain and "人工智能" in plain
+            assert received[0].get_body(preferencelist=("html",)) is not None
             assert database.watch_events.find_one({"_id": event_id})["notification_state"] == "sent"
         finally:
             server.shutdown()

@@ -19,6 +19,12 @@ let storage = { cache_minutes: 30, cache_gib: 8, evidence_gib: 100, retention_da
 let transcriptDisplay = { script: "simplified" };
 w.fetch = async (url, options) => {
   requests.push({ url, options });
+  if (url.startsWith("/static/pages/")) {
+    const path = `iptv_pilot/web/static/pages/${url.split("?")[0].split("/").pop()}`;
+    if (fs.existsSync(path)) return new Response(fs.readFileSync(path, "utf8"), {
+      headers: { "Content-Type": "text/html" },
+    });
+  }
   if (url === "/api/watch/rules" && options.method === "POST") {
     saved = JSON.parse(options.body);
     return Response.json({ ...saved, _id: "2" });
@@ -37,7 +43,11 @@ w.fetch = async (url, options) => {
     "/api/watch/rules": saved ? [{ ...saved, _id: "2" }] : [],
     "/api/watch/events": { items: [synthetic] },
     "/api/watch/events/1": { ...synthetic, media: { state: "available", url: "/watch/assets/1/clip?token=signed", offset: 17 },
-      evidence: { screenshots: [{ url: "/watch/assets/1/shot-0?token=signed", offset: 18 }] } },
+      evidence: { screenshots: [{ url: "/watch/assets/1/shot-0?token=signed", offset: 18 }] },
+      epg_program: { title: "合成节目", start_time: synthetic.first_at, end_time: synthetic.first_at },
+      context_text: "[19:00:00] 合成完整语境提到人工智能",
+      triage: { state: "done", is_relevant: true, headline: "合成快讯标题", brief_points: ["要点一"] } },
+    "/api/watch/events/1/escalate-catchup": { recording_id: "r9", deduplicated: false },
     "/api/watch/settings/storage": storage,
     "/api/watch/status": { capture: { state: "independent", channel_id: "test" },
       cache_bytes: 1200, evidence_bytes: 2200, queue_lag_seconds: 3, coverage_gaps: [] },
@@ -74,7 +84,10 @@ function executeScript(source) {
 
 (async () => {
   try {
-    executeScript(fs.readFileSync(`${staticRoot}/watch.js`, "utf8"));
+    for (const name of ["watch", "status", "epg", "subscriptions", "recordings", "summaries",
+                        "bookmarks", "channels", "sources", "system"]) {
+      executeScript(fs.readFileSync(`${staticRoot}/pages/${name}.js`, "utf8"));
+    }
     executeScript(fs.readFileSync(`${staticRoot}/app.js`, "utf8")
       .split('window.addEventListener("hashchange", renderRoute);')[0]);
     await w.renderRoute();
@@ -105,7 +118,23 @@ function executeScript(source) {
     assert.equal(saved.enabled, true);
     assert.equal(saved.daily_limit, 3);
     assert.equal(saved.time_rule.timezone, "Asia/Shanghai");
-    assert.equal(requests.filter(request => request.options.method === "POST").length, 1);
+    assert.equal(saved.llm_triage, true);
+    assert.equal(saved.auto_catchup, "off");
+    assert.equal(requests.filter(request => request.url === "/api/watch/rules"
+      && request.options.method === "POST").length, 1);
+
+    // rc.38: intelligence blocks render and one-click escalation posts idempotently.
+    w.location.hash = "#/watch";
+    await w.renderRoute();
+    $("[data-watch-event]").click();
+    await waitUntil(() => $("#watch-escalate"));
+    assert.match($("#modal-body").textContent, /合成快讯标题|要点一/);
+    assert.match($("#modal-body").textContent, /合成节目/);
+    assert.match($("#modal-body").textContent, /合成完整语境/);
+    $("#watch-escalate").click();
+    await waitUntil(() => requests.some(request => request.url === "/api/watch/events/1/escalate-catchup"
+      && request.options.method === "POST"));
+    $("#modal [data-close-modal]").click();
 
     w.location.hash = "#/watch-storage";
     await w.renderRoute();

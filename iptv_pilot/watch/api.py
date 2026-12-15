@@ -237,7 +237,8 @@ def router(get_database, serialize, object_id, *, recording_playback=None):
         if keyword:
             # re.escape keeps user input literal (no ReDoS) while matching Chinese substrings.
             pattern = {"$regex": re.escape(keyword), "$options": "i"}
-            clauses.append({"$or": [{"term": pattern}, {"text": pattern}]})
+            clauses.append({"$or": [{"term": pattern}, {"text": pattern},
+                                    {"context_text": pattern}, {"epg_program.title": pattern}]})
         if channel_id:
             clauses.append({"channel_id": channel_id})
         if review_state:
@@ -278,6 +279,17 @@ def router(get_database, serialize, object_id, *, recording_playback=None):
                       .sort("at", -1).limit(30))
         event.pop("review_token", None)
         return serialize({**event, "media": media, "evidence": public, "points": points})
+
+    @routes.post("/events/{event_id}/escalate-catchup")
+    def escalate_catchup(event_id: str):
+        """Idempotently schedule the full-program catchup recording for one hit."""
+        from iptv_pilot.watch.escalation import escalate_event
+
+        db = database()
+        event = db.watch_events.find_one({"_id": object_id(event_id)})
+        if event is None:
+            raise HTTPException(404, "关注命中不存在")
+        return serialize(escalate_event(db, event))
 
     def link(event_id, asset_id):
         return f"/watch/assets/{event_id}/{asset_id}?token={signer.sign(f'{event_id}/{asset_id}')}"

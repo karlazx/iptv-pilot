@@ -20,7 +20,7 @@ from iptv_pilot.settings import (
 from iptv_pilot.watch import enabled as watch_enabled
 
 LOG = logging.getLogger(__name__)
-WATCH_JOBS = {"watch", "watch-delivery", "watch-evidence"}
+WATCH_JOBS = {"watch", "watch-delivery", "watch-evidence", "watch-enrichment"}
 
 
 def jobs(database):
@@ -80,7 +80,7 @@ def jobs(database):
     }
     if watch_enabled():
         from iptv_pilot.recorder.main import _ffmpeg_executable
-        from iptv_pilot.watch import delivery, evidence, recordings
+        from iptv_pilot.watch import delivery, enrichment, evidence, recordings
 
         match_ready = False
         delivery_ready = False
@@ -90,6 +90,7 @@ def jobs(database):
             nonlocal match_ready
             if not match_ready:
                 recordings.setup(database)
+                enrichment.setup(database)
                 match_ready = True
             recordings.run_once(database, delivery.reserve)
 
@@ -107,10 +108,14 @@ def jobs(database):
                 evidence_ready = True
             evidence.run_once(database, _ffmpeg_executable())
 
+        def enrich_watch():
+            enrichment.run_once(database)
+
         interval = seconds("WATCH_POLL_SECONDS", "5")
         available["watch"] = (match_watch, interval)
         available["watch-delivery"] = (send_watch, interval)
         available["watch-evidence"] = (save_evidence, interval)
+        available["watch-enrichment"] = (enrich_watch, interval)
     from iptv_pilot.extensions import load_host
 
     for name, run, interval in load_host().workers:
