@@ -140,6 +140,8 @@ def recent_chunks(database, now, *, independent=False):
 def media_reference(recording, event):
     if not recording:
         return {"state": "unavailable"}
+    if recording.get("media_state") == "purged":
+        return {"state": "unavailable"}
     offset = event["offset"]
     parts = recording.get("recording_parts", [])
     if parts:

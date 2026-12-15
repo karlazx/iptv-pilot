@@ -21,6 +21,7 @@ MEDIA_KEY = "media_config"
 LIVE_NORMALIZE_KEY = "live_normalize"
 PUSH_RUNTIME_KEY = "push_runtime"
 CATCHUP_KEY = "catchup_config"
+MEDIA_LIFECYCLE_KEY = "media_lifecycle"
 
 LLM_PROVIDERS = {"mock", "ark", "openai", "custom"}
 LLM_EFFORTS = {"", "none", "minimal", "low", "medium", "high", "xhigh", "max"}
@@ -575,6 +576,38 @@ def public_catchup_settings(database) -> dict[str, Any]:
     return load_catchup(database)
 
 
+def _media_lifecycle_defaults() -> dict[str, Any]:
+    return {
+        "enabled": store.env_bool("MEDIA_LIFECYCLE_ENABLED", False),
+        "interval_seconds": store.env_int("MEDIA_LIFECYCLE_INTERVAL_SECONDS", 86400),
+        "retention_days": store.env_int("MEDIA_LIFECYCLE_RETENTION_DAYS", 0),
+        "min_free_gib": store.env_float("MEDIA_LIFECYCLE_MIN_FREE_GIB", 20.0),
+        "batch_limit": store.env_int("MEDIA_LIFECYCLE_BATCH_LIMIT", 20),
+    }
+
+
+def _media_lifecycle_normalize(value: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "enabled": bool(value.get("enabled", base["enabled"])),
+        "interval_seconds": store.clamp_int(value.get("interval_seconds", base["interval_seconds"]), base["interval_seconds"], 3600, 604800),
+        "retention_days": store.clamp_int(value.get("retention_days", base["retention_days"]), base["retention_days"], 0, 3650),
+        "min_free_gib": store.clamp_float(value.get("min_free_gib", base["min_free_gib"]), base["min_free_gib"], 0.0, 100000.0),
+        "batch_limit": store.clamp_int(value.get("batch_limit", base["batch_limit"]), base["batch_limit"], 1, 500),
+    }
+
+
+def load_media_lifecycle(database) -> dict[str, Any]:
+    return store.load_section(database, MEDIA_LIFECYCLE_KEY, _media_lifecycle_defaults, _media_lifecycle_normalize)
+
+
+def save_media_lifecycle(database, payload: dict[str, Any]) -> dict[str, Any]:
+    return store.save_section(database, MEDIA_LIFECYCLE_KEY, payload, _media_lifecycle_defaults, _media_lifecycle_normalize)
+
+
+def public_media_lifecycle(database) -> dict[str, Any]:
+    return load_media_lifecycle(database)
+
+
 SECTIONS: dict[str, tuple[Callable, Callable, Callable]] = {
     "outbound_proxy": (load_outbound_proxy, save_outbound_proxy, public_outbound_proxy),
     "llm": (load_llm, save_llm, public_llm),
@@ -586,6 +619,7 @@ SECTIONS: dict[str, tuple[Callable, Callable, Callable]] = {
     "stream_quality": (load_stream_quality, save_stream_quality, public_stream_quality),
     "embedding": (load_embedding, save_embedding, public_embedding),
     "media": (load_media, save_media, public_media),
+    "media_lifecycle": (load_media_lifecycle, save_media_lifecycle, public_media_lifecycle),
     "live_normalize": (load_live_normalize, save_live_normalize, public_live_normalize),
     "push_runtime": (load_push_runtime, save_push_runtime, public_push_runtime),
 }

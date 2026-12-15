@@ -2,6 +2,14 @@
 
 async function renderSummaries() {
   const viewToken = appState.renderToken;
+  const params = hashQuery();
+  const deepQ = params.get("q");
+  const deepDetail = params.get("detail");
+  if (deepQ != null) {
+    const state = listState("summaries");
+    state.q = deepQ; state.cursor = ""; state.history = [];
+  }
+  if (deepQ != null || deepDetail) consumeHashParams(["q", "detail"]);
   const page = await loadLibrary("summaries");
   if (viewToken !== appState.renderToken) return;
   const view = await mountPage("summaries");
@@ -46,4 +54,5 @@ async function renderSummaries() {
       catch (error) { toast(error.message, "error"); }
     }
   });
+  if (deepDetail) openSummaryDetail(deepDetail);
 }

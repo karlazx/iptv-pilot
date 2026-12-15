@@ -14,6 +14,11 @@ function buildQuickDates(selectedDate) {
 }
 
 async function renderEpg() {
+  const params = hashQuery();
+  const deepQ = params.get("q");
+  const deepChannel = params.get("channel");
+  const deepDate = params.get("date");
+  if (deepQ || deepChannel || deepDate) consumeHashParams(["q", "channel", "date"]);
   const channels = await loadChannels();
   const preferredChannel = channels.find(item => item.channel_id === "CCTV-1")?.channel_id || channels[0]?.channel_id;
   if (!appState.channelSelectionInitialized) {
@@ -21,6 +26,13 @@ async function renderEpg() {
     appState.channelSelectionInitialized = true;
   } else if (appState.selectedChannel && !channels.some(item => item.channel_id === appState.selectedChannel)) {
     appState.selectedChannel = null;
+  }
+  if (deepChannel && channels.some(item => item.channel_id === deepChannel)) {
+    appState.selectedChannel = deepChannel;
+    appState.channelSelectionInitialized = true;
+  } else if (deepQ) {
+    appState.selectedChannel = null;
+    appState.channelSelectionInitialized = true;
   }
   const selected = appState.selectedChannel;
   const groups = Object.groupBy ? Object.groupBy(channels, channelCategory) : channels.reduce((all, item) => {
@@ -31,7 +43,7 @@ async function renderEpg() {
     .filter(group => groups[group])
     .map(group => [group, groups[group]]);
   const view = await mountPage("epg");
-  const initialDate = localDateValue();
+  const initialDate = /^\d{4}-\d{2}-\d{2}$/.test(deepDate || "") ? deepDate : localDateValue();
   $("#epg-date").value = initialDate;
   const syncDatePills = currentDate => {
     const container = $("#epg-date-pills");
@@ -114,7 +126,12 @@ async function renderEpg() {
   $("#epg-search").addEventListener("input", event => {
     if (!event.currentTarget.value.trim()) loadProgramme().catch(renderError);
   });
-  await loadProgramme();
+  if (deepQ) {
+    $("#epg-search").value = deepQ;
+    await searchEpg(loadProgramme);
+  } else {
+    await loadProgramme();
+  }
 }
 
 function makeEpgActionButton(className, label, attrs = {}) {

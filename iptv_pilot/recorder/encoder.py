@@ -41,6 +41,7 @@ from iptv_pilot.recorder.encoding import (
     in_encode_window,
     load_settings,
 )
+from iptv_pilot.recorder.lifecycle import media_lifecycle_loop
 from iptv_pilot.settings import load_recording_runtime
 
 logger = logging.getLogger(__name__)
@@ -1155,6 +1156,10 @@ def main() -> None:
     stop = threading.Event()
     heartbeat = threading.Thread(target=heartbeat_loop, args=(database, stop), daemon=True)
     heartbeat.start()
+    lifecycle = threading.Thread(
+        target=media_lifecycle_loop, args=(database, stop), name="media-lifecycle", daemon=True
+    )
+    lifecycle.start()
     deferred_logged = False
     with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="encode") as pool:
         futures = set()

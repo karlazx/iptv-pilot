@@ -138,6 +138,18 @@ async function renderStatus() {
     "catchup-last",
     cu.last_completed_at ? `${formatDateTime(cu.last_completed_at)}${speedInfo}` : "暂无",
   );
+  const lc = status.media_lifecycle || {};
+  const lcBadge = $("[data-field='lifecycle-badge']", view);
+  if (lcBadge) {
+    if (lc.enabled) { lcBadge.classList.add("success"); lcBadge.textContent = "已开启"; }
+    else { lcBadge.textContent = "已关闭"; }
+  }
+  fillText(view, "lifecycle-policy", lc.enabled
+    ? `每 ${Math.round((lc.interval_seconds || 86400) / 3600)}h 巡检 · 保留 ${lc.retention_days || 0} 天 · 水位 ${lc.min_free_gib ?? 20} GiB · 单轮 ≤${lc.batch_limit ?? 20}`
+    : "默认关闭，仅手动开启后生效");
+  fillText(view, "lifecycle-total", `${lc.total_purged ?? 0} 条 · 释放 ${formatBytes(lc.total_freed_bytes ?? 0)} · 现存 purged ${lc.purged_recordings ?? 0} 条`);
+  fillText(view, "lifecycle-last", lc.last_run_at ? `${formatDateTime(lc.last_run_at)}（回收 ${lc.last_purged ?? 0} 条 / ${formatBytes(lc.last_freed_bytes ?? 0)}）` : "尚未巡检");
+  fillText(view, "lifecycle-disk", lc.free_bytes != null ? `${formatBytes(lc.free_bytes)} / ${formatBytes(lc.total_bytes)}` : "—");
   fillText(view, "health-time", formatDateTime(health.time));
   fillText(view, "latest-summary", formatDateTime(status.latest_summary_at));
 }

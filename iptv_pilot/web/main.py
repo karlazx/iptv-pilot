@@ -485,6 +485,9 @@ class PushEmailConfig(BaseModel):
 class PushConfigUpdate(BaseModel):
     provider: Literal["none", "email"] = "none"
     email: PushEmailConfig = Field(default_factory=PushEmailConfig)
+    # None = keep stored value (partial saves must not clear it); "" = explicitly
+    # disable the deep-link buttons; a URL = enable them.
+    web_base_url: str | None = Field(default=None, max_length=500)
 
 
 class RecordingEncodeUpdate(BaseModel):
@@ -1795,6 +1798,28 @@ def _resolve_catchup_channel(
     return channel, rendered
 
 
+def catchup_fallback_available(recording: dict) -> bool:
+    """True when a purged recording can still be played via online catchup.
+
+    Reuses the exact playback gate (``_resolve_catchup_channel``) so the frontend
+    "playable" hint never disagrees with ``/api/catchup/play`` (window, <=6h,
+    template params, host whitelist, auth health).
+    """
+    if recording.get("media_state") != "purged":
+        return False
+    start = recording.get("start_time")
+    end = recording.get("end_time")
+    if not isinstance(start, datetime) or not isinstance(end, datetime):
+        return False
+    try:
+        _resolve_catchup_channel(
+            recording.get("channel_id"), _ensure_utc(start), _ensure_utc(end), allow_future=False
+        )
+    except HTTPException:
+        return False
+    return True
+
+
 @app.get("/api/catchup/play")
 def play_catchup(
     channel_id: str = Query(min_length=1, max_length=100),
@@ -1929,11 +1954,20 @@ def summary_detail(summary_id: str) -> dict:
     if summary.get("recording_id"):
         rec = database.recordings.find_one(
             {"_id": summary["recording_id"]},
-            {"duration_sec": 1, "status": 1, "file_path": 1, "recording_parts": 1},
+            {"duration_sec": 1, "status": 1, "file_path": 1, "recording_parts": 1,
+             "media_state": 1, "channel_id": 1, "start_time": 1},
         )
         if rec:
             extra["recording_duration_sec"] = rec.get("duration_sec")
-            extra["recording_playable"] = bool(rec.get("file_path") or rec.get("recording_parts")) and rec.get("status") not in {"queued", "recording"}
+            purged = rec.get("media_state") == "purged"
+            fallback = catchup_fallback_available(rec)
+            extra["media_state"] = rec.get("media_state") or "available"
+            extra["catchup_fallback_available"] = fallback
+            extra["recording_playable"] = (
+                fallback if purged
+                else bool(rec.get("file_path") or rec.get("recording_parts"))
+                and rec.get("status") not in {"queued", "recording"}
+            )
     return serialize({**summary, **extra, "transcript": display_transcript(transcript, script)})
 
 
@@ -2172,7 +2206,12 @@ def recording_detail(recording_id: str) -> dict:
     live["text"] = display_text(live["text"], script)
     return serialize(
         {
-            "recording": {**recording, "hls_vod": is_ts_media(recording.get("file_path"))},
+            "recording": {
+                **recording,
+                "hls_vod": is_ts_media(recording.get("file_path")),
+                "media_state": recording.get("media_state") or "available",
+                "catchup_fallback_available": catchup_fallback_available(recording),
+            },
             "transcript": display_transcript(transcript, script),
             "summary": summary,
             "push_events": events,
@@ -2328,6 +2367,11 @@ def media_recording(recording_id: str) -> dict:
         raise HTTPException(status_code=404, detail="录制任务不存在")
     if recording.get("status") in {"queued", "recording"}:
         raise HTTPException(status_code=409, detail="录制任务尚未完成")
+    if recording.get("media_state") == "purged":
+        raise HTTPException(
+            status_code=410,
+            detail="本地视频已按保留策略回收，转写与摘要仍永久可查；7 天内可自动切换在线回放。",
+        )
     return recording
 
 
@@ -2517,6 +2561,7 @@ def set_push_config(payload: PushConfigUpdate) -> dict:
                 database,
                 payload.provider,
                 payload.email.model_dump(),
+                payload.web_base_url,
             )
         )
     except ValueError as exc:
@@ -2585,6 +2630,7 @@ def set_managed_settings(section: str, payload: dict[str, Any]) -> dict:
 @app.get("/api/system/status")
 def system_status() -> dict:
     from iptv_pilot.common.runtime import pipeline_status
+    from iptv_pilot.recorder.lifecycle import status_block as media_lifecycle_status
 
     running = list(
         database.recordings.find(
@@ -2670,6 +2716,7 @@ def system_status() -> dict:
             (database.summaries.find_one(sort=[("created_at", -1)]) or {}).get("created_at")
         ),
         "normalizer_pool": _normalizer_pool(),
+        "media_lifecycle": serialize(media_lifecycle_status(database)),
     }
 
 

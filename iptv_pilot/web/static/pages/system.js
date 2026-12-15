@@ -16,6 +16,7 @@ function managedPanelsHtml(managed) {
   const streamQuality = managed.stream_quality || {};
   const embedding = managed.embedding || {};
   const media = managed.media || {};
+  const mediaLifecycle = managed.media_lifecycle || {};
   const liveNormalize = managed.live_normalize || {};
   const pushRuntime = managed.push_runtime || {};
   const proxy = managed.outbound_proxy || {};
@@ -135,6 +136,13 @@ function managedPanelsHtml(managed) {
       managedInput("队列等待告警秒", "queue_wait_warning_seconds", media.queue_wait_warning_seconds, "number", "", "任务排队超过这个时间，状态页标为等待过久。"),
       managedInput("队列进度告警秒", "queue_progress_warning_seconds", media.queue_progress_warning_seconds, "number", "", "任务处理中这么久没有新进度，状态页标为进度异常。"),
     ].join("")),
+    managedPanel("media_lifecycle", "媒体瘦身（每日巡检）", "默认关闭。开启后仅回收已处理完成、未收藏录像的大体积视频文件，转写/OCR/摘要与知识库向量永久保留；7 天内点播放自动切在线回放。由 encoder 每日巡检一次。", [
+      managedSelect("启用自动瘦身", "enabled", mediaLifecycle.enabled ? "true" : "false", [["true", "是"], ["false", "否"]], "默认关闭。开启前请确认保留天数与最低剩余空间，收藏与在途任务始终豁免。").replace('<select class="select"', '<select class="select" data-bool="1"'),
+      managedInput("巡检间隔秒", "interval_seconds", mediaLifecycle.interval_seconds, "number", 'min="3600" max="604800"', "默认 86400（每天一次）。低频巡检，几乎零常驻开销。"),
+      managedInput("保留天数", "retention_days", mediaLifecycle.retention_days, "number", 'min="0" max="3650"', "默认 0＝不按天数清理。设为 30/90 等才会回收超期录像；0 时仅在磁盘低于水位时回收。"),
+      managedInput("最低剩余 GiB", "min_free_gib", mediaLifecycle.min_free_gib, "number", 'min="0" step="0.5"', "录制卷剩余空间低于该水位时，按最老未收藏录像回收，直到回到水位之上。"),
+      managedInput("单次回收上限", "batch_limit", mediaLifecycle.batch_limit, "number", 'min="1" max="500"', "每轮最多回收条数，避免瞬时 I/O 尖峰。"),
+    ].join("")),
     managedPanel("live_normalize", "直播规范化", "对后续新开规范化路生效。", [
       managedInput("频道列表", "channels", liveNormalize.channels, "text", 'placeholder="逗号分隔 channel_id"'),
       managedInput("最大路数", "max_channels", liveNormalize.max_channels, "number"),
@@ -196,6 +204,7 @@ async function renderSystem() {
   setFormValue(pushForm, "username", pushEmail.username || "");
   setFormValue(pushForm, "sender", pushEmail.sender || "");
   setFormValue(pushForm, "use_ssl", pushEmail.use_ssl === false ? "false" : "true");
+  setFormValue(pushForm, "web_base_url", push?.web_base_url || "");
   pushForm.elements.password.placeholder = pushEmail.has_password ? "已保存，留空则不修改" : "未设置";
   $("#push-provider-badge").textContent = push?.provider === "email" ? "邮件" : "已关闭";
   const encodingForm = $("#encoding-form");
@@ -241,6 +250,7 @@ async function renderSystem() {
     try {
       await api("/api/settings/push", { method: "PATCH", body: {
         provider: data.get("provider"),
+        web_base_url: (data.get("web_base_url") || "").trim(),
         email: {
           recipient: data.get("recipient").trim(),
           host: data.get("host").trim(),
