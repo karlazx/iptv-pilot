@@ -485,7 +485,9 @@ class PushEmailConfig(BaseModel):
 class PushConfigUpdate(BaseModel):
     provider: Literal["none", "email"] = "none"
     email: PushEmailConfig = Field(default_factory=PushEmailConfig)
-    web_base_url: str = Field(default="", max_length=500)
+    # None = keep stored value (partial saves must not clear it); "" = explicitly
+    # disable the deep-link buttons; a URL = enable them.
+    web_base_url: str | None = Field(default=None, max_length=500)
 
 
 class RecordingEncodeUpdate(BaseModel):
@@ -1797,26 +1799,25 @@ def _resolve_catchup_channel(
 
 
 def catchup_fallback_available(recording: dict) -> bool:
-    """True when a purged recording can still be played via 7-day online catchup."""
+    """True when a purged recording can still be played via online catchup.
+
+    Reuses the exact playback gate (``_resolve_catchup_channel``) so the frontend
+    "playable" hint never disagrees with ``/api/catchup/play`` (window, <=6h,
+    template params, host whitelist, auth health).
+    """
     if recording.get("media_state") != "purged":
         return False
-    if not load_catchup(database).get("enabled", True):
-        return False
-    channel = database.channels.find_one(
-        {"channel_id": recording.get("channel_id")}, {"catchup": 1}
-    )
-    catchup = (channel or {}).get("catchup")
-    if not isinstance(catchup, dict) or not catchup.get("enabled"):
-        return False
-    if catchup.get("health") == "auth_expired":
-        return False
     start = recording.get("start_time")
-    if not isinstance(start, datetime):
+    end = recording.get("end_time")
+    if not isinstance(start, datetime) or not isinstance(end, datetime):
         return False
-    start = _ensure_utc(start)
-    now = datetime.now(UTC)
-    days = max(1, min(30, int(catchup.get("days") or 7)))
-    return start <= now and start >= now - timedelta(days=days)
+    try:
+        _resolve_catchup_channel(
+            recording.get("channel_id"), _ensure_utc(start), _ensure_utc(end), allow_future=False
+        )
+    except HTTPException:
+        return False
+    return True
 
 
 @app.get("/api/catchup/play")

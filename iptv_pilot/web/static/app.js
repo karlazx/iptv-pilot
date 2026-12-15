@@ -758,11 +758,11 @@ async function openRecordingDetail(recordingId, initialScroll = 0, fromStack = f
       ${row.partial ? `<div class="notice warning">${row.recording_parts?.length ? '本次录制出现中断，已保留可用片段，摘要仅覆盖保留内容。' : `本次录制不完整。节目头部缺失估算 ${esc(row.missing_head_seconds ?? "未知")} 秒；历史计划迟到值不等于实际节目缺失。`}</div>` : ""}
       ${row.epg_time_suspect ? `<div class="notice warning">EPG 时间可能不准，建议加大录制缓冲。</div>` : ""}
       <dl class="definition-grid"><div><dt>频道</dt><dd>${esc(row.channel_id)}</dd></div><div><dt>状态</dt><dd>${badge(row.status)}</dd></div><div><dt>开始时间</dt><dd>${esc(formatDateTime(row.start_time))}</dd></div><div><dt>时长 / 大小</dt><dd>${esc(row.duration_sec || "—")} 秒 · ${esc(formatBytes(row.size_bytes))}</dd></div>${row.encode_status === "done" ? `<div><dt>压缩</dt><dd><span class="badge success">已压缩</span> ${esc(formatBytes(row.original_size_bytes))} → ${esc(formatBytes(row.encoded_size_bytes))}${row.encode_settings?.height ? ` · ${esc(row.encode_settings.height)}p` : ""}</dd></div>` : row.encode_status === "pending" || row.encode_status === "encoding" ? `<div><dt>压缩</dt><dd><span class="badge">${row.encode_status === "encoding" ? "转码中" : "等待转码"}</span></dd></div>` : row.encode_status === "failed" ? `<div><dt>压缩</dt><dd><span class="badge danger">转码失败</span>${row.encode_error ? `<small class="danger">${esc(shorten(row.encode_error, 80))}</small>` : ""}</dd></div>` : ""}</dl>
-      <div class="button-row">${row.file_path ? `<button class="button" data-detail-play type="button">▶ 播放</button><a class="button secondary" href="/api/recordings/${encodeURIComponent(recordingId)}/download">下载原文件</a>` : ""}</div>
+      <div class="button-row">${row.file_path ? `<button class="button" data-detail-play type="button">▶ 播放</button>${row.media_state === "purged" ? '<span class="badge warning">视频已回收 · 转写与摘要永久保留</span>' : `<a class="button secondary" href="/api/recordings/${encodeURIComponent(recordingId)}/download">下载原文件</a>`}` : ""}</div>
       ${live.epoch ? `<section class="detail-section"><h3>实时分析</h3><p>录制：${esc(labels[live.capture] || live.capture)} · 转写：${esc(labels[live.asr] || live.asr)} · 摘要：${esc(labels[live.summary] || live.summary)}</p><p>文字已处理至 ${Math.floor((live.through_seconds || 0) / 60)} 分 ${Math.floor((live.through_seconds || 0) % 60)} 秒 · 落后采集约 ${Math.round(live.lag_seconds || 0)} 秒 · 待处理 ${live.pending_chunks || 0} 段${live.estimated_catchup_seconds == null ? "" : ` · 预计处理当前积压约 ${Math.round(live.estimated_catchup_seconds)} 秒`}</p><p>正式文字已处理至 ${Math.floor((live.verified_through_seconds || 0) / 60)} 分 ${Math.floor((live.verified_through_seconds || 0) % 60)} 秒 · 正式通道待处理 ${live.verified_pending_chunks || 0} 段</p><p>运行设备：${esc(live.runtime?.device || "等待识别")}${live.runtime?.fallback_reason ? "（已降级）" : ""}</p>${live.state === "fallback" ? '<div class="notice">实时分析暂不可用，录像继续保存，录后自动补转写。</div>' : ""}${live.preview && !detail.summary ? `<h4>预览摘要 · 非终版</h4><p style="white-space:pre-wrap">${esc(live.preview.summary_text)}</p><small>更新于 ${esc(formatDateTime(live.updated_at))}；预览不推送。</small>` : ""}${live.text && !detail.transcript ? `<h4>实时文字 · 草稿</h4><small>短窗识别可能有错字，正式文字由长窗结果生成。</small><p style="white-space:pre-wrap">${esc(live.text)}</p>` : ""}</section>` : ""}
       ${detail.summary || detail.transcript || !live.epoch ? summarySections(detail.summary, detail.transcript, { recordingId, title: row.program_title, durationSec: row.duration_sec, playable }) : '<div class="notice">节目分析完成后将显示终版摘要。</div>'}
       ${detail.transcript ? `<div class="button-row"><button class="button secondary" data-evidence-edit="${esc(recordingId)}">转写时间轴 / 人工校正</button><button class="button secondary" data-analysis-regenerate="${esc(recordingId)}">重新生成可追溯摘要</button></div>` : ""}
-      ${detail.coverage ? `<section class="detail-section"><h3>已保留录制片段</h3><button class="button small secondary" data-partial-transcripts="${esc(recordingId)}">查看中断前已完成的转写</button><p>片段独立保存。换源可能有延迟或重复，回看时按片段选择。</p>${detail.coverage.parts.map((p, i) => `<p>片段 ${i+1} · ${analysisClock(p.offset)} 起 · ${Math.round(p.duration)} 秒 <button class="button small secondary" data-evidence-play="${esc(recordingId)}" data-part-id="${esc(p.id)}" data-start="0">播放</button> <a class="button small secondary" href="/api/recordings/${encodeURIComponent(recordingId)}/parts/${encodeURIComponent(p.id)}/download">下载</a> <a class="button small secondary" href="/api/recordings/${encodeURIComponent(recordingId)}/transcript/subtitles?format=srt&part_id=${encodeURIComponent(p.id)}">SRT 字幕</a> <a class="button small secondary" href="/api/recordings/${encodeURIComponent(recordingId)}/transcript/subtitles?format=vtt&part_id=${encodeURIComponent(p.id)}">WebVTT 字幕</a></p>`).join('')}<p>估算缺失时段：${detail.coverage.missing_intervals.map(g => `${analysisClock(g.start)}–${analysisClock(g.end)}`).join('、') || '未检测到明显缺口'}</p></section>` : ""}
+      ${detail.coverage ? `<section class="detail-section"><h3>已保留录制片段</h3><button class="button small secondary" data-partial-transcripts="${esc(recordingId)}">查看中断前已完成的转写</button><p>片段独立保存。换源可能有延迟或重复，回看时按片段选择。</p>${detail.coverage.parts.map((p, i) => `<p>片段 ${i+1} · ${analysisClock(p.offset)} 起 · ${Math.round(p.duration)} 秒 <button class="button small secondary" data-evidence-play="${esc(recordingId)}" data-part-id="${esc(p.id)}" data-start="0">播放</button> ${row.media_state === "purged" ? "" : `<a class="button small secondary" href="/api/recordings/${encodeURIComponent(recordingId)}/parts/${encodeURIComponent(p.id)}/download">下载</a>`} <a class="button small secondary" href="/api/recordings/${encodeURIComponent(recordingId)}/transcript/subtitles?format=srt&part_id=${encodeURIComponent(p.id)}">SRT 字幕</a> <a class="button small secondary" href="/api/recordings/${encodeURIComponent(recordingId)}/transcript/subtitles?format=vtt&part_id=${encodeURIComponent(p.id)}">WebVTT 字幕</a></p>`).join('')}<p>估算缺失时段：${detail.coverage.missing_intervals.map(g => `${analysisClock(g.start)}–${analysisClock(g.end)}`).join('、') || '未检测到明显缺口'}</p></section>` : ""}
       <section class="detail-section"><h3>推送事件</h3>${detail.push_events?.length ? detail.push_events.map(item => `<p>${esc(item.provider)} · ${esc(item.status)} · ${esc(formatDateTime(item.updated_at))}</p>`).join("") : "<p>暂无推送事件</p>"}</section>
     </div>`;
     $("[data-detail-play]")?.addEventListener("click", () => playInModalOrInline(recordingId, row.program_title, 0, null, true));
@@ -819,19 +819,31 @@ async function mountRecordingPlayer(host, options) {
   const recRow = detail?.recording || {};
   if (recRow.media_state === "purged") {
     const stub = { recordingId, partId, seekTo: () => false, destroy() {} };
+    const purgedNotice = message => { host.innerHTML = `<div class="notice">${message}</div>`; return stub; };
+    if (partId) {
+      // Catchup covers the whole program; part-relative offsets cannot be mapped
+      // safely onto it, so invite the user to play the full program instead.
+      return purgedNotice("该录像片段已按保留策略回收。在线回放以整档节目为单位，请关闭后播放完整节目；转写与摘要仍永久可查。");
+    }
     if (!recRow.catchup_fallback_available) {
-      host.innerHTML = '<div class="notice">本地视频文件已按保留策略回收，转写与摘要仍永久可查。该节目已超出频道在线回放窗口，无法再播放视频。</div>';
-      return stub;
+      return purgedNotice("本地视频文件已按保留策略回收，转写与摘要仍永久可查。该节目已超出频道在线回放窗口，无法再播放视频。");
+    }
+    const startIso = recRow.start_time;
+    let endIso = recRow.end_time;
+    if (!endIso && startIso && Number(recRow.duration_sec) > 0) {
+      endIso = new Date(new Date(startIso).getTime() + Number(recRow.duration_sec) * 1000).toISOString();
+    }
+    if (!startIso || !endIso) {
+      return purgedNotice("本地录像已瘦身回收，且缺少可回放的时间区间，无法切换在线回放。转写与摘要仍永久可查。");
     }
     try {
-      const query = new URLSearchParams({ channel_id: recRow.channel_id, start_time: recRow.start_time, end_time: recRow.end_time });
+      const query = new URLSearchParams({ channel_id: recRow.channel_id, start_time: startIso, end_time: endIso });
       const play = await api(`/api/catchup/play?${query}`);
       catchupProxyUrl = play.proxy_url;
       purgedFallback = true;
       hlsVod = true;
     } catch (error) {
-      host.innerHTML = `<div class="notice">本地录像已瘦身回收，在线回放暂时不可用：${esc(error.message)}。转写与摘要仍永久可查。</div>`;
-      return stub;
+      return purgedNotice(`本地录像已瘦身回收，在线回放暂时不可用：${esc(error.message)}。转写与摘要仍永久可查。`);
     }
   }
   if (appState.recordingHls) {

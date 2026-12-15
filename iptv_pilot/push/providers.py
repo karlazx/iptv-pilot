@@ -155,7 +155,8 @@ def format_summary(summary: dict, web_base_url: str = "") -> str:
 
 
 def format_summary_html(summary: dict, web_base_url: str = "") -> str:
-    esc = lambda value: html.escape(str(value if value is not None else ""))  # noqa: E731
+    def esc(value):
+        return html.escape(str(value if value is not None else ""))
     started = summary.get("start_time")
     if isinstance(started, datetime):
         started = started.astimezone().strftime("%Y-%m-%d %H:%M")

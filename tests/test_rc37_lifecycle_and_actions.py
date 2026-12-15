@@ -6,6 +6,7 @@ credentials, or personal sources are involved.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from bson import ObjectId
@@ -14,9 +15,12 @@ from fastapi.testclient import TestClient
 
 from iptv_pilot.common.media_refs import MediaReader
 from iptv_pilot.push import providers
+from iptv_pilot.push import settings as push_settings
 from iptv_pilot.recorder import lifecycle
 from iptv_pilot.settings import catalog
 from iptv_pilot.watch.api import router as watch_router
+from iptv_pilot.watch.recordings import media_reference
+from iptv_pilot.web import main as web_main
 from tests.test_rc29_multipart_encode import FakeCollection
 
 
@@ -160,12 +164,15 @@ def test_purge_bookmark_exemption_recording_and_summary(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("extra", [
     {"status": "asr_processing"},
+    {"status": "completed", "asr_enabled": True, "asr_state": "processing"},
+    {"status": "asr_done", "llm_enabled": True, "summary_state": None},
     {"encode_status": "encoding"},
     {"encode_status": "pending"},
     {"ocr_state": "processing"},
     {"ocr_state": "pending"},
-    {"asr_state": "processing"},
+    {"ocr_state": "retryable"},
     {"aux_pending_until": datetime.now(UTC) + timedelta(hours=1)},
+    {"analysis_edit_lease": datetime.now(UTC) + timedelta(hours=1)},
 ])
 def test_purge_in_flight_exemption(tmp_path, monkeypatch, extra):
     monkeypatch.setenv("RECORDINGS_ROOT", str(tmp_path))
@@ -239,6 +246,159 @@ def test_purge_multipart_paths(tmp_path, monkeypatch):
     assert stats["purged"] == 1
     assert stats["freed_bytes"] == 4000
     assert not main.exists() and not p1.exists() and not p2.exists()
+
+
+def test_unknown_free_space_does_not_trigger_low_disk(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECORDINGS_ROOT", str(tmp_path))
+    f = tmp_path / "a.ts"
+    f.write_bytes(b"v" * 3000)
+    db = FakeDatabase(recordings=[_old_recording("r1", f, age_days=1)])
+    _enable(db, retention_days=0, min_free_gib=100000.0)
+    monkeypatch.setattr(lifecycle, "free_bytes", lambda *a, **k: None)
+    stats = lifecycle.purge_once(db)
+    assert stats["ran"] is False  # mount hiccup must not look like a full disk
+    assert f.is_file()
+
+
+def test_missing_file_with_unknown_free_is_skipped_not_purged(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECORDINGS_ROOT", str(tmp_path))
+    gone = tmp_path / "gone.ts"  # never created
+    db = FakeDatabase(recordings=[_old_recording("r1", gone)])
+    _enable(db, retention_days=30)
+    monkeypatch.setattr(lifecycle, "free_bytes", lambda *a, **k: None)
+    stats = lifecycle.purge_once(db)
+    assert stats["purged"] == 0
+    assert stats["skipped"] >= 1
+    assert db.recordings.rows[0].get("media_state") is None
+
+
+def test_keep_original_exempt(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECORDINGS_ROOT", str(tmp_path))
+    f = tmp_path / "keep.ts"
+    f.write_bytes(b"v" * 3000)
+    db = FakeDatabase(recordings=[_old_recording("r1", f, keep_original=True)])
+    _enable(db, retention_days=30)
+    stats = lifecycle.purge_once(db)
+    assert stats["purged"] == 0
+    assert f.is_file()
+
+
+def test_completed_both_stages_disabled_is_purgeable(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECORDINGS_ROOT", str(tmp_path))
+    f = tmp_path / "pure.ts"
+    f.write_bytes(b"v" * 3000)
+    db = FakeDatabase(recordings=[_old_recording(
+        "r1", f, status="completed", asr_enabled=False, llm_enabled=False,
+        encode_status="disabled", ocr_state=None, asr_state=None)])
+    _enable(db, retention_days=30)
+    stats = lifecycle.purge_once(db)
+    assert stats["purged"] == 1
+    assert not f.exists()
+
+
+def test_asr_done_llm_disabled_is_purgeable(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECORDINGS_ROOT", str(tmp_path))
+    f = tmp_path / "asrdone.ts"
+    f.write_bytes(b"v" * 3000)
+    db = FakeDatabase(recordings=[_old_recording(
+        "r1", f, status="asr_done", llm_enabled=False, asr_state="done", encode_status="done")])
+    _enable(db, retention_days=30)
+    assert lifecycle.purge_once(db)["purged"] == 1
+
+
+def test_ocr_none_protected_by_aux_pending_until(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECORDINGS_ROOT", str(tmp_path))
+    f = tmp_path / "ocrpending.ts"
+    f.write_bytes(b"v" * 3000)
+    db = FakeDatabase(recordings=[_old_recording(
+        "r1", f, ocr_state=None, aux_pending_until=datetime.now(UTC) + timedelta(hours=2))])
+    _enable(db, retention_days=30)
+    assert lifecycle.purge_once(db)["purged"] == 0
+    assert f.is_file()
+
+
+def test_ocr_none_without_aux_is_purgeable_in_core_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECORDINGS_ROOT", str(tmp_path))
+    f = tmp_path / "noocr.ts"
+    f.write_bytes(b"v" * 3000)
+    db = FakeDatabase(recordings=[_old_recording("r1", f, ocr_state=None)])
+    _enable(db, retention_days=30)
+    assert lifecycle.purge_once(db)["purged"] == 1
+
+
+def test_bad_candidate_does_not_abort_pass(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECORDINGS_ROOT", str(tmp_path))
+    f1, f2 = tmp_path / "a.ts", tmp_path / "b.ts"
+    f1.write_bytes(b"a" * 1000)
+    f2.write_bytes(b"b" * 1000)
+    rid1, rid2 = ObjectId(), ObjectId()
+    db = FakeDatabase(recordings=[_old_recording(rid1, f1, age_days=50),
+                                  _old_recording(rid2, f2, age_days=40)])
+    _enable(db, retention_days=30)
+
+    def flaky_retire(database, paths, root=None):
+        if str(f1) in paths:
+            raise OSError("simulated concurrent unlink race")
+        for p in paths:
+            Path(p).unlink(missing_ok=True)
+        return True
+
+    monkeypatch.setattr(lifecycle, "retire_files", flaky_retire)
+    stats = lifecycle.purge_once(db)
+    assert stats["purged"] == 1  # second recording still reclaimed
+    assert stats["skipped"] >= 1
+    assert f1.is_file() and not f2.exists()
+    assert lifecycle.load_state(db).get("total_purged") == 1  # state persisted despite error
+
+
+def test_draining_gate_blocks_purge(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECORDINGS_ROOT", str(tmp_path))
+    f = tmp_path / "a.ts"
+    f.write_bytes(b"v" * 3000)
+    db = FakeDatabase(recordings=[_old_recording("r1", f)],
+                      settings=[{"key": "drain:encoder", "value": True}])
+    _enable(db, retention_days=30)
+    stats = lifecycle.purge_once(db)
+    assert stats["ran"] is False
+    assert f.is_file()
+
+
+# --- purged playback fallback gate --------------------------------------------
+
+def test_catchup_fallback_rejects_over_six_hours(monkeypatch):
+    monkeypatch.setattr(web_main, "database", FakeDatabase())
+    now = datetime.now(UTC)
+    rec = {"media_state": "purged", "channel_id": "CCTV-1",
+           "start_time": now - timedelta(hours=9), "end_time": now - timedelta(hours=1)}
+    assert web_main.catchup_fallback_available(rec) is False
+
+
+def test_catchup_fallback_requires_purged_and_times(monkeypatch):
+    monkeypatch.setattr(web_main, "database", FakeDatabase())
+    now = datetime.now(UTC)
+    assert web_main.catchup_fallback_available({"media_state": "available"}) is False
+    assert web_main.catchup_fallback_available(
+        {"media_state": "purged", "channel_id": "CCTV-1", "start_time": now}) is False
+
+
+def test_media_reference_purged_is_unavailable():
+    rec = {"media_state": "purged", "file_path": "/data/recordings/x.mp4", "status": "summarized"}
+    assert media_reference(rec, {"offset": 5}) == {"state": "unavailable"}
+
+
+# --- push web_base_url preservation -------------------------------------------
+
+def test_web_base_url_partial_save_preserves_stored():
+    db = FakeDatabase()
+    push_settings.save_config(db, "email", {"host": "smtp.example.com", "recipient": "to@example.com"},
+                              web_base_url="https://iptv.example.com")
+    # A later partial save (no web_base_url) must NOT clear the stored value.
+    push_settings.save_config(db, "email", {"host": "smtp2.example.com", "recipient": "to@example.com"})
+    assert push_settings.load_config(db)["web_base_url"] == "https://iptv.example.com"
+    # An explicit empty string clears it.
+    push_settings.save_config(db, "email", {"host": "smtp2.example.com", "recipient": "to@example.com"},
+                              web_base_url="")
+    assert push_settings.load_config(db)["web_base_url"] == ""
 
 
 # --- dual-mode rich email -----------------------------------------------------

@@ -79,6 +79,7 @@ async function renderRecordings() {
         const tip = reasons.length ? `录制${label}：${reasons.join("；")}，请查看详情` : `录制${label}，请查看详情`;
         status.append(markBadge(label, tone, tip), " ");
       }
+      if (row.media_state === "purged") status.append(markBadge("视频已回收", "warning", "本地视频已按保留策略回收，转写与摘要永久保留；7 天内可在线回放"), " ");
       if (row.encode_status === "done") status.append(markBadge("已压缩", "success", `${formatBytes(row.original_size_bytes)} → ${formatBytes(row.encoded_size_bytes)}`), " ");
       else if (row.encode_status === "failed") status.append(markBadge("压缩失败", "danger", "转码失败，仍保留原始 TS"), " ");
       else if (row.encode_status === "encoding") status.append(markBadge("转码中", ""), " ");
