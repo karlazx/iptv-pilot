@@ -103,7 +103,7 @@ def test_join_context_orders_and_caps():
              for offset in range(3)]
     text = enrichment.join_context(sorted(items, key=lambda x: x["start"]))
     assert text.index("句0") < text.index("句1") < text.index("句2")
-    assert "[12:00:00]" in text
+    assert "T12:00:00+00:00" in text
 
 
 # --- triage --------------------------------------------------------------------
@@ -422,3 +422,16 @@ def test_watch_events_purged_media_reference_still_unavailable():
     from iptv_pilot.watch.recordings import media_reference
 
     assert media_reference({"media_state": "purged", "file_path": "x"}, {"offset": 1})["state"] == "unavailable"
+
+
+def test_word_context_keeps_repetitions_and_structured_times():
+    rows = [{"start": NOW + timedelta(seconds=i / 2),
+             "end": NOW + timedelta(seconds=(i + 1) / 2), "text": word}
+            for i, word in enumerate(["今天", "我们", "支持", "合作", "。", "合作", "带来", "机会", "。"])]
+    paragraphs = enrichment.context_paragraphs(rows)
+    assert len(paragraphs) == 2
+    assert paragraphs[0]["text"] == "今天我们支持合作。"
+    assert paragraphs[1]["text"] == "合作带来机会。"
+    assert paragraphs[0]["start"].tzinfo is not None
+    assert paragraphs[1]["end"] >= paragraphs[1]["start"]
+    assert "+00:00" in enrichment.join_context(rows)

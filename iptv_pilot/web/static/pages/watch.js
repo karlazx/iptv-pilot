@@ -123,7 +123,7 @@ async function renderWatch() {
     setCol(node, "term", event.term);
     setCol(node, "channel", channelName(event.channel_id));
     setCol(node, "time", formatDateTime(event.first_at));
-    setCol(node, "review", watchReviewLabels[event.review_state]);
+    setCol(node, "review", watchContentLabel(event));
     setCol(node, "source", event.source === "independent" ? "独立监测" : "复用录制");
     setCol(node, "notice", watchNotificationLabels[event.notification_state]);
     setCol(node, "text", shorten(event.triage?.headline || event.text));
@@ -152,6 +152,10 @@ async function renderWatch() {
   if (deepEvent) showWatchEvent(deepEvent, token, { autoEscalate: deepEscalate }).catch(error => toast(error.message, "error"));
 }
 
+function watchContentLabel(event) {
+  return event.triage?.is_relevant === false ? "内容已过滤（噪声）"
+    : event.triage?.state === "done" ? "内容已核验" : watchReviewLabels[event.review_state];
+}
 const watchTriageLabels = { done: "LLM 已核验", fallback: "语境摘录（LLM 降级）", disabled: "未启用核验", filtered_noise: "已过滤噪声" };
 const watchCatchupLabels = { scheduled: "已预约整档回放追录", unavailable: "追录不可用" };
 
@@ -169,8 +173,11 @@ function watchIntelligenceHtml(event) {
   } else if (triage.state) {
     parts.push(`<p class="meta-row"><span class="badge">${esc(watchTriageLabels[triage.state] || triage.state)}</span>${triage.is_relevant === false ? '<span class="badge danger">已过滤噪声并返还额度</span>' : ""}</p>`);
   }
-  if (event.context_text && event.context_text !== event.text) {
-    parts.push(`<details class="detail-section"><summary>📖 前后完整语境（约 ±60–90 秒）</summary><p style="white-space:pre-wrap;">${esc(event.context_text)}</p></details>`);
+  if(event.context_paragraphs?.length) {
+    parts.push('<details class="detail-section"><summary>📖 前后报道语境</summary>' +
+      event.context_paragraphs.map(p=>`<p><small>${esc(formatDateTime(p.start_time))}–${esc(formatTime(p.end_time))}</small><br>${esc(p.text)}</p>`).join("") + '</details>');
+  } else if (event.context_text && event.context_text !== event.text) {
+    parts.push(`<details class="detail-section"><summary>📖 原始语境（旧时间标记为 UTC）</summary><p style="white-space:pre-wrap;">${esc(event.context_text)}</p></details>`);
   }
   if (event.catchup_recording_id) {
     parts.push(`<p class="meta-row"><span class="badge success">${esc(watchCatchupLabels[event.catchup_state] || "已追录")}</span><a class="button small secondary" href="#/recordings?play=${encodeURIComponent(idOf(event.catchup_recording_id))}">查看追录任务</a></p>`);
@@ -209,7 +216,7 @@ async function showWatchEvent(id, token, options = {}) {
   const assistant = appState.extensionPages?.assistant
     ? `<a class="button secondary" href="#/assistant?watch_event=${encodeURIComponent(idOf(event._id))}">✦ 带着此语境问智能助手</a>` : "";
   openModal(event.term, `<div class="detail-stack">
-    <p class="meta-row">${esc(channel)} · ${esc(formatDateTime(event.first_at))} · ${esc(watchReviewLabels[event.review_state])}</p>
+    <p class="meta-row">${esc(channel)} · ${esc(formatDateTime(event.first_at))} · ${esc(watchContentLabel(event))}</p>
     <p>${esc(event.text)}</p>
     ${watchIntelligenceHtml(event)}
     <p class="meta-row">提醒 ${esc(watchNotificationLabels[event.notification_state])}
@@ -222,7 +229,7 @@ async function showWatchEvent(id, token, options = {}) {
     ${playback ? '<button class="button" id="watch-play" type="button">从命中位置回看</button>'
     : `<p class="meta-row">${esc(reason)} · 此处保留命中原文</p>`}
     ${showClip ? '<div class="video-shell" id="watch-video-shell" hidden><video id="watch-video" controls preload="metadata" playsinline></video></div>' : ""}
-    <div class="button-row">${!event.catchup_recording_id && event.catchup_state !== "unavailable" ? '<button class="button" id="watch-escalate" type="button" title="播完后由 Catchup 30× 极速拉回整期节目并转写摘要">⚡ 追录当期完整节目并摘要</button>' : ""}${assistant}</div>
+    <div class="button-row">${!event.catchup_recording_id && event.catchup_state !== "unavailable" ? `<button class="button" id="watch-escalate" type="button" title="播完后由 Catchup 30× 极速拉回整期节目并转写摘要">${event.triage?.is_relevant===false?"手动追录此已过滤片段所在节目":"⚡ 追录当期完整节目并摘要"}</button>` : ""}${assistant}</div>
     </div>`);
   $("#watch-escalate")?.addEventListener("click", event2 => escalateWatchEvent(idOf(event._id), event2.currentTarget));
   let pendingOffset = 0;
