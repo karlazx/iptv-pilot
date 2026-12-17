@@ -2232,6 +2232,7 @@ function bindManagedForms() {
 }
 
 async function renderRoute() {
+  closeModal(true);
   const token = ++appState.renderToken;
   const route = (location.hash.replace(/^#\//, "") || "epg").split("?")[0];
   const current = routeMeta[route] ? route : "epg";

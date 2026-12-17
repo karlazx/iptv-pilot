@@ -87,23 +87,38 @@ def collect_context(database, event, *, now: datetime | None = None):
     collected.sort(key=lambda item: (item["start"], item["end"]))
     merged, seen = [], set()
     for item in collected:
-        if item["text"] in seen:
+        key = (item["start"], item["end"], item["text"])
+        if key in seen:
             continue
-        seen.add(item["text"])
+        seen.add(key)
         merged.append(item)
     return merged, lower, upper
 
 
-def join_context(segments) -> str:
-    text, total = [], 0
+def context_paragraphs(segments):
+    paragraphs = []
+    size = 0
     for item in segments:
-        stamp = item["start"].strftime("%H:%M:%S")
-        line = f"[{stamp}] {item['text']}"
-        total += len(line)
-        if total > MAX_CONTEXT_CHARS:
+        text = item["text"].strip()
+        if not text:
+            continue
+        if size + len(text) > MAX_CONTEXT_CHARS:
             break
-        text.append(line)
-    return "\n".join(text)
+        size += len(text)
+        if (paragraphs and (item["start"] - paragraphs[-1]["end"]).total_seconds() <= 2
+                and len(paragraphs[-1]["text"]) < 100
+                and not paragraphs[-1]["text"].endswith(("。", "！", "？", "!", "?"))):
+            prior = paragraphs[-1]
+            space = " " if prior["text"][-1:].isascii() and text[:1].isascii() else ""
+            prior["text"] += space + text
+            prior["end"] = max(prior["end"], item["end"])
+        else:
+            paragraphs.append(dict(item, text=text))
+    return paragraphs
+
+
+def join_context(segments) -> str:
+    return "\n".join(f"[{p['start'].isoformat()}] {p['text']}" for p in context_paragraphs(segments))
 
 
 def _triage_rules(database, event) -> list[dict]:
@@ -236,6 +251,10 @@ def run_once(database, now: datetime | None = None):
             triage["at"] = moment
             database.watch_events.update_one({"_id": event["_id"]}, {"$set": {
                 "context_text": context_text or str(event.get("text") or ""),
+                "context_paragraphs": [
+                    {"start_time": p["start"], "end_time": p["end"], "text": p["text"]}
+                    for p in context_paragraphs(segments)
+                ],
                 "triage": {key: value for key, value in triage.items() if value is not None},
                 "enrichment": {"state": "done", "ready_at": event["enrichment"].get("ready_at"),
                                "done_at": moment},

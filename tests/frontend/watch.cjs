@@ -163,3 +163,12 @@ function executeScript(source) {
     w.close();
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });
+
+
+assert.equal(w.watchContentLabel({review_state:"confirmed",triage:{state:"done",is_relevant:false}}), "内容已过滤（噪声）");
+assert.equal(w.watchContentLabel({review_state:"pending",triage:{state:"done",is_relevant:true}}), "内容已核验");
+const structuredContext=w.watchIntelligenceHtml({context_paragraphs:[
+  {start_time:"2026-11-21T02:03:00Z",end_time:"2026-11-21T02:03:05Z",text:"合成段落<img>"}
+]});
+assert.ok(structuredContext.includes("合成段落&lt;img&gt;"));
+assert.ok(!structuredContext.includes("[02:03:00]"));
