@@ -14,8 +14,6 @@ import smtplib
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from pymongo import ReturnDocument
-
 from iptv_pilot.push.providers import EmailProvider
 from iptv_pilot.push.settings import load_config
 from iptv_pilot.watch import enabled
@@ -27,6 +25,19 @@ logger = logging.getLogger(__name__)
 MAX_AGE = timedelta(minutes=5)
 MAX_INLINE_BYTES = 512 * 1024
 CONTEXT_EXCERPT = 600
+ENRICHMENT_DEADLINE = timedelta(seconds=90)
+
+
+def _as_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def _run_tx(database, fn):
+    client = getattr(database, "client", None)
+    if client is not None and hasattr(client, "start_session"):
+        with client.start_session() as session:
+            return session.with_transaction(fn)
+    return fn(None)
 
 
 def setup(database):
@@ -43,29 +54,41 @@ def skip_reason(rule, now):
 
 
 def reserve(database, ids, now, session):
+    moment = _as_utc(now)
     for event_id in sorted(ids):
         event = database.watch_events.find_one({"_id": event_id}, session=session)
-        if event["notification_state"] != "pending":
+        if not event or event.get("notification_state") != "pending":
             continue
         reasons = []
+        enrichment = event.get("enrichment")
+        has_enrichment = isinstance(enrichment, dict)
+        triage = event.get("triage") or {}
         for rule in database.watch_rules.find({"_id": {"$in": event["rule_ids"]}}, session=session).sort("_id", 1):
-            reason = skip_reason(rule, now)
+            reason = skip_reason(rule, moment)
             if reason:
                 reasons.append(reason)
                 continue
-            local_day = now.astimezone(ZoneInfo(rule["time_rule"]["timezone"])).date().isoformat()
+            local_day = moment.astimezone(ZoneInfo(rule["time_rule"]["timezone"])).date().isoformat()
             day_id = f"{rule['_id']}:{local_day}"
             count = database.watch_delivery_days.find_one({"_id": day_id}, session=session)
             if (count or {}).get("count", 0) >= rule["daily_limit"]:
                 reasons.append("daily_limit")
                 continue
-            enrichment = event.get("enrichment") or {}
-            ready_at = enrichment.get("ready_at") or now
+            if (has_enrichment and enrichment.get("state") == "done"
+                    and triage.get("is_relevant") is False and rule.get("filter_noise", True)):
+                set_status(database, event_id, "skipped", "filtered_noise", session)
+                break
+            ready_at = enrichment.get("ready_at") or moment if has_enrichment else moment
+            deadline_at = (
+                enrichment.get("deadline_at") or (_as_utc(event["first_at"]) + ENRICHMENT_DEADLINE)
+                if has_enrichment else None
+            )
             database.watch_delivery_days.update_one({"_id": day_id}, {"$inc": {"count": 1},
-                "$setOnInsert": {"expires_at": now + timedelta(days=3)}}, upsert=True, session=session)
+                "$setOnInsert": {"expires_at": moment + timedelta(days=3)}}, upsert=True, session=session)
             database.watch_deliveries.insert_one({
                 "_id": event_id, "rule_id": rule["_id"], "day_id": day_id, "state": "queued",
-                "expires_at": min(event["first_at"], now) + MAX_AGE, "ready_at": ready_at,
+                "expires_at": min(_as_utc(event["first_at"]), moment) + MAX_AGE, "ready_at": ready_at,
+                "deadline_at": deadline_at,
                 "local_day": local_day, "timezone": rule["time_rule"]["timezone"],
             }, session=session)
             set_status(database, event_id, "queued", None, session)
@@ -86,14 +109,14 @@ def finish(database, item, previous, state, reason=None):
         changed = database.watch_deliveries.update_one({"_id": item["_id"], "state": previous},
             {"$set": {"state": state, "reason": reason}}, session=session)
         if not changed.matched_count:
-            return
+            return False
         if state in {"skipped", "failed"}:
             database.watch_delivery_days.update_one({"_id": item["day_id"], "count": {"$gt": 0}},
                 {"$inc": {"count": -1}}, session=session)
         set_status(database, item["_id"], state, reason, session)
+        return True
 
-    with database.client.start_session() as session:
-        session.with_transaction(update)
+    return bool(_run_tx(database, update))
 
 
 def _extension_route(route):
@@ -105,14 +128,15 @@ def _extension_route(route):
         return False
 
 
-def _inline_screenshot(event):
+def _inline_screenshot(event, now=None):
     """Return (cid, bytes, subtype) for the first fresh screenshot within budget."""
+    moment = _as_utc(now) if now is not None else datetime.now(UTC)
     evidence = event.get("evidence") or {}
     if evidence.get("state") != "available":
         return None
     shots = evidence.get("screenshots") or []
     expires_at = evidence.get("expires_at")
-    if not shots or (isinstance(expires_at, datetime) and expires_at <= datetime.now(UTC)):
+    if not shots or (isinstance(expires_at, datetime) and _as_utc(expires_at) <= moment):
         return None
     shot = shots[0]
     if int(shot.get("bytes") or 0) > MAX_INLINE_BYTES:
@@ -138,7 +162,7 @@ def _alert_links(event_id, term, base):
     return links
 
 
-def format_alert(event, web_base_url="", *, include_shot=False) -> tuple[str, str, str]:
+def format_alert(event, web_base_url="", *, include_shot=False, degraded=False) -> tuple[str, str, str]:
     """(subject, text/plain, text/html) — brief points / context fail-open excerpt."""
     event_id = str(event["_id"])
     term = str(event.get("term") or "")
@@ -151,6 +175,8 @@ def format_alert(event, web_base_url="", *, include_shot=False) -> tuple[str, st
     if isinstance(started, datetime):
         started = started.astimezone().strftime("%Y-%m-%d %H:%M")
     subject = f"直播关注快讯 · {term}" + (f" · {program}" if program else "")
+    if degraded:
+        subject += " · 语境未齐"
 
     lines = [
         "📡 IPTVPilot 实时关注快讯",
@@ -160,6 +186,8 @@ def format_alert(event, web_base_url="", *, include_shot=False) -> tuple[str, st
     ]
     if program:
         lines.append(f"所属节目：{program}")
+    if degraded:
+        lines += ["", "说明：周边完整语境与智能提炼超时未齐（降级发送），当前仅附命中片段。"]
     if headline:
         lines += ["", f"快讯：{headline}"]
     if points:
@@ -177,6 +205,12 @@ def format_alert(event, web_base_url="", *, include_shot=False) -> tuple[str, st
     esc = html.escape
     points_html = "".join(
         f"<li style='margin:0 0 6px;line-height:1.7;'>{esc(point)}</li>" for point in points)
+    degraded_html = (
+        "<div style='margin:0 0 12px;padding:10px 12px;border-radius:10px;"
+        "background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;font-size:13px;'>"
+        "说明：周边完整语境与智能提炼超时未齐（降级发送），当前仅附命中片段。</div>"
+        if degraded else ""
+    )
     headline_html = (
         f"<p style='margin:0 0 12px;font-size:15px;font-weight:750;line-height:1.7;'>{esc(headline)}</p>"
         if headline else "")
@@ -215,14 +249,16 @@ def format_alert(event, web_base_url="", *, include_shot=False) -> tuple[str, st
         "<div style='color:#4c63d9;font-weight:800;font-size:12px;letter-spacing:.12em;'>📡 实时关注快讯</div>"
         f"<h2 style='margin:10px 0 6px;font-size:19px;color:#152033;'>{esc(term)}</h2>"
         f"<div style='color:#6c778a;font-size:13px;margin-bottom:14px;'>{meta}</div>"
-        f"{screenshot_html if include_shot else ''}{headline_html}{points_block}{context_block}"
+        f"{degraded_html}{screenshot_html if include_shot else ''}{headline_html}{points_block}{context_block}"
         f"{buttons_html}</div></div>")
     return subject, text_body, html_body
 
 
-def _alert_html_with_shot(event, web_base_url):
-    shot = _inline_screenshot(event)
-    subject, text_body, html_body = format_alert(event, web_base_url, include_shot=shot is not None)
+def _alert_html_with_shot(event, web_base_url, *, degraded=False, now=None):
+    shot = _inline_screenshot(event, now=now)
+    subject, text_body, html_body = format_alert(
+        event, web_base_url, include_shot=shot is not None, degraded=degraded
+    )
     if shot is None:
         return subject, text_body, html_body, None
     # Point the generic cid reference at whichever shot id the first screenshot used.
@@ -231,37 +267,110 @@ def _alert_html_with_shot(event, web_base_url):
     return subject, text_body, html_body, [shot]
 
 
+def _cancel_in_tx(database, item, reason, session):
+    changed = database.watch_deliveries.update_one(
+        {"_id": item["_id"], "state": "queued"},
+        {"$set": {"state": "skipped", "reason": reason}},
+        session=session,
+    )
+    if not changed.matched_count:
+        return False
+    database.watch_delivery_days.update_one(
+        {"_id": item["day_id"], "count": {"$gt": 0}},
+        {"$inc": {"count": -1}},
+        session=session,
+    )
+    set_status(database, item["_id"], "skipped", reason, session)
+    return True
+
+
+def _delivery_deadline(event, item) -> datetime:
+    enrich = event.get("enrichment") or {}
+    raw = enrich.get("deadline_at") or item.get("deadline_at")
+    if isinstance(raw, datetime):
+        return _as_utc(raw)
+    return _as_utc(event["first_at"]) + ENRICHMENT_DEADLINE
+
+
 def send_once(database, now, provider=EmailProvider):
-    for old in database.watch_deliveries.find({"state": "sending", "lease_until": {"$lte": now}}).limit(20):
+    moment = _as_utc(now)
+    for old in list(database.watch_deliveries.find({"state": "sending", "lease_until": {"$lte": moment}}).limit(20)):
         finish(database, old, "sending", "unknown", "delivery_interrupted")
-    for old in database.watch_deliveries.find({"state": "queued", "expires_at": {"$lte": now}}).limit(20):
+    for old in list(database.watch_deliveries.find({"state": "queued", "expires_at": {"$lte": moment}}).limit(20)):
         finish(database, old, "queued", "skipped", "expired")
-    due = {"$or": [{"ready_at": None}, {"ready_at": {"$lte": now}}]}
-    item = database.watch_deliveries.find_one_and_update({"state": "queued", "expires_at": {"$gt": now}, **due},
-        {"$set": {"state": "sending", "lease_until": now + timedelta(minutes=10)}},
-        sort=[("expires_at", 1)], return_document=ReturnDocument.AFTER)
-    if not item:
+
+    candidates = list(
+        database.watch_deliveries.find({"state": "queued", "expires_at": {"$gt": moment}})
+        .sort([("expires_at", 1), ("_id", 1)])
+        .limit(25)
+    )
+    claimed = None
+    for candidate in candidates:
+        def attempt(session, cid=candidate["_id"]):
+            item = database.watch_deliveries.find_one({"_id": cid, "state": "queued"}, session=session)
+            if not item:
+                return ("skip", None)
+            event = database.watch_events.find_one({"_id": item["_id"]}, session=session)
+            rule = database.watch_rules.find_one({"_id": item["rule_id"]}, session=session)
+            config = load_config(database)
+            email = config["email"]
+            reason = skip_reason(rule, moment)
+            if not reason and (not enabled() or not event):
+                reason = "disabled"
+            if not reason and (
+                moment >= _as_utc(item["expires_at"])
+                or item["local_day"] != moment.astimezone(ZoneInfo(rule["time_rule"]["timezone"])).date().isoformat()
+                or item["timezone"] != rule["time_rule"]["timezone"]
+            ):
+                reason = "expired"
+            if reason:
+                _cancel_in_tx(database, item, reason, session)
+                return ("cancelled", reason)
+
+            degraded = False
+            enrich = event.get("enrichment")
+            if isinstance(enrich, dict):
+                e_state = enrich.get("state")
+                if e_state == "done":
+                    triage = event.get("triage") or {}
+                    if triage.get("is_relevant") is False and (rule or {}).get("filter_noise", True):
+                        if _cancel_in_tx(database, item, "filtered_noise", session):
+                            logger.info("watch_delivery_skipped event_id=%s reason=filtered_noise", item["_id"])
+                        return ("cancelled", "filtered_noise")
+                else:
+                    deadline = _delivery_deadline(event, item)
+                    if moment < deadline:
+                        return ("waiting", None)
+                    degraded = True
+
+            if not (email.get("host") and (email.get("sender") or email.get("username")) and email.get("recipient")):
+                _cancel_in_tx(database, item, "email_unconfigured", session)
+                return ("cancelled", "email_unconfigured")
+
+            res = database.watch_deliveries.update_one(
+                {"_id": item["_id"], "state": "queued"},
+                {"$set": {"state": "sending", "lease_until": moment + timedelta(minutes=10), "degraded": degraded}},
+                session=session,
+            )
+            if not res.matched_count:
+                return ("skip", None)
+            set_status(database, event["_id"], "sending", "enrichment_timeout" if degraded else None, session)
+            return ("send", (item, event, config, degraded))
+
+        outcome, payload = _run_tx(database, attempt)
+        if outcome == "send":
+            claimed = payload
+            break
+
+    if not claimed:
         return
-    rule = database.watch_rules.find_one({"_id": item["rule_id"]})
-    event = database.watch_events.find_one({"_id": item["_id"]})
-    config = load_config(database)
+    item, event, config, degraded = claimed
     email = config["email"]
     web_base_url = config.get("web_base_url", "")
-    check_at = datetime.now(UTC)
-    reason = skip_reason(rule, check_at)
-    if not reason and (not enabled() or not event):
-        reason = "disabled"
-    if not reason and (check_at >= item["expires_at"] or item["local_day"] !=
-                       check_at.astimezone(ZoneInfo(rule["time_rule"]["timezone"])).date().isoformat()
-                       or item["timezone"] != rule["time_rule"]["timezone"]):
-        reason = "expired"
-    if not reason and not (email.get("host") and (email.get("sender") or email.get("username")) and email.get("recipient")):
-        reason = "email_unconfigured"
-    if reason:
-        finish(database, item, "sending", "skipped", reason)
-        return
     try:
-        subject, text_body, html_body, shots = _alert_html_with_shot(event, web_base_url)
+        subject, text_body, html_body, shots = _alert_html_with_shot(
+            event, web_base_url, degraded=degraded, now=moment
+        )
         delivered = provider(email, web_base_url).send_rich(subject, text_body, html_body, inline_images=shots)
     except (smtplib.SMTPAuthenticationError, smtplib.SMTPRecipientsRefused,
             smtplib.SMTPSenderRefused, smtplib.SMTPDataError):
@@ -270,5 +379,10 @@ def send_once(database, now, provider=EmailProvider):
         logger.exception("watch delivery failed event_id=%s", item["_id"])
         finish(database, item, "sending", "unknown", "delivery_interrupted")
     else:
-        state, reason = ("sent", None) if delivered else ("failed", "email_rejected")
+        if delivered:
+            state, reason = "sent", ("enrichment_timeout" if degraded else None)
+        else:
+            state, reason = "failed", "email_rejected"
         finish(database, item, "sending", state, reason)
+        logger.info("watch_delivery_done event_id=%s state=%s degraded=%s reason=%s",
+                    item["_id"], state, degraded, reason or "ok")

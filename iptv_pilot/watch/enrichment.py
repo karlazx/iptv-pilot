@@ -192,35 +192,89 @@ def triage_event(database, event, context_text, rules):
         return base, llm_rules
 
 
-def should_auto_catchup(rules, relevant) -> bool:
-    for rule in rules:
-        policy = rule.get("auto_catchup", "off")
-        if policy == "always":
-            return True
-        if policy == "relevant_only" and relevant is True:
-            return True
-    return False
+def _rule_allows_auto_catchup(rule: dict, triage_or_relevant) -> bool:
+    if not rule.get("enabled", True):
+        return False
+    policy = rule.get("auto_catchup", "off")
+    if policy == "always":
+        return True
+    if policy != "relevant_only":
+        return False
+    if isinstance(triage_or_relevant, dict):
+        return (
+            bool(rule.get("llm_triage", True))
+            and triage_or_relevant.get("state") == "done"
+            and triage_or_relevant.get("is_relevant") is True
+        )
+    return bool(rule.get("llm_triage", True)) and triage_or_relevant is True
 
 
-def refund_noise_deliveries(database, event, triage, rules, now):
-    """Skip queued deliveries judged noise and refund the daily quota."""
-    filterable = any(rule.get("filter_noise", True) for rule in rules)
+def should_auto_catchup(rules, triage_or_relevant) -> bool:
+    return any(_rule_allows_auto_catchup(rule, triage_or_relevant) for rule in rules)
+
+
+def refund_noise_deliveries(database, event, triage, rules, now, *, session=None):
+    """Cancel queued deliveries judged noise when the responsible rule enables filtering."""
+    item = database.watch_deliveries.find_one({"_id": event["_id"], "state": "queued"}, session=session)
+    if item is None:
+        return False
+    resp_rule = database.watch_rules.find_one({"_id": item["rule_id"]}, session=session)
+    if resp_rule is None:
+        resp_rule = next((r for r in rules if r.get("_id") == item["rule_id"]), None)
+    filterable = resp_rule.get("filter_noise", True) if resp_rule is not None else any(
+        r.get("filter_noise", True) for r in rules
+    )
     if not filterable:
         return False
-    item = database.watch_deliveries.find_one({"_id": event["_id"], "state": "queued"})
-    if item is None:
-        # Reserve may not have run yet (same tick); mark the event so the
-        # delivery worker skips it at claim time.
-        return False
-    delivery.finish(database, item, "queued", "skipped", "filtered_noise")
-    return True
+    if session is not None:
+        return delivery._cancel_in_tx(database, item, "filtered_noise", session)
+    return delivery.finish(database, item, "queued", "skipped", "filtered_noise")
+
+
+def _persist_enrichment(database, event, segments, context_text, triage, rules, moment):
+    paragraphs = [
+        {"start_time": p["start"], "end_time": p["end"], "text": p["text"]}
+        for p in context_paragraphs(segments)
+    ]
+    prev_enrich = event.get("enrichment") or {}
+    deadline_at = prev_enrich.get("deadline_at") or (_as_utc(event["first_at"]) + timedelta(seconds=90))
+    relevant = triage.get("is_relevant", True)
+
+    def commit(session):
+        res = database.watch_events.update_one(
+            {"_id": event["_id"], "enrichment.state": "processing"},
+            {"$set": {
+                "context_text": context_text or str(event.get("text") or ""),
+                "context_paragraphs": paragraphs,
+                "triage": {key: value for key, value in triage.items() if value is not None},
+                "enrichment": {
+                    "state": "done",
+                    "ready_at": prev_enrich.get("ready_at"),
+                    "deadline_at": deadline_at,
+                    "done_at": moment,
+                },
+            }},
+            session=session,
+        )
+        if not res.matched_count:
+            return False
+        if relevant is False:
+            refund_noise_deliveries(database, event, triage, rules, moment, session=session)
+        return True
+
+    return bool(delivery._run_tx(database, commit))
 
 
 def run_once(database, now: datetime | None = None):
     """Claim due events, build context, triage, optionally escalate; returns processed count."""
     if not watch_enabled():
         return 0
-    moment = now or datetime.now(UTC)
+    moment = _as_utc(now) if now is not None else datetime.now(UTC)
+    # Recover stale processing leases first so restarts resume without extending deadline_at.
+    database.watch_events.update_many(
+        {"enrichment.state": "processing", "enrichment.lease_until": {"$lte": moment}},
+        {"$set": {"enrichment.state": "pending"}},
+    )
     processed = 0
     due = list(database.watch_events.find({
         "enrichment.state": "pending", "enrichment.ready_at": {"$lte": moment},
@@ -240,39 +294,23 @@ def run_once(database, now: datetime | None = None):
             segments, _lower, _upper = collect_context(database, event, now=moment)
             context_text = join_context(segments)
             rules = _triage_rules(database, event)
-            triage, llm_rules = triage_event(database, event, context_text, rules)
-            relevant = triage.get("is_relevant", True)
-            if relevant is False:
-                refund_noise_deliveries(database, event, triage, rules, moment)
+            triage, _llm_rules = triage_event(database, event, context_text, rules)
+            triage["at"] = moment
+            if not _persist_enrichment(database, event, segments, context_text, triage, rules, moment):
+                continue
             escalated = False
-            if relevant is not False and should_auto_catchup(rules, relevant):
+            if should_auto_catchup(rules, triage):
                 result = escalate_event(database, event, now=moment)
                 escalated = bool(result.get("recording_id"))
-            triage["at"] = moment
-            database.watch_events.update_one({"_id": event["_id"]}, {"$set": {
-                "context_text": context_text or str(event.get("text") or ""),
-                "context_paragraphs": [
-                    {"start_time": p["start"], "end_time": p["end"], "text": p["text"]}
-                    for p in context_paragraphs(segments)
-                ],
-                "triage": {key: value for key, value in triage.items() if value is not None},
-                "enrichment": {"state": "done", "ready_at": event["enrichment"].get("ready_at"),
-                               "done_at": moment},
-            }})
             elapsed_ms = int((datetime.now(UTC) - started).total_seconds() * 1000)
             logger.info("watch_enrich_done event_id=%s relevant=%s elapsed_ms=%s escalated=%s",
-                        event["_id"], relevant, elapsed_ms, escalated)
+                        event["_id"], triage.get("is_relevant"), elapsed_ms, escalated)
             processed += 1
         except Exception:
             logger.exception("watch enrichment failed event_id=%s", event["_id"])
             database.watch_events.update_one(
                 {"_id": event["_id"], "enrichment.state": "processing"},
                 {"$set": {"enrichment.state": "pending",
-                          "enrichment.ready_at": datetime.now(UTC) + timedelta(seconds=30)}},
+                          "enrichment.ready_at": moment + timedelta(seconds=30)}},
             )
-    # Recovery: stale processing leases from a crashed worker resume themselves.
-    database.watch_events.update_many(
-        {"enrichment.state": "processing", "enrichment.lease_until": {"$lte": moment}},
-        {"$set": {"enrichment.state": "pending"}},
-    )
     return processed

@@ -35,7 +35,8 @@ def media_root():
 
 
 def media_path(root, relative):
-    target = (root / relative).resolve()
-    if not target.is_relative_to(root) or target == root:
+    base = Path(root).resolve()
+    target = (base / relative).resolve()
+    if not target.is_relative_to(base) or target == base:
         raise ValueError("watch media outside its volume")
     return target

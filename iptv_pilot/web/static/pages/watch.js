@@ -295,10 +295,10 @@ async function showWatchRule(channels, rule, prefillTerm = "") {
       <label class="check wide"><input name="filter_noise" type="checkbox" ${rule?.filter_noise !== false ? "checked" : ""}> 判定为广告/同音误报时不发邮件并返还当日额度（事件仍保留可复查）</label>
       <label class="field wide"><span>整档节目自动追录</span><select class="select" name="auto_catchup">
         <option value="off" ${(rule?.auto_catchup || "off") === "off" ? "selected" : ""}>关闭</option>
-        <option value="relevant_only" ${rule?.auto_catchup === "relevant_only" ? "selected" : ""}>仅 LLM 判定高相关时（推荐）</option>
-        <option value="always" ${rule?.auto_catchup === "always" ? "selected" : ""}>每次命中都追录当期节目</option>
+        <option value="relevant_only" ${rule?.auto_catchup === "relevant_only" ? "selected" : ""}>仅 LLM 成功判定相关时（模型未启或异常时仅手动追录）</option>
+        <option value="always" ${rule?.auto_catchup === "always" ? "selected" : ""}>每次命中都追录当期节目（不受邮件过滤影响）</option>
       </select></label>
-      <p class="form-hint wide">开启后命中播完约 2 分钟由 Catchup 30× 极速拉回整期节目转写摘要；同档节目多次命中只拉取一次。需频道已绑定可用回放源。</p>
+      <p class="form-hint wide">「仅 LLM 成功判定相关时」须开启 LLM 判定且判定明确相关；「每次命中都追录」独立于邮件过滤。播完约 2 分钟由 Catchup 30× 拉回整期节目，同档仅拉一次，需频道已配置可用回放源。</p>
     </div></details>
     <label><input name="enabled" type="checkbox" ${rule?.enabled ? "checked" : ""}> 启用关注</label>
     <div class="modal-actions wide"><button class="button" type="submit">保存规则</button></div>

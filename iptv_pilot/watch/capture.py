@@ -292,7 +292,8 @@ class Collector:
         for channel_id in list(self.streams):
             self.finish_channel(channel_id, publish=publish, max_queue=max_queue)
 
-    def trim(self, now, active_epochs: set[str]):
+    def trim(self, now, active_epochs: set[str] | None = None):
+        active_epochs = active_epochs or set()
         storage = load(self.db)
         cache_bytes = storage.cache_gib * GIB
         max_age = timedelta(minutes=storage.cache_minutes)

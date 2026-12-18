@@ -22,6 +22,7 @@ from iptv_pilot.asr import main as asr_main
 from iptv_pilot.common.media_refs import MediaReader
 from iptv_pilot.recorder import main as recorder
 from iptv_pilot.watch import asr, capture, delivery, evidence, prepare_lock, recordings
+from iptv_pilot.watch import enrichment as enrichment_mod
 from iptv_pilot.watch.api import router
 from iptv_pilot.watch.matching import hits, recorded_matches
 from iptv_pilot.watch.rules import Rule, active_at, conflict, within_quiet_hours
@@ -120,16 +121,22 @@ def test_api_is_disabled_by_default(monkeypatch):
 
 @pytest.fixture
 def database():
+    require_rs = os.getenv("TEST_REQUIRE_REPLICA_SET") == "1"
     uri = os.getenv("TEST_MONGODB_URI")
     if not uri:
+        if require_rs:
+            pytest.fail("TEST_REQUIRE_REPLICA_SET=1 requires TEST_MONGODB_URI")
         pytest.skip("requires isolated MongoDB replica set in TEST_MONGODB_URI")
     with MongoClient(uri, tz_aware=True, serverSelectionTimeoutMS=5000) as client:
         if not client.admin.command("hello").get("setName"):
+            if require_rs:
+                pytest.fail("TEST_REQUIRE_REPLICA_SET=1 requires MongoDB replica set")
             pytest.skip("requires replica set transactions")
         database = client[f"watch_test_{ObjectId()}"]
         try:
             recordings.setup(database)
             delivery.setup(database)
+            enrichment_mod.setup(database)
             yield database
         finally:
             client.drop_database(database)
@@ -160,6 +167,7 @@ def test_recording_match_retries_and_delivery_share_one_daily_charge(database, m
     assert event["epg_program"] is None
     assert event["enrichment"]["state"] == "pending"
     assert now <= event["enrichment"]["ready_at"] <= event["first_at"] + timedelta(seconds=90)
+    assert event["enrichment"]["deadline_at"] == event["first_at"] + timedelta(seconds=90)
     assert database.watch_event_points.count_documents({"event_id": event["_id"]}) == 2
     assert database.watch_deliveries.count_documents({}) == 1
     assert database.watch_deliveries.find_one()["ready_at"] == event["enrichment"]["ready_at"]
@@ -200,7 +208,12 @@ def test_recording_match_retries_and_delivery_share_one_daily_charge(database, m
 
 def test_conflicting_enabled_rules_are_blocked_by_api(database, monkeypatch):
     monkeypatch.setenv("WATCH_ENABLED", "1")
-    database.channels.insert_many([{"channel_id": "synthetic"}, {"channel_id": "other"}])
+    database.channels.insert_many([
+        {"channel_id": "synthetic"},
+        {"channel_id": "other"},
+        {"channel_id": "third"},
+        {"channel_id": "fourth"},
+    ])
     app = FastAPI()
 
     def parse_id(value):
@@ -215,13 +228,36 @@ def test_conflicting_enabled_rules_are_blocked_by_api(database, monkeypatch):
 
     app.include_router(router(lambda: database, serialize, parse_id))
     client = TestClient(app)
+
+    # 1. Default max_concurrent_channels == 2 allows two channels, blocks third.
+    assert load(database).max_concurrent_channels == 2
     first = client.post("/api/watch/rules", json=rule())
     assert first.status_code == 201
-    parallel = {**rule(), "channel_id": "other"}
-    assert client.post("/api/watch/rules", json=parallel).status_code == 409
+    second = client.post("/api/watch/rules", json={**rule(), "channel_id": "other"})
+    assert second.status_code == 201
+    third_payload = {**rule(), "channel_id": "third"}
+    assert client.post("/api/watch/rules", json=third_payload).status_code == 409
+    # Disabling one frees a concurrency slot; same-channel different-language always conflicts.
     first_id = first.json()["_id"]
+    second_id = second.json()["_id"]
     assert client.put(f"/api/watch/rules/{first_id}", json={**rule(), "enabled": False}).status_code == 200
-    assert client.post("/api/watch/rules", json=parallel).status_code == 201
+    third = client.post("/api/watch/rules", json=third_payload)
+    assert third.status_code == 201
+    third_id = third.json()["_id"]
+    assert client.post("/api/watch/rules", json={**rule(), "channel_id": "other", "language": "en"}).status_code == 409
+
+    # 2. Raising limit to 3 allows three concurrent channels and blocks the fourth.
+    save(database, Storage(max_concurrent_channels=3))
+    assert client.put(f"/api/watch/rules/{first_id}", json={**rule(), "enabled": True}).status_code == 200
+    assert client.post("/api/watch/rules", json={**rule(), "channel_id": "fourth"}).status_code == 409
+
+    # 3. Tightening limit to 1 preserves strict single-channel enforcement.
+    assert client.put(f"/api/watch/rules/{second_id}", json={**rule(), "channel_id": "other", "enabled": False}).status_code == 200
+    assert client.put(f"/api/watch/rules/{third_id}", json={**third_payload, "enabled": False}).status_code == 200
+    save(database, Storage(max_concurrent_channels=1))
+    assert client.post("/api/watch/rules", json={**rule(), "channel_id": "other"}).status_code == 409
+    assert client.put(f"/api/watch/rules/{first_id}", json={**rule(), "enabled": False}).status_code == 200
+    assert client.post("/api/watch/rules", json={**rule(), "channel_id": "other"}).status_code == 201
 
 
 @pytest.mark.parametrize(("failure", "state", "remaining"), [
@@ -312,7 +348,7 @@ def test_single_capture_slot_fences_expired_owner(database, tmp_path):
     later = now + capture.LEASE + timedelta(seconds=1)
     assert not first.renew(later)
     assert second.renew(later)
-    first.status(capture.Plan("stale"), later)
+    first.status_many([capture.Plan("stale", "synthetic")], later)
     assert database.watch_runtime.find_one({"_id": "capture"}).get("state") != "stale"
 
 
@@ -353,8 +389,8 @@ def test_independent_http_capture_transcription_evidence_and_expiry(database, tm
         database.watch_rules.insert_one({**rule(post_seconds=2, pre_seconds=0),
                                          "keywords": ["watch transcript"], "match_since": now - timedelta(minutes=1)})
         collector.tick(now)
-        assert collector.stream is not None
-        assert collector.stream.child.wait(timeout=10) == 0
+        assert "synthetic" in collector.streams
+        assert collector.streams["synthetic"].child.wait(timeout=10) == 0
         collector.tick(datetime.now(UTC))
         rows = list(database.watch_segments.find().sort("seq", 1))
         assert len(rows) >= 3
@@ -402,9 +438,9 @@ def test_independent_http_capture_transcription_evidence_and_expiry(database, tm
         first_path = media / rows[0]["relative_path"]
         later = datetime.now(UTC) + timedelta(minutes=31)
         with MediaReader(database, first_path):
-            collector.trim(later, None)
+            collector.trim(later, set())
             assert first_path.exists()
-        collector.trim(later, None)
+        collector.trim(later, set())
         assert not database.watch_segments.count_documents({})
         assert not list(media.rglob("part-*.ts"))
     finally:
@@ -536,7 +572,7 @@ def test_scheduled_recording_starts_after_independent_capture_yields(database, t
         database.watch_rules.insert_one({**rule(), "match_since": before - timedelta(minutes=1)})
         collector.tick(before)
         assert connected.wait(5)
-        independent = collector.stream
+        independent = collector.streams["synthetic"]
         assert independent.child.poll() is None
         starts = datetime.now(UTC)
         end = starts + timedelta(seconds=7)
@@ -544,7 +580,7 @@ def test_scheduled_recording_starts_after_independent_capture_yields(database, t
             "scheduled_start": starts, "start_time": starts, "scheduled_end": end, "end_time": end,
             "program_title": "scheduled synthetic feed", "asr_enabled": False}).inserted_id
         collector.tick(starts)
-        assert independent.child.poll() is not None and collector.stream is None
+        assert independent.child.poll() is not None and "synthetic" not in collector.streams
         recorder.run_once(database)
         actual = database.recordings.find_one({"_id": booking})
         assert actual["status"] == "completed", actual.get("error")

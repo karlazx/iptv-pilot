@@ -37,7 +37,7 @@ def _ensure_utc(value: datetime) -> datetime:
 
 
 def resolve_catchup_channel(database, channel_id: str, start_utc: datetime, end_utc: datetime,
-                            *, allow_future: bool = False) -> tuple[dict, str]:
+                            *, allow_future: bool = False, now: datetime | None = None) -> tuple[dict, str]:
     """Validate catchup window & channel config, returning ``(channel, rendered_url)``.
 
     Mirrors the interactive playback gate 1:1 (global switch, window sanity,
@@ -53,10 +53,10 @@ def resolve_catchup_channel(database, channel_id: str, start_utc: datetime, end_
         raise HTTPException(status_code=422, detail="结束时间必须晚于开始时间")
     if end_utc - start_utc > timedelta(hours=6):
         raise HTTPException(status_code=422, detail="单次回放时段不能超过 6 小时")
-    now = datetime.now(UTC)
-    if not allow_future and start_utc > now:
+    moment = _ensure_utc(now) if now is not None else datetime.now(UTC)
+    if not allow_future and start_utc > moment:
         raise HTTPException(status_code=422, detail="节目尚未开始，无法回看")
-    if allow_future and start_utc > now + timedelta(days=2):
+    if allow_future and start_utc > moment + timedelta(days=2):
         raise HTTPException(status_code=422, detail="回放采集开始时间过于超前")
     channel = database.channels.find_one({"channel_id": channel_id})
     if not channel:
@@ -67,7 +67,7 @@ def resolve_catchup_channel(database, channel_id: str, start_utc: datetime, end_
     if catchup.get("health") == "auth_expired":
         raise HTTPException(status_code=409, detail="该频道回放鉴权已失效，请先在直播源页刷新回放鉴权参数")
     days = max(1, min(30, int(catchup.get("days") or 7)))
-    if start_utc < now - timedelta(days=days):
+    if start_utc < moment - timedelta(days=days):
         raise HTTPException(status_code=422, detail=f"所选时段超出该频道 {days} 天回放窗口")
     try:
         rendered = render_catchup_url(
@@ -103,8 +103,10 @@ def enqueue_catchup_recording(database, channel_id: str, start_utc: datetime, en
 
     start_utc = _ensure_utc(start_utc)
     end_utc = _ensure_utc(end_utc)
-    channel, _rendered = resolve_catchup_channel(database, channel_id, start_utc, end_utc, allow_future=True)
-    moment = now or datetime.now(UTC)
+    moment = _ensure_utc(now) if now is not None else datetime.now(UTC)
+    channel, _rendered = resolve_catchup_channel(
+        database, channel_id, start_utc, end_utc, allow_future=True, now=moment
+    )
     cfg = load_catchup(database)
     settle_seconds = max(0, int(cfg.get("settle_seconds", 120)))
     eligible_at = max(moment, end_utc + timedelta(seconds=settle_seconds))
@@ -186,7 +188,7 @@ def escalate_event(database, event, *, now: datetime | None = None) -> dict:
     """
     if event.get("catchup_recording_id"):
         recording = database.recordings.find_one({"_id": event["catchup_recording_id"]})
-        if recording is not None:
+        if recording is not None and recording.get("status") not in {"failed", "cancelled"}:
             return {"recording_id": str(event["catchup_recording_id"]), "deduplicated": True,
                     "status": recording.get("status")}
     start, end, title = event_catchup_window(event)
@@ -204,7 +206,7 @@ def escalate_event(database, event, *, now: datetime | None = None) -> dict:
         "catchup_recording_id": recording_id, "catchup_state": "scheduled",
         "catchup_checked_at": now or datetime.now(UTC),
     }}, upsert=False)
-    logger.info("watch_event_escalated event_id=%s recording_id=%s deduplicated=%s",
-                event["_id"], recording_id, bool(result.get("deduplicated")))
+    logger.info("watch_event_escalated event_id=%s recording_id=%s deduplicated=%s retried=%s",
+                event["_id"], recording_id, bool(result.get("deduplicated")), bool(result.get("retried")))
     return {"recording_id": str(recording_id), "deduplicated": bool(result.get("deduplicated")),
-            "status": result.get("status")}
+            "retried": bool(result.get("retried")), "status": result.get("status")}
