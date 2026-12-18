@@ -93,6 +93,9 @@ a { color: inherit; }
 .panel { border: 1px solid rgba(218,224,235,.86); border-radius: var(--radius); background: rgba(255,255,255,.9); box-shadow: var(--shadow); }
 .panel-header { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 19px 21px; border-bottom: 1px solid var(--line); }
 .panel-header h2, .panel-header h3 { margin: 0; font-size: 16px; }
+.panel-subbar { padding: 12px 21px; border-bottom: 1px solid var(--line); }
+.panel-footer { padding: 14px 21px; border-top: 1px solid var(--line); justify-content: flex-end; align-items: center; }
+.panel-subbar[hidden], .panel-footer[hidden] { display: none; }
 .panel-body { padding: 20px; }
 .panel-body.compact { padding: 14px 16px; }
 .panel-body.compact .field.compact { gap: 4px; }

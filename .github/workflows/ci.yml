@@ -61,8 +61,8 @@ jobs:
           cache: npm
       - name: Install UI test dependencies
         run: npm ci --ignore-scripts
-      - name: Verify Watch UI and list interactions
-        run: node tests/frontend/watch.cjs && python -m scripts.diagnostics.validate_library
+      - name: Verify Watch UI, EPG UI, and list interactions
+        run: node tests/frontend/watch.cjs && node tests/frontend/epg.cjs && python -m scripts.diagnostics.validate_library
       - name: Stop MongoDB replica set
         if: always()
         run: docker rm -f mongodb-rs || true

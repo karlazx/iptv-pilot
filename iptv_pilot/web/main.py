@@ -1622,11 +1622,15 @@ def _ensure_utc(value: datetime) -> datetime:
     return value.astimezone(UTC)
 
 
-def _enrich_epg_programs(rows: list[dict]) -> list[dict]:
+def _epg_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _enrich_epg_programs(rows: list[dict], *, now: datetime | None = None) -> list[dict]:
     """Attach catchup availability and existing recording/summary state to EPG rows."""
     if not rows:
         return rows
-    now = datetime.now(UTC)
+    now = _ensure_utc(now) if now is not None else _epg_now()
     catchup_cfg = load_catchup(database)
     global_enabled = bool(catchup_cfg.get("enabled", True))
 
@@ -1689,7 +1693,7 @@ def _enrich_epg_programs(rows: list[dict]) -> list[dict]:
         ch = channels_by_id.get(item.get("channel_id") or "")
         ch_catchup = (ch or {}).get("catchup") if isinstance((ch or {}).get("catchup"), dict) else None
         enabled = bool(global_enabled and ch_catchup and ch_catchup.get("enabled"))
-        days = int(ch_catchup.get("days") or 7) if enabled else 0
+        days = max(1, min(30, int(ch_catchup.get("days") or 7))) if enabled else 0
         health = (ch_catchup.get("health") or "ok") if ch_catchup else None
         start_dt = _ensure_utc(item["start_time"]) if isinstance(item.get("start_time"), datetime) else None
         end_dt = _ensure_utc(item["end_time"]) if isinstance(item.get("end_time"), datetime) else None
@@ -1701,8 +1705,17 @@ def _enrich_epg_programs(rows: list[dict]) -> list[dict]:
             and start_dt >= now - timedelta(days=days)
         )
         ended = bool(end_dt is not None and end_dt <= now)
+        if start_dt is not None and end_dt is not None and start_dt <= now < end_dt:
+            epg_status = "live"
+        elif start_dt is not None and start_dt > now:
+            epg_status = "upcoming"
+        elif ended and in_window:
+            epg_status = "catchup"
+        else:
+            epg_status = "history"
         rec = rec_by_key.get((item.get("channel_id") or "", start_dt)) if start_dt is not None else None
         summary_id = summary_by_rec.get(rec["_id"]) if rec else None
+        item["epg_status"] = epg_status
         item["catchup_available"] = in_window
         item["catchup_ended"] = ended
         item["catchup_days"] = days
@@ -1719,9 +1732,9 @@ def _enrich_epg_programs(rows: list[dict]) -> list[dict]:
 @app.get("/api/epg")
 def epg(channel: str, target_date: date = Query(alias="date")) -> list[dict]:
     start, end = local_day_window(target_date)
-    query = {"channel_id": channel, "start_time": {"$gte": start, "$lt": end}}
-    rows = list(database.epg_programs.find(query).sort("start_time", 1))
-    return serialize(_enrich_epg_programs(rows))
+    query = {"channel_id": channel, "start_time": {"$lt": end}, "end_time": {"$gt": start}}
+    rows = list(database.epg_programs.find(query).sort([("start_time", 1), ("_id", 1)]))
+    return serialize(_enrich_epg_programs(rows, now=_epg_now()))
 
 
 @app.get("/api/epg/search")
@@ -1729,20 +1742,32 @@ def epg_search(
     q: str = Query(min_length=1),
     channel: str | None = None,
     limit: int = Query(50, ge=1, le=200),
-) -> list[dict]:
-    # MongoDB text indexes do not segment Chinese programme names into useful
-    # substrings. At the household EPG scale a safe escaped regex provides the
-    # expected "新闻" -> "新闻联播" behaviour for both Chinese and Latin text.
-    pattern = {"$regex": re.escape(q.strip()), "$options": "i"}
-    query: dict[str, Any] = {"$or": [{"title": pattern}, {"description": pattern}]}
-    if channel:
-        query["channel_id"] = channel
-    rows = list(
-        database.epg_programs.find(query)
-        .sort("start_time", 1)
-        .limit(limit)
+    window: Literal["recent", "history", "all"] | None = Query(None),
+    cursor: str | None = None,
+    paged: bool = False,
+) -> list[dict] | dict:
+    from iptv_pilot.web.pagination import search_epg
+
+    result = search_epg(
+        database,
+        q=q,
+        channel=channel,
+        limit=limit,
+        window=window,
+        cursor=cursor,
+        paged=paged,
+        now=_epg_now(),
     )
-    return serialize(_enrich_epg_programs(rows))
+    items = serialize(_enrich_epg_programs(result["items"], now=result["anchor"]))
+    if not paged:
+        return items
+    return {
+        "items": items,
+        "next_cursor": result["next_cursor"],
+        "has_more": result["has_more"],
+        "window": result["window"],
+        "anchor": serialize(result["anchor"]),
+    }
 
 
 def _resolve_catchup_channel(
