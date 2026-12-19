@@ -81,7 +81,43 @@ async function renderEpg() {
       list.append(item);
     }
   }
+  const searchState = {
+    window: "recent",
+    cursor: null,
+    prevCursors: [],
+    nextCursor: null,
+    hasMore: false,
+    page: 1,
+    activeQuery: "",
+  };
+  const resetSearchPagination = () => {
+    searchState.cursor = null;
+    searchState.prevCursors = [];
+    searchState.nextCursor = null;
+    searchState.hasMore = false;
+    searchState.page = 1;
+  };
+  const syncSearchControls = visible => {
+    const controls = $("#epg-search-controls");
+    if (controls) {
+      controls.hidden = !visible;
+      $$("[data-search-window]", controls).forEach(btn => {
+        const active = btn.dataset.searchWindow === searchState.window;
+        btn.className = `button small ${active ? "" : "ghost"}`.trim();
+        btn.setAttribute("aria-pressed", active ? "true" : "false");
+      });
+    }
+    const pager = $("#epg-pagination");
+    if (pager) {
+      const showPager = Boolean(visible && (searchState.hasMore || searchState.prevCursors.length > 0));
+      pager.hidden = !showPager;
+      $("#epg-prev-page").disabled = searchState.prevCursors.length === 0;
+      $("#epg-next-page").disabled = !searchState.hasMore || !searchState.nextCursor;
+      $("#epg-page-label").textContent = `第 ${searchState.page} 页`;
+    }
+  };
   const loadProgramme = async () => {
+    syncSearchControls(false);
     const channel = appState.selectedChannel;
     const date = $("#epg-date").value;
     syncDatePills(date);
@@ -103,7 +139,18 @@ async function renderEpg() {
     $("#epg-count").textContent = `${rows.length} 条`;
     $("#epg-panel-title").textContent = channels.find(item => item.channel_id === channel)?.name || channel;
   };
-  const refreshProgramme = () => $("#epg-search").value.trim() ? searchEpg(loadProgramme) : loadProgramme();
+  const runSearch = async ({ reset = true } = {}) => {
+    const query = $("#epg-search").value.trim();
+    if (!query) {
+      resetSearchPagination();
+      searchState.activeQuery = "";
+      return loadProgramme();
+    }
+    if (reset || searchState.activeQuery !== query) resetSearchPagination();
+    searchState.activeQuery = query;
+    await searchEpg(loadProgramme, searchState, syncSearchControls);
+  };
+  const refreshProgramme = () => ($("#epg-search").value.trim() ? runSearch({ reset: true }) : loadProgramme());
   $("#channel-list").addEventListener("click", event => {
     const button = event.target.closest("[data-channel], [data-all-channels]");
     if (!button) return;
@@ -117,18 +164,43 @@ async function renderEpg() {
     if (!pill) return;
     $("#epg-date").value = pill.dataset.quickDate;
     $("#epg-search").value = "";
+    resetSearchPagination();
     loadProgramme().catch(renderError);
+  });
+  $("#epg-search-controls").addEventListener("click", event => {
+    const btn = event.target.closest("[data-search-window]");
+    if (!btn) return;
+    const nextWindow = btn.dataset.searchWindow;
+    if (nextWindow === searchState.window) return;
+    searchState.window = nextWindow;
+    runSearch({ reset: true }).catch(renderError);
+  });
+  $("#epg-next-page").addEventListener("click", () => {
+    if (!searchState.hasMore || !searchState.nextCursor) return;
+    searchState.prevCursors.push(searchState.cursor);
+    searchState.cursor = searchState.nextCursor;
+    searchState.page += 1;
+    runSearch({ reset: false }).catch(renderError);
+  });
+  $("#epg-prev-page").addEventListener("click", () => {
+    if (!searchState.prevCursors.length) return;
+    searchState.cursor = searchState.prevCursors.pop();
+    searchState.page = Math.max(1, searchState.page - 1);
+    runSearch({ reset: false }).catch(renderError);
   });
   $("#custom-catchup-btn").addEventListener("click", () => openCustomCatchupModal(channels, appState.selectedChannel));
   $("#watch-selected-channel").addEventListener("click", () => openLivePlayer(appState.selectedChannel, channelName(appState.selectedChannel)));
-  $("#epg-search-button").addEventListener("click", () => searchEpg(loadProgramme));
-  $("#epg-search").addEventListener("keydown", event => { if (event.key === "Enter") searchEpg(loadProgramme); });
+  $("#epg-search-button").addEventListener("click", () => runSearch({ reset: true }).catch(renderError));
+  $("#epg-search").addEventListener("keydown", event => {
+    if (event.key === "Enter") runSearch({ reset: true }).catch(renderError);
+  });
   $("#epg-search").addEventListener("input", event => {
+    resetSearchPagination();
     if (!event.currentTarget.value.trim()) loadProgramme().catch(renderError);
   });
   if (deepQ) {
     $("#epg-search").value = deepQ;
-    await searchEpg(loadProgramme);
+    await runSearch({ reset: true });
   } else {
     await loadProgramme();
   }
@@ -143,9 +215,16 @@ function makeEpgActionButton(className, label, attrs = {}) {
   return btn;
 }
 
-function renderProgramRows(rows, target, searchMode, reloadFn = null) {
+function renderProgramRows(rows, target, searchMode, reloadFn = null, searchWindow = "recent") {
   if (!rows.length) {
-    showEmpty(target, "暂无节目", searchMode ? "没有找到匹配的节目。" : "该频道当天暂无 EPG 数据。");
+    if (searchMode) {
+      const hint = searchWindow === "recent"
+        ? "当前近期窗口（正在播 / 近 7 天回放 / 未来 2 天）暂无匹配，可切换“更早历史”或调整关键词。"
+        : "更早历史中未找到匹配的节目。";
+      showEmpty(target, "暂无匹配节目", hint);
+    } else {
+      showEmpty(target, "暂无节目", "该频道当天暂无 EPG 数据。");
+    }
     return;
   }
   const now = Date.now();
@@ -154,11 +233,19 @@ function renderProgramRows(rows, target, searchMode, reloadFn = null) {
   rows.forEach((row, index) => {
     const startMs = new Date(row.start_time).getTime();
     const endMs = new Date(row.end_time).getTime();
-    const current = startMs <= now && endMs > now;
+    const current = row.epg_status === "live" || (startMs <= now && endMs > now);
+    const upcoming = row.epg_status === "upcoming" || startMs > now;
     const node = cloneTemplate(view, "program-row");
     node.querySelector(".program-row").classList.toggle("now", current);
     setCol(node, "time", formatTime(row.start_time));
     setCol(node, "title", row.title);
+    const statusTag = current ? "正在播" : upcoming ? "即将播出" : "";
+    if (statusTag) {
+      const badge = document.createElement("span");
+      badge.className = current ? "badge info" : "badge";
+      badge.textContent = statusTag;
+      node.querySelector("[data-col='title']")?.after(" ", badge);
+    }
     setCol(node, "detail", searchMode ? `${row.channel_id} · ${formatDateTime(row.start_time)}` : shorten(row.description, 110));
     const actions = $("[data-col='actions']", node);
     const subBtn = $("[data-subscribe-program]", actions);
@@ -172,7 +259,7 @@ function renderProgramRows(rows, target, searchMode, reloadFn = null) {
     }
 
     if (row.catchup_available) {
-      if (!row.recording_id || row.recording_status === "failed") {
+      if (row.catchup_ended && (!row.recording_id || row.recording_status === "failed")) {
         actions.prepend(makeEpgActionButton("button small", "⚡ 秒下摘要", { catchupRecord: index }));
       }
       actions.prepend(makeEpgActionButton("button small secondary", "▶ 在线回看", { catchupPlay: index }));
@@ -210,15 +297,25 @@ function renderProgramRows(rows, target, searchMode, reloadFn = null) {
   };
 }
 
-async function searchEpg(restore) {
+async function searchEpg(restore, searchState = null, syncControls = null) {
   const query = $("#epg-search").value.trim();
   if (!query) return restore();
   $("#epg-results").replaceChildren();
   const channel = appState.selectedChannel;
   const scope = channel ? `&channel=${encodeURIComponent(channel)}` : "";
-  const rows = await api(`/api/epg/search?q=${encodeURIComponent(query)}${scope}&limit=100`);
+  const win = searchState?.window || "recent";
+  const cur = searchState?.cursor ? `&cursor=${encodeURIComponent(searchState.cursor)}` : "";
+  const payload = await api(`/api/epg/search?q=${encodeURIComponent(query)}${scope}&window=${encodeURIComponent(win)}${cur}&limit=50&paged=1`);
+  const rows = Array.isArray(payload) ? payload : (payload.items || []);
+  if (searchState && !Array.isArray(payload)) {
+    searchState.nextCursor = payload.next_cursor || null;
+    searchState.hasMore = Boolean(payload.has_more);
+  }
+  if (syncControls) syncControls(true);
   $("#watch-selected-channel").hidden = !channel;
-  $("#epg-panel-title").textContent = `${channel ? channelName(channel) : "全部频道"} · 搜索：${query}`;
-  $("#epg-count").textContent = `${rows.length} 条`;
-  renderProgramRows(rows, $("#epg-results"), true, () => searchEpg(restore));
+  const winLabel = win === "history" ? "更早历史" : "近期";
+  $("#epg-panel-title").textContent = `${channel ? channelName(channel) : "全部频道"} · 搜索（${winLabel}）：${query}`;
+  const countText = searchState?.hasMore ? `${rows.length}+ 条` : `${rows.length} 条`;
+  $("#epg-count").textContent = countText;
+  renderProgramRows(rows, $("#epg-results"), true, () => searchEpg(restore, searchState, syncControls), win);
 }

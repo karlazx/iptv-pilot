@@ -27,7 +27,18 @@
         <span class="badge info" id="epg-count">加载中</span>
       </div>
     </div>
+    <div class="panel-subbar button-row" id="epg-search-controls" hidden>
+      <div class="button-row" role="group" aria-label="搜索时间范围">
+        <button class="button small" type="button" data-search-window="recent">近期（正在播 / 近7天 / 未来2天）</button>
+        <button class="button small ghost" type="button" data-search-window="history">更早历史</button>
+      </div>
+    </div>
     <div class="panel-body timeline" id="epg-results"></div>
+    <div class="panel-footer button-row" id="epg-pagination" hidden>
+      <button class="button small secondary" id="epg-prev-page" type="button" disabled>上一页</button>
+      <span class="badge" id="epg-page-label">第 1 页</span>
+      <button class="button small secondary" id="epg-next-page" type="button" disabled>下一页</button>
+    </div>
   </section>
 </div>
 <template data-template="channel-label"><div class="channel-group-label" data-col="label"></div></template>

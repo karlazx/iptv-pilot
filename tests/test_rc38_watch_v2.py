@@ -17,7 +17,16 @@ class Collection(FakeCollection):
     """FakeCollection plus session kwargs, insert_one and count_documents."""
 
     def update_one(self, query, update, upsert=False, **_kwargs):
-        return super().update_one(query, update, upsert=upsert)
+        res = super().update_one(query, update, upsert=upsert)
+        if isinstance(update, dict) and "$set" in update:
+            # Propagate dotted keys (e.g., "enrichment.state") into nested dicts like MongoDB.
+            for dotted, val in list(update["$set"].items()):
+                if "." in dotted:
+                    head, tail = dotted.split(".", 1)
+                    for r in self.rows:
+                        if r.get(dotted) == val and isinstance(r.get(head), dict):
+                            r[head][tail] = val
+        return res
 
     def update_many(self, query, update, **_kwargs):
         return super().update_many(query, update)
