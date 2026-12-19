@@ -23,7 +23,7 @@ from datetime import UTC, datetime, timedelta
 
 from bson import ObjectId
 
-from iptv_pilot.watch import delivery
+from iptv_pilot.watch import _as_utc, delivery, enrichment_deadline
 from iptv_pilot.watch import enabled as watch_enabled
 from iptv_pilot.watch.escalation import escalate_event
 
@@ -37,10 +37,6 @@ MAX_CONTEXT_CHARS = 4000
 
 def setup(database):
     database.watch_events.create_index([("enrichment.state", 1), ("enrichment.ready_at", 1)])
-
-
-def _as_utc(value: datetime) -> datetime:
-    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
 def context_window(event) -> tuple[datetime, datetime]:
@@ -237,7 +233,10 @@ def _persist_enrichment(database, event, segments, context_text, triage, rules, 
         for p in context_paragraphs(segments)
     ]
     prev_enrich = event.get("enrichment") or {}
-    deadline_at = prev_enrich.get("deadline_at") or (_as_utc(event["first_at"]) + timedelta(seconds=90))
+    prev_ready = prev_enrich.get("ready_at")
+    deadline_at = prev_enrich.get("deadline_at") or enrichment_deadline(
+        event["first_at"], prev_ready if isinstance(prev_ready, datetime) else None
+    )
     relevant = triage.get("is_relevant", True)
 
     def commit(session):
