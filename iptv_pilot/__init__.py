@@ -1,3 +1,3 @@
 """IPTVPilot application package."""
 
-__version__ = "0.1.0rc20"
+__version__ = "0.1.0rc40"
