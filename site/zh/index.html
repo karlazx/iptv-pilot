@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>IPTVPilot — 运行在个人 NAS 上的开源自托管 AI 直播录播与实时关注系统</title>
-  <meta name="description" content="面向自有或已获授权的 HLS/M3U 直播流，提供多源容灾录制、Intel 核显本地语音转写与 19.3x 硬编压制、多路实时关键词关注与可追溯 AI 摘要，并内置 4 类轻量扩展挂点。">
+  <meta name="description" content="面向自有或已获授权的 HLS/M3U 直播与回放流，提供多源容灾录制、7 天免落盘回看与 30× 并发采集、0.31s 轻量 HLS 秒开、纯 CPU 15×–23× SenseVoice / 核显 OpenVINO 双引擎本地转写、19.3× Intel VAAPI 硬编、Watch 2.0 扩窗降噪追录与带原生章节播放器的可追溯 AI 摘要。">
   <link rel="canonical" href="https://iptv-pilot.6v1.cn/zh/">
   <link rel="alternate" hreflang="zh-CN" href="https://iptv-pilot.6v1.cn/zh/">
   <link rel="alternate" hreflang="en" href="https://iptv-pilot.6v1.cn/">
@@ -13,7 +13,7 @@
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="IPTVPilot">
   <meta property="og:title" content="IPTVPilot — 个人 NAS 开源自托管 AI 直播录播与实时关注系统">
-  <meta property="og:description" content="多源容灾录制、Intel OpenVINO 核显转写、19.3x VAAPI 硬编、多路实时关键词关注（自动留存证据片段与截图）、点击引文秒跳原片的可追溯 AI 摘要。">
+  <meta property="og:description" content="多源容灾录制、7 天回看与 30× 采集、0.31s 秒开、纯 CPU 15×–23× SenseVoice / OpenVINO 双引擎转写、19.3× VAAPI 硬编、Watch 2.0 快讯追录与原生章节 AI 摘要。">
   <meta property="og:url" content="https://iptv-pilot.6v1.cn/zh/">
   <meta property="og:image" content="https://iptv-pilot.6v1.cn/assets/images/social-preview.png">
   <meta property="og:image:width" content="1280">
@@ -21,7 +21,7 @@
 
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="IPTVPilot — 个人 NAS 开源自托管 AI 直播录播与实时关注系统">
-  <meta name="twitter:description" content="开源自托管 NAS 直播录播与 AI 信息整理系统：容灾录制、核显本地转写/硬编、实时关键词关注、可追溯摘要与开放扩展挂点。">
+  <meta name="twitter:description" content="开源自托管 NAS 直播录播与 AI 信息整理系统：容灾录制、7 天回看、本地高速转写/硬编、Watch 2.0 降噪追录、原生章节摘要与开放扩展挂点。">
   <meta name="twitter:image" content="https://iptv-pilot.6v1.cn/assets/images/social-preview.png">
 
   <link rel="stylesheet" href="../assets/style.css">
@@ -35,10 +35,10 @@
     "applicationCategory": "MultimediaApplication",
     "operatingSystem": "Linux (linux/amd64, Docker Compose)",
     "license": "https://www.apache.org/licenses/LICENSE-2.0",
-    "softwareVersion": "0.1.0-rc.30",
+    "softwareVersion": "0.1.0",
     "url": "https://iptv-pilot.6v1.cn/zh/",
     "codeRepository": "https://github.com/karlazx/iptv-pilot",
-    "description": "运行在个人 NAS 上的开源自托管 AI 直播录播与实时关注系统：多源容灾录制、Intel 核显本地语音转写与 19.3x 硬编压制、实时关键词关注与带原文时间锚点的可追溯 AI 摘要。",
+    "description": "运行在个人 NAS 上的开源自托管 AI 直播录播与实时关注系统：多源容灾录制、7 天免落盘回看与 30× 并发采集、0.31s 轻量 HLS 秒开、纯 CPU 15×–23× SenseVoice / 核显 OpenVINO 双引擎本地转写、19.3× VAAPI 硬编、Watch 2.0 扩窗降噪追录与带原生章节播放器的可追溯 AI 摘要。",
     "offers": {
       "@type": "Offer",
       "price": "0",
@@ -61,10 +61,10 @@
       },
       {
         "@type": "Question",
-        "name": "部署需要什么硬件？没有 Intel 核显也能运行吗？",
+        "name": "部署需要什么硬件？没有 Intel 核显也能高速运行吗？",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "支持任意运行 Docker Engine 与 Docker Compose 2.21+ 的 linux/amd64 主机或 NAS。Intel OpenVINO 核显语音转写与 VAAPI 硬编通过可选 Overlay 按需启用，无核显环境会自动回退 CPU 运行。"
+          "text": "支持任意运行 Docker Engine 与 Docker Compose 2.21+ 的 linux/amd64 主机或 NAS。无核显主机也可直接高速运行：内置 sherpa-onnx SenseVoiceSmall INT8 纯 CPU 转写引擎在 Intel N305 实测达 15×–23× 实时、常驻内存约 520 MiB；如需核显可按需通过 Overlay 启用 OpenVINO ASR 与 19.3× VAAPI 硬编。"
         }
       },
       {
@@ -72,7 +72,7 @@
         "name": "和 Tvheadend / Jellyfin DVR 等传统开源 DVR 有什么区别？",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "传统 DVR 主要解决把视频录下来，IPTVPilot 在高可靠容灾录制（45 秒停滞看门狗、多源健康评分、无 EPG 独立时段录制）基础上，进一步提供多路实时关键词关注（自动留存证据片段与截图）、边录边转写、点击引文秒跳原片的可追溯 AI 摘要，以及 4 类轻量开放扩展挂点。"
+          "text": "传统 DVR 主要解决把视频录下来，IPTVPilot 在高可靠容灾录制（45 秒停滞看门狗、多源健康评分、无 EPG 独立时段录制）基础上，进一步提供 7 天 Catchup 免落盘回看与 30× 并发采集、0.31s 未压 .ts 秒开点播、纯 CPU 15×–23× 双引擎转写、Watch 2.0 扩窗降噪快讯与追录、省 ~85.1% 费用的单次原生章节播放器摘要、默认关闭的永留知识瘦身以及 4 类轻量开放扩展挂点。"
         }
       }
     ]
@@ -105,13 +105,13 @@
       <div class="container">
         <div class="hero-top">
           <div class="pill-row">
-            <span class="pill">Apache-2.0 开源协议</span>
+            <span class="pill">Apache-2.0 · v0.1.0</span>
             <span class="pill">linux/amd64 · Docker Compose</span>
-            <span class="pill green">Intel OpenVINO + VAAPI 实测</span>
+            <span class="pill green">纯 CPU SenseVoice 15×–23× + Intel VAAPI 实测</span>
           </div>
           <h1>运行在个人 NAS 上的开源自托管 AI 直播录播与实时关注系统</h1>
           <p class="hero-sub">
-            面向自有或已获授权的 HLS/M3U 直播流，提供多源容灾录制、Intel 核显本地语音转写与 19.3x 硬编压制、多路实时关键词关注（自动留存证据片段与截图）及点击引文秒跳原片的可追溯 AI 摘要。
+            面向自有或已获授权的 HLS/M3U 直播与回放流，提供多源容灾录制、7 天免落盘回看与 <code>30×</code> 并发采集、<code>0.31s</code> 原始 <code>.ts</code> 秒开、纯 CPU <code>15×–23×</code> <code>SenseVoiceSmall</code> / 核显 OpenVINO 双引擎本地转写、Watch 2.0 扩窗降噪追录，以及带原生章节播放器的可追溯 AI 摘要。
           </p>
           <div class="hero-cta">
             <a class="btn btn-primary" href="https://github.com/karlazx/iptv-pilot" target="_blank" rel="noopener">★ Star on GitHub</a>
@@ -129,7 +129,7 @@
           </div>
           <img src="../assets/images/demo-hero.gif" alt="IPTVPilot 30 秒端到端演示（基于无版权合成测试流）" width="960">
           <div class="browser-caption">
-            多路实时关注监测 &rarr; 词表命中自动切证据片段与关键帧截图 &rarr; 点击 AI 摘要原话，秒跳回原视频对应时间点。
+            Watch 2.0 多路实时关注监测 &rarr; 词表命中生成 LLM 降噪快讯与截图 &rarr; 点击原生章节或 AI 摘要原话，秒跳回录像对应时间点。
           </div>
         </div>
       </div>
@@ -140,29 +140,29 @@
         <div class="section-head">
           <span class="eyebrow">核心价值</span>
           <h2>告别几小时原片里手工拉进度条找重点</h2>
-          <p>IPTVPilot 聚焦个人 NAS 上的无人值守直播流留存、实时关键词监测与可追溯 AI 信息整理（绝非短视频切片剪辑工具）。</p>
+          <p>IPTVPilot 把个人 NAS 打造成无人值守、极致省资源的直播留存、7 天回看点播、Watch 2.0 监测追录与可追溯 AI 信息整理流水线（绝非短视频剪辑工具）。</p>
         </div>
 
         <div class="grid-2">
           <article class="card">
-            <span class="card-tag">高可靠录播</span>
-            <h3>多源容灾与无 EPG 独立时段录制</h3>
-            <p>单频道维护多条候选线路，支持锁定主源或自动切源；FFmpeg 45 秒停滞看门狗原地秒切、阶梯冷却防坏源洗白；支持 XMLTV 节目单预约及无 EPG 独立钟点循环录制。</p>
+            <span class="card-tag">录播与 7 天回放底座</span>
+            <h3>多源容灾、<code>0.31s</code> <code>.ts</code> 秒开与 <code>30×</code> Catchup</h3>
+            <p>支持浏览器上传/粘贴本地 <code>.m3u</code>/<code>.txt</code> 与来源批次整批管理，首选锁定 + 45 秒停滞看门狗秒切；标准 M3U Catchup 支持 7 天免落盘回看（<code>6h</code> 防断流令牌）与 <code>30×</code> 并发极速下载（<code>64 MiB</code> 硬限）；未压 <code>.ts</code> 轻量 HLS 边切边播实现 <code>0.31s</code> 首片秒开。</p>
           </article>
           <article class="card">
-            <span class="card-tag emerald">轻量化监测</span>
-            <h3>多路实时内容关注（Live Watch）</h3>
-            <p>通过滚动缓存同时监测多路授权流（可配 1–8 路，Intel N305 实测稳跑 3 路并发），无需录下全天原片；命中自定义词表自动截留前后证据片段与关键帧截图，内置去重与每日提醒预算。</p>
+            <span class="card-tag emerald">双引擎高速本地转写</span>
+            <h3>纯 CPU <code>15×–23×</code> <code>SenseVoiceSmall</code> + 核显 OpenVINO</h3>
+            <p>无需核显同样飞起：新增 <code>sherpa-onnx</code> <code>SenseVoiceSmall INT8</code> + Silero VAD，4 核 CPU 实测 <code>15×–23×</code> 实时、常驻仅 <code>~520 MiB</code> 且零双语复读幻觉；也可在管理台随时切换为 Intel OpenVINO GPU 或 <code>faster-whisper</code>。</p>
           </article>
           <article class="card">
-            <span class="card-tag">可追溯摘要</span>
-            <h3>边录边转写 + 点击引文秒跳原片</h3>
-            <p>本地音频旁路追读不拖慢录制；30s 预览草稿与 300s 正式长窗物理隔离；每条正式摘要附逐字原文引文 <code>evidence.quote</code> 与精确时间锚点，点击即跳原视频对应秒数。</p>
+            <span class="card-tag">Watch 2.0 实时情报闭环</span>
+            <h3><code>±60–90s</code> 语境、LLM 降噪快讯与一键追录</h3>
+            <p>1–8 路并发滚动监测，命中自动绑定当下 EPG 节目并聚合前后 <code>±60–90s</code> 完整语境，单次 ~500 token 轻量 LLM 过滤广告与谐音误报（fail-open 永不丢告警、误报自动退还额度），发送带现场截图的 HTML 快讯邮件，高价值命中一键或自动 Catchup 追录整档。</p>
           </article>
           <article class="card">
-            <span class="card-tag emerald">低功耗 NAS 优化</span>
-            <h3>Intel 核显加速与凌晨窗口空间回收</h3>
-            <p>支持 OpenVINO 核显 Whisper 转写（自动回退 CPU）与 VAAPI 硬编（<code>vaapi_full &rarr; vaapi_swdec &rarr; cpu</code>）；支持管理台热配凌晨转码窗口（<code>01:00–06:30</code>）、多段原生压制与原 <code>.ts</code> 自动安全回收。</p>
+            <span class="card-tag emerald">原生章节与永留知识瘦身</span>
+            <h3>省 <code>~85.1%</code> 摘要、<code>19.3×</code> 硬编与安全空间治理</h3>
+            <p>紧凑单次直出将 LLM 调用降 <code>92.3%</code>、费用直降 <code>~85.1%</code>，同次输出零重复原生章节、嵌入式 YouTube 风格章节进度条播放器、多动作实体芯片与精细 Token 账单；凌晨 <code>19.3×</code> VAAPI 硬编配合默认关闭的媒体瘦身，仅回收大文件、永久保留知识并 7 天内无缝跳在线回放。</p>
           </article>
         </div>
 
@@ -173,45 +173,51 @@
                 <th>维度</th>
                 <th>普通播放器 / 手工脚本</th>
                 <th>传统开源 DVR</th>
-                <th class="highlight-col">IPTVPilot</th>
+                <th class="highlight-col">IPTVPilot（<code>v0.1.0</code>）</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td><strong>无人值守容灾</strong></td>
-                <td>断流即废；同步易覆盖编辑</td>
-                <td>偏重观看与基础预约</td>
-                <td class="highlight-col">频道改名保护 + 多候选源健康评分 + 45s 停滞看门狗 + 阶梯冷却</td>
+                <td><strong>录制与回放底座</strong></td>
+                <td>断流即废；无回放能力</td>
+                <td>偏重播放与基础预约</td>
+                <td class="highlight-col">多源健康评分 + 45s 停滞看门狗 + 无 EPG 钟点录 + <strong>7 天标准 M3U Catchup 回看（6h 令牌）、近期 EPG 分页检索与 <code>30×</code> 并发采集</strong></td>
               </tr>
               <tr>
-                <td><strong>无节目单支持</strong></td>
-                <td>需手工起停</td>
-                <td>强依赖 EPG</td>
-                <td class="highlight-col">支持 XMLTV，同时原生支持<strong>无 EPG 独立时段循环录制</strong></td>
+                <td><strong>未压原片点播</strong></td>
+                <td>苦等整文件转封装</td>
+                <td>依赖全量转码</td>
+                <td class="highlight-col"><strong>轻量 HLS 边切边播</strong>：<code>3.80 GB</code> 未压 <code>.ts</code> <strong><code>0.31s</code> 首片起播（<code>245×</code> 提速）</strong></td>
               </tr>
               <tr>
-                <td><strong>信息检索效率</strong></td>
+                <td><strong>本地高速转写</strong></td>
+                <td>慢速 CPU 或依赖云端 API</td>
+                <td>不内置</td>
+                <td class="highlight-col"><strong>双引擎可选</strong>：<code>sherpa-onnx</code> <strong><code>SenseVoiceSmall INT8</code></strong>（纯 CPU <code>15×–23×</code>、<code>~520 MiB</code>）<strong>或</strong> OpenVINO / <code>faster-whisper</code></td>
+              </tr>
+              <tr>
+                <td><strong>可追溯 AI 摘要</strong></td>
                 <td>人工快进找片段</td>
                 <td>只存原始视频文件</td>
-                <td class="highlight-col">边录边转写（双通道隔离）+ 逐句锚定时间点的可追溯 AI 摘要</td>
+                <td class="highlight-col"><strong>紧凑单次直出（省 <code>~85.1%</code> LLM 费用）</strong> + 零重复原生章节 + 嵌入式章节播放器 + 多动作实体芯片</td>
               </tr>
               <tr>
-                <td><strong>轻量化盯守</strong></td>
+                <td><strong>实时关注 2.0</strong></td>
                 <td>不支持</td>
                 <td>不支持</td>
-                <td class="highlight-col">多路实时关注（滚动缓存 + 词表命中自动存证据片段与截图）</td>
+                <td class="highlight-col"><strong><code>±60–90s</code> 完整语境扩窗</strong>（事务退额与富化宽限保护）+ ~500 token fail-open LLM 降噪 + 内嵌截图快讯 + 策略化自动追录整档</td>
               </tr>
               <tr>
-                <td><strong>低功耗 NAS 友好</strong></td>
+                <td><strong>空间与硬件治理</strong></td>
                 <td>软编占满 CPU、撑爆硬盘</td>
-                <td>需外挂手工转码脚本</td>
-                <td class="highlight-col">Intel OpenVINO ASR + 19.3x VAAPI 硬编 + 凌晨窗口与自动回收 <code>.ts</code></td>
+                <td>需外挂手工转码清理脚本</td>
+                <td class="highlight-col"><strong><code>19.3×</code> Intel VAAPI</strong> 凌晨硬编 + <strong>默认关闭的「删大文件、永留知识 + 7 天跳回放」安全瘦身</strong></td>
               </tr>
               <tr>
                 <td><strong>二次开发扩展</strong></td>
                 <td>难以扩展</td>
                 <td>插件偏重或需改核心</td>
-                <td class="highlight-col">4 类轻量扩展挂点（路由、后台任务、设置节、前端页面），零分叉叠加 AI 服务</td>
+                <td class="highlight-col"><strong>4 类轻量扩展挂点 + HTTP 契约</strong>，零分叉叠加本地 RAG、OCR 或任意语言独立微服务</td>
               </tr>
             </tbody>
           </table>
@@ -224,29 +230,39 @@
         <div class="section-head">
           <span class="eyebrow">Intel N305 NAS 实测数据</span>
           <h2>低功耗家用 NAS 真实负载压测读数</h2>
-          <p>所有读数均来自公开 Release Notes 中单台 Intel N305（<code>linux/amd64</code>，Docker Compose）实测，具体表现随硬件、码率与模型不同而异。</p>
+          <p>所有读数均来自公开 Release Notes（<code>v0.1.0-rc.26</code> 至 <code>v0.1.0</code>）中单台 Intel N305（<code>linux/amd64</code>，Docker Compose）实测，具体表现随硬件、码率与模型不同而异。</p>
         </div>
 
-        <div class="grid-4">
+        <div class="grid-3">
           <div class="metric-card">
-            <div class="metric-value green">19.3x</div>
-            <div class="metric-label">Intel VAAPI 核显硬编</div>
-            <p class="metric-desc">30 秒录像 1.56 秒压完，平均 CPU 占用 &lt; 1 核（<code>/dev/dri/renderD128</code> 全硬编）。</p>
+            <div class="metric-value green">0.31s</div>
+            <div class="metric-label">未压 <code>.ts</code> 轻量 HLS 秒开</div>
+            <p class="metric-desc"><strong>提速 245×</strong>（旧整文件重封装 <code>76.0s</code>）；<code>3.80 GB / 63 分钟</code> 原始 <code>.ts</code> 在 NVMe 缓存盘 <code>-c copy</code> <code>20.49s</code> 切完全部 945 片。</p>
           </div>
           <div class="metric-card">
-            <div class="metric-value">-49%</div>
-            <div class="metric-label">OpenVINO 核显语音转写</div>
-            <p class="metric-desc">100 条人工参考样本 316s &rarr; 162s；118 分钟长录像约 15 分钟完成，3 GiB 内存零 OOM。</p>
+            <div class="metric-value">30.0×</div>
+            <div class="metric-label">Catchup 16 并发极速采集</div>
+            <p class="metric-desc">实测吞吐 <code>32.1 MB/s</code>（<code>31 分钟 / 2.08 GB</code> 耗时 <code>61.89s</code>，100% 完整），<code>64 MiB</code> 内存硬限、零 <code>/dev/shm</code>、容器常驻 <code>345 MiB</code>。</p>
           </div>
           <div class="metric-card">
-            <div class="metric-value green">~151 GiB</div>
-            <div class="metric-label">多段原生压制与自动回收</div>
-            <p class="metric-desc">单条 2.71 GB 多段录像 86 秒瘦身至 518.3 MB，89 条积压自动消化预计释放 ~151 GiB。</p>
+            <div class="metric-value green">15×–23×</div>
+            <div class="metric-label"><code>SenseVoiceSmall INT8</code> CPU 转写</div>
+            <p class="metric-desc">4 核 CPU（<code>AVX-VNNI</code>）<code>batch_size=1</code> 较 OpenVINO Whisper <strong>再快 2.2×</strong>、内存直降 <strong>68%（<code>~520 MiB</code>）</strong>，零双语复读幻觉。</p>
+          </div>
+          <div class="metric-card">
+            <div class="metric-value">-85.1%</div>
+            <div class="metric-label">紧凑单次直出 LLM 摘要</div>
+            <p class="metric-desc">LLM 调用 <strong>-92.3%</strong>、耗时提速 <strong>7.3×–7.7×</strong>；4 档长样本（<code>16m–122m</code>）全按 100% 非缓存输入计费，<code>0</code> 未定位点。</p>
+          </div>
+          <div class="metric-card">
+            <div class="metric-value green">19.3×</div>
+            <div class="metric-label">Intel VAAPI 核显硬编与回收</div>
+            <p class="metric-desc">30 秒录像 <code>1.56s</code> 压完，平均 CPU <code>&lt; 1 核</code>（<code>vaapi_full</code>）；凌晨窗口多段原生压制 89 条积压预计释放 <code>~151 GiB</code>。</p>
           </div>
           <div class="metric-card">
             <div class="metric-value">0.2s / 4.1 MB</div>
-            <div class="metric-label">异常大文件防 OOM 护栏</div>
-            <p class="metric-desc">误导入 1.85 GB 非法 MP4 时 0.2 秒拦截，峰值内存仅 4.1 MB，保障无人值守稳态。</p>
+            <div class="metric-label">异常大文件探测防 OOM 护栏</div>
+            <p class="metric-desc">误导入 <code>1.85 GB</code> 非法 MP4 时 <code>0.2 秒</code> 拦截，峰值内存仅 <code>4.1 MB</code>，保障无人值守稳态。</p>
           </div>
         </div>
       </div>
@@ -261,32 +277,32 @@
         </div>
 
         <div class="grid-2">
-          <figure class="shot-card" data-zoom-src="../assets/images/01-live-watch-evidence.png" data-zoom-alt="实时关注命中与证据片段截图">
-            <img src="../assets/images/01-live-watch-evidence.png" alt="实时关注命中与证据片段截图" loading="lazy">
+          <figure class="shot-card" data-zoom-src="../assets/images/01-live-watch-evidence.png" data-zoom-alt="Watch 2.0 LLM 快讯卡片、完整语境、证据截图与一键追录">
+            <img src="../assets/images/01-live-watch-evidence.png" alt="Watch 2.0 LLM 快讯卡片、完整语境、证据截图与一键追录" loading="lazy">
             <figcaption class="shot-caption">
-              <strong>1. 多路实时关注命中与证据截图</strong>
-              词表命中自动切出前后证据视频片段与关键帧截图，支持一键回看。
+              <strong>1. 实时关注 Watch 2.0：快讯提炼与一键追录</strong>
+              呈现 EPG 所属节目、LLM 降噪快讯、±60–90s 完整语境、关键帧截图与「追录当期完整节目」入口。
             </figcaption>
           </figure>
-          <figure class="shot-card" data-zoom-src="../assets/images/02-traceable-digest-player.png" data-zoom-alt="可追溯 AI 摘要与点击跳回播放">
-            <img src="../assets/images/02-traceable-digest-player.png" alt="可追溯 AI 摘要与点击跳回播放" loading="lazy">
+          <figure class="shot-card" data-zoom-src="../assets/images/02-traceable-digest-player.png" data-zoom-alt="可追溯 AI 摘要、嵌入式原生章节播放器与多动作实体芯片">
+            <img src="../assets/images/02-traceable-digest-player.png" alt="可追溯 AI 摘要、嵌入式原生章节播放器与多动作实体芯片" loading="lazy">
             <figcaption class="shot-caption">
-              <strong>2. 可追溯 AI 摘要与原文时间锚点</strong>
-              每条要点附逐字原文引文与精确时间按钮，点击直达原录像对应画面。
+              <strong>2. 可追溯 AI 摘要与嵌入式原生章节播放器</strong>
+              展示单次高密度摘要、YouTube 风格分段章节进度条播放器、逐字引文锚点、多动作实体芯片与 Token 用量。
             </figcaption>
           </figure>
-          <figure class="shot-card" data-zoom-src="../assets/images/03-sources-failover-health.png" data-zoom-alt="多候选直播源健康度与冷却管理">
-            <img src="../assets/images/03-sources-failover-health.png" alt="多候选直播源健康度与冷却管理" loading="lazy">
+          <figure class="shot-card" data-zoom-src="../assets/images/03-sources-failover-health.png" data-zoom-alt="来源批次管理、回放绑定与多候选源健康冷却">
+            <img src="../assets/images/03-sources-failover-health.png" alt="来源批次管理、回放绑定与多候选源健康冷却" loading="lazy">
             <figcaption class="shot-caption">
-              <strong>3. 多源健康度评分与阶梯冷却</strong>
-              支持首选锁定、录制稳定性统计与坏源自动冷却避让。
+              <strong>3. 来源批次管理、多源健康度与阶梯冷却</strong>
+              支持浏览器直接上传本地 M3U/TXT、按批次隔离管理、首选锁定、录制稳定性统计与坏源自动避让。
             </figcaption>
           </figure>
-          <figure class="shot-card" data-zoom-src="../assets/images/04-status-vaapi-window.png" data-zoom-alt="系统运行状态与凌晨 VAAPI 转码窗口">
-            <img src="../assets/images/04-status-vaapi-window.png" alt="系统运行状态与凌晨 VAAPI 转码窗口" loading="lazy">
+          <figure class="shot-card" data-zoom-src="../assets/images/04-status-vaapi-window.png" data-zoom-alt="系统运行状态、实时队列与凌晨 VAAPI 转码窗口">
+            <img src="../assets/images/04-status-vaapi-window.png" alt="系统运行状态、实时队列与凌晨 VAAPI 转码窗口" loading="lazy">
             <figcaption class="shot-caption">
               <strong>4. 流水线状态与凌晨 VAAPI 窗口</strong>
-              直观呈现转写、摘要、推送队列以及凌晨 01:00–06:30 核显压制窗口状态。
+              直观呈现 SenseVoice/OpenVINO 转写、摘要、Catchup 队列以及凌晨 01:00–06:30 核显压制窗口状态。
             </figcaption>
           </figure>
         </div>
@@ -308,24 +324,25 @@
               <li><strong>1. FastAPI 路由挂载</strong>直接注册自定义 <code>/api/*</code> 业务接口。</li>
               <li><strong>2. 后台任务注册</strong>将自定义定时或增量任务无缝接入 <code>background</code> 进程。</li>
               <li><strong>3. 管理台设置节注册</strong>在系统设置页直接暴露可热更新的参数表单。</li>
-              <li><strong>4. 动态前端页面清单</strong>以 <code>pages/</code> 片段声明式挂载新导航菜单与交互页。</li>
+              <li><strong>4. 动态前端页面清单</strong>以 <code>pages/</code> 片段声明式挂载新导航菜单与摘要跟进插槽。</li>
             </ul>
           </div>
 
           <div class="case-card">
             <div>
               <span class="pill green">作者自定义扩展实践 · 架构思路参考</span>
-              <h3>零分叉挂载本地 Hybrid RAG 问答与画面字幕校对</h3>
-              <p>在不改动公开核心一行代码的前提下，作者基于这 4 类挂点及核心暴露的 <code>complete_json()</code> 与可选 <code>screen_text_tracks</code> v1 契约，以极薄私有扩展为个人 NAS 叠加了两项能力：</p>
+              <h3>零分叉挂载本地 RAG、画面字幕校对与多语言微服务</h3>
+              <p>在不改动公开核心一行代码的前提下，作者基于这 4 类挂点及核心暴露的 <code>complete_json()</code>、<code>screen_text_tracks</code> v1 与全站深链契约，以极薄叠层为个人 NAS 叠加扩展能力：</p>
               <p>&bull; 独立 <strong>ONNX + Qdrant 本地 Hybrid RAG 跨节目带引用问答服务</strong>（答案附来源节目与时间点回看）。<br>
-              &bull; 轻量 <strong>子进程局部画面字幕校对流水线</strong>（提升摘要专名准确度，同时严守原文引文逐字校验）。</p>
-              <p>欢迎社区开发者沿用同一套挂点，自由接入本地知识库、Telegram/飞书/企微通知机器人或领域专属分析模块。</p>
+              &bull; 轻量 <strong>子进程局部画面字幕校对流水线</strong>（提升摘要专名准确度，同时严守原文引文逐字校验）。<br>
+              &bull; 并通过标准只读内网 HTTP 契约支持对接 <strong>任意语言的独立外部微服务</strong>（如主动式 AI 情报助手）。</p>
+              <p>欢迎社区开发者沿用同一套挂点，自由接入本地知识库、Telegram/飞书/企微通知机器人或专属分析模块。</p>
             </div>
             <div class="case-chips">
               <span>IPTV_PILOT_EXTENSIONS</span>
               <span>complete_json()</span>
               <span>screen_text_tracks v1</span>
-              <span>零分叉叠层</span>
+              <span>标准 HTTP 微服务契约</span>
             </div>
           </div>
         </div>
@@ -360,7 +377,7 @@ docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d
             <pre id="cmd-prod-zh">git clone https://github.com/karlazx/iptv-pilot.git
 cd iptv-pilot
 cp .env.example .env
-# 在 .env 中设置 IPTV_PILOT_IMAGE=ghcr.io/karlazx/iptv-pilot 与 APP_TAG=0.1.0-rc.30
+# 在 .env 中设置 IPTV_PILOT_IMAGE=ghcr.io/karlazx/iptv-pilot 与 APP_TAG=0.1.0
 docker compose pull &amp;&amp; docker compose up -d</pre>
           </div>
         </div>
@@ -376,20 +393,20 @@ docker compose pull &amp;&amp; docker compose up -d</pre>
 
         <div class="faq-list">
           <details class="faq" open>
-            <summary>对硬件有什么要求？没有 Intel 核显可以运行吗？</summary>
-            <p>支持任意运行 Docker Compose 2.21+ 的 <code>linux/amd64</code> Linux 主机或 NAS。Intel OpenVINO 核显转写与 VAAPI 硬编通过可选 Overlay 按需开启，无核显环境会自动回退 CPU 模式运行。</p>
+            <summary>对硬件有什么要求？没有 Intel 核显可以高速运行吗？</summary>
+            <p>支持任意运行 Docker Compose 2.21+ 的 <code>linux/amd64</code> Linux 主机或 NAS。无需核显也可飞速转写：内置 <code>sherpa-onnx</code> <code>SenseVoiceSmall INT8</code> 纯 CPU 引擎在 4 核 N305 上实测达 <code>15×–23×</code> 实时且常驻仅 <code>~520 MiB</code>；若有 Intel 核显，可按需挂载 <code>/dev/dri/renderD128</code> 启用 OpenVINO ASR 与 <code>19.3×</code> VAAPI 硬编。</p>
           </details>
           <details class="faq">
             <summary>视频和转写文本会上传到云端吗？</summary>
-            <p>录像文件、实时关注滚动缓存与 Whisper 语音转写全程 100% 在本地局域网内完成。AI 摘要支持任意 OpenAI 协议兼容接口（可接本地 Ollama/vLLM 或自选云端模型），也可保留 <code>LLM_PROVIDER=mock</code> 离线运行。</p>
+            <p>录像文件、7 天 Catchup 缓存、Watch 2.0 滚动缓存与 SenseVoice/Whisper 语音转写全程 100% 在本地局域网内完成。AI 摘要与 Watch 2.0 降噪快讯支持任意 OpenAI 协议兼容接口（可接本地 Ollama/vLLM 或自选云端模型），也可保留 <code>LLM_PROVIDER=mock</code> 离线运行。</p>
           </details>
           <details class="faq">
-            <summary>后期如何将此页面绑定到自定义域名？</summary>
-            <p>本静态站点零构建框架，内置 GitHub Actions Pages 自动部署工作流；在 DNS 添加 CNAME 指向 <code>karlazx.github.io</code> 并在仓库 Pages 设置自定义域名即可完成切换。</p>
+            <summary>媒体瘦身功能会不会把我已经生成好的摘要和转写删掉？</summary>
+            <p>不会。「媒体瘦身」默认为 <strong>关闭状态</strong>，且按设计<strong>仅回收大体积视频原文件</strong>，转写全文、AI 摘要与检索知识永久保留；7 天内如对应频道支持回放，在管理台点击播放还会无缝切换为在线 Catchup 回看，收藏节目也会自动豁免。</p>
           </details>
           <details class="faq">
             <summary>IPTVPilot 和短视频切片/剪辑工具有什么不同？</summary>
-            <p>IPTVPilot 是面向个人 NAS 的自托管直播流录播、实时关注与可追溯信息整理系统，核心目标是可靠留存、秒级定位关注话题与沉淀带原文证据的摘要，而非短视频剪辑。</p>
+            <p>IPTVPilot 是面向个人 NAS 的自托管直播流录播、7 天回看、Watch 2.0 实时关注与可追溯信息整理系统，核心目标是可靠留存、秒级定位关注话题与沉淀带原文证据的摘要，而非短视频剪辑。</p>
           </details>
         </div>
 

@@ -11,5 +11,5 @@
 
 ## 发版与 Release Notes
 
-- 合入 `main` 后按语义化预发布标签发版（`v0.1.0-rc.XX`），由 `.github/workflows/release.yml` 自动构建并发布全部镜像变体（`app`、`ai`、`live-normalizer`、`asr-intel`）与 GitHub Release。
-- **每次发版必须在 `docs/releases/v0.1.0-rc.XX.md` 编写对应的公开 Release Notes**（简明列出本版新增功能、缺陷修复与升级注意事项），供 GitHub Release 工作流自动引用。
+- 合入 `main` 后按语义化正式版本标签发版（`vX.Y.Z`，如 `v0.1.0`，预发布按需使用 `vX.Y.Z-rc.N`），由 `.github/workflows/release.yml` 自动构建并发布全部镜像变体（`app`、`ai`、`live-normalizer`、`asr-intel`）与 GitHub Release。
+- **每次发版必须在 `docs/releases/vX.Y.Z.md`（与 Git 标签同名）编写对应的公开 Release Notes**（简明列出本版新增功能、缺陷修复与升级注意事项），供 GitHub Release 工作流自动引用。

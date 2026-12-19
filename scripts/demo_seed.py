@@ -23,7 +23,7 @@ from bson import ObjectId
 
 from iptv_pilot.common.db import connect_database
 from iptv_pilot.common.ffmpeg import ffmpeg_environment
-from iptv_pilot.llm.traceable import identify, topic_chapters
+from iptv_pilot.llm.traceable import identify, normalize_chapters, topic_chapters
 from iptv_pilot.sources.models import make_source
 from scripts.demo_stream import resolve_ffmpeg
 
@@ -215,6 +215,7 @@ def build_demo_dataset(
             "source_policy": "auto",
             "preferred_source_id": _stable_source_id("tech-primary"),
             "active_source_id": _stable_source_id("tech-primary"),
+            "catchup": {"enabled": True, "mode": "append", "days": 7, "health": "ok"},
             "demo": DEMO_TAG,
             "updated_at": now,
         },
@@ -443,10 +444,36 @@ def build_demo_dataset(
     ]
 
     tech_key_points = [
-        "Intel OpenVINO 核显加速使 Whisper 转写耗时降低约 49%，118 分钟录像在 3 GiB 内存上限内约 15 分钟完成且零 OOM。",
-        "Intel VAAPI 核显硬编实测 19.3 倍速，支持凌晨 01:00–06:30 空闲窗口压制并安全回收原始 TS 文件。",
-        "公开核心内置 4 类轻量扩展挂点，无需分叉主干即可叠加本地知识库或自定义通知机器人。",
+        "纯 CPU SenseVoiceSmall INT8 实测 15×–23×（约 520 MiB RAM），也可切 Intel OpenVINO 核显转写（-49% 耗时、3 GiB 零 OOM）。",
+        "Intel VAAPI 核显硬编实测 19.3 倍速，配合凌晨 01:00–06:30 窗口压制与默认关闭的「永留知识」瘦身策略。",
+        "公开核心内置 4 类轻量扩展挂点与标准 HTTP 契约，无需分叉主干即可叠加本地 RAG 或外部助手微服务。",
     ]
+    tech_seg_by_id = {seg["id"]: seg for seg in tech_segments}
+    tech_chapters = normalize_chapters(
+        [
+            {
+                "title": "N305 自托管录播架构",
+                "summary": "介绍低功耗 Intel N305 上的本地 AI 录播、0.31s .ts 秒开与 7 天回看底座。",
+                "segment_id": tech_segments[0]["id"],
+            },
+            {
+                "title": "OpenVINO 与双引擎 ASR",
+                "summary": "OpenVINO 核显转写提速 49%，118 分钟录像在 3 GiB 内存上限内零 OOM 完成。",
+                "segment_id": tech_segments[1]["id"],
+            },
+            {
+                "title": "19.3× VAAPI 凌晨压制",
+                "summary": "Intel VAAPI 硬编 19.3 倍速配合凌晨 01:00–06:30 空闲窗口安全回收原始 TS。",
+                "segment_id": tech_segments[2]["id"],
+            },
+            {
+                "title": "四类扩展挂点零分叉定制",
+                "summary": "通过 4 类扩展挂点与 HTTP 契约叠加本地知识库、通知机器人或外部微服务。",
+                "segment_id": tech_segments[3]["id"],
+            },
+        ],
+        tech_seg_by_id,
+    )
     tech_summary = {
         "_id": SUM_TECH_ID,
         "recording_id": REC_TECH_ID,
@@ -454,13 +481,13 @@ def build_demo_dataset(
         "program_title": "开源技术峰会 2026：低功耗 NAS 本地 AI 录播实践",
         "channel_id": "DEMO-TECH",
         "start_time": now - timedelta(hours=2),
-        "summary_text": "本期演示聚焦低功耗 Intel N305 NAS 上的自托管 AI 直播录播方案：OpenVINO 核显转写提速约 49% 且 3 GiB 内存零 OOM，VAAPI 硬编达 19.3 倍速并支持凌晨窗口压制与原文件回收，同时通过 4 类扩展挂点支持无分叉二次开发。",
+        "summary_text": "本期演示聚焦低功耗 Intel N305 NAS 上的自托管 AI 直播录播方案：OpenVINO 核显转写提速约 49% 且 3 GiB 内存零 OOM（并可选纯 CPU 15×–23× SenseVoiceSmall 引擎），VAAPI 硬编达 19.3 倍速并支持凌晨窗口压制与原文件回收，同时通过 4 类扩展挂点支持无分叉二次开发。",
         "key_points": tech_key_points,
-        "entities": ["Intel N305", "OpenVINO", "Whisper", "VAAPI", "IPTVPilot"],
-        "follow_up": "点击下方任意原文引文时间按钮，即可在播放器中直接跳转到对应的录像秒数核验原话。",
+        "entities": ["Intel N305", "SenseVoiceSmall", "OpenVINO", "VAAPI", "IPTVPilot"],
+        "follow_up": "点击下方多动作实体芯片可一键联动摘要检索、7 天节目单回放或实时关注规则。",
         "evidence": tech_evidence,
         "unlocated_points": [],
-        "chapters": topic_chapters({"key_points": tech_key_points, "evidence": tech_evidence}, tech_segments),
+        "chapters": tech_chapters,
         "transcript_revision": 1,
         "incomplete": False,
         "pushed": True,
@@ -469,6 +496,14 @@ def build_demo_dataset(
         "outdated": False,
         "llm_provider": "mock",
         "llm_model": "demo-synthetic-v1",
+        "llm_usage": {
+            "calls": 1,
+            "prompt_tokens": 1840,
+            "cached_prompt_tokens": 0,
+            "completion_tokens": 486,
+            "reasoning_tokens": 0,
+            "total_tokens": 2326,
+        },
         "created_at": now - timedelta(hours=1, minutes=40),
         "demo": DEMO_TAG,
     }
@@ -550,6 +585,14 @@ def build_demo_dataset(
         "outdated": False,
         "llm_provider": "mock",
         "llm_model": "demo-synthetic-v1",
+        "llm_usage": {
+            "calls": 1,
+            "prompt_tokens": 1420,
+            "cached_prompt_tokens": 0,
+            "completion_tokens": 360,
+            "reasoning_tokens": 0,
+            "total_tokens": 1780,
+        },
         "created_at": now - timedelta(hours=3, minutes=40),
         "demo": DEMO_TAG,
     }
@@ -567,6 +610,7 @@ def build_demo_dataset(
             "summary_state": "done",
             "encode_status": "done",
             "encode_backend": "vaapi_full",
+            "media_state": "available",
             "file_path": media["rec_tech"],
             "size_bytes": 518_300_000,
             "original_size_bytes": 2_710_000_000,
@@ -591,6 +635,7 @@ def build_demo_dataset(
             "asr_state": "done",
             "summary_state": "done",
             "encode_status": "pending",
+            "media_state": "available",
             "file_path": media["rec_sci"],
             "size_bytes": 842_000_000,
             "duration_sec": 30.0,
@@ -660,6 +705,9 @@ def build_demo_dataset(
             "time_rule": {"kind": "daily", "time": "08:00-23:00", "timezone": "Asia/Shanghai", "weekdays": [0, 1, 2, 3, 4, 5, 6]},
             "notify": True,
             "daily_limit": 20,
+            "llm_triage": True,
+            "filter_noise": True,
+            "auto_catchup": "relevant_only",
             "match_since": now - timedelta(hours=6),
             "updated_at": now - timedelta(hours=1),
             "demo": DEMO_TAG,
@@ -676,6 +724,9 @@ def build_demo_dataset(
             "time_rule": {"kind": "daily", "time": "09:00-22:00", "timezone": "Asia/Shanghai", "weekdays": [0, 1, 2, 3, 4, 5, 6]},
             "notify": True,
             "daily_limit": 20,
+            "llm_triage": True,
+            "filter_noise": True,
+            "auto_catchup": "relevant_only",
             "match_since": now - timedelta(hours=6),
             "updated_at": now - timedelta(hours=1),
             "demo": DEMO_TAG,
@@ -729,6 +780,33 @@ def build_demo_dataset(
             "review_state": "confirmed",
             "notification_state": "sent",
             "notification_reason": None,
+            "epg_program": {
+                "title": "开源技术峰会 2026：低功耗 NAS 本地 AI 录播实践",
+                "start_time": now - timedelta(minutes=36),
+                "end_time": now - timedelta(minutes=6),
+            },
+            "context_text": (
+                "[18:57:58] 今天我们重点对比低功耗 Intel N305 NAS 上的纯 CPU SenseVoiceSmall INT8 与核显转写表现。\n"
+                "[18:58:24] 在启用 Intel OpenVINO 核显加速后，Whisper 语音转写耗时降低约 49%，118 分钟录像在 3 GiB 内存上限内零 OOM 完成。\n"
+                "[18:59:02] 如果没有核显，内置 SenseVoiceSmall 纯 CPU 后端也可跑出 15x-23x 实时倍速，常驻内存仅约 520 MiB，配合 19.3x VAAPI 硬编兼顾省电与吞吐。"
+            ),
+            "triage": {
+                "state": "done",
+                "is_relevant": True,
+                "category": "硬件加速实测",
+                "headline": "N305 实现 OpenVINO 核显转写 -49% 耗时，支持 SenseVoice 15×–23× 双引擎切换",
+                "brief_points": [
+                    "Intel OpenVINO 核显使 118 分钟录像在 3 GiB 内存内约 15 分钟零 OOM 完成。",
+                    "内置 SenseVoiceSmall INT8 纯 CPU 达 15×–23× 实时（~520 MiB RAM），核显可专注 19.3× VAAPI 硬编。",
+                ],
+                "reason": "直接讨论低功耗 NAS 语音转写与内存实测，高相关保留快讯",
+                "at": now - timedelta(minutes=22),
+            },
+            "enrichment": {
+                "state": "done",
+                "ready_at": now - timedelta(minutes=22, seconds=30),
+                "done_at": now - timedelta(minutes=22),
+            },
             "evidence": {
                 "state": "available",
                 "start_at": now - timedelta(minutes=24, seconds=8),
@@ -756,6 +834,28 @@ def build_demo_dataset(
             "review_state": "confirmed",
             "notification_state": "sent",
             "notification_reason": None,
+            "epg_program": {
+                "title": "边缘计算与硬件编码工作坊",
+                "start_time": now - timedelta(minutes=65),
+                "end_time": now - timedelta(minutes=35),
+            },
+            "triage": {
+                "state": "done",
+                "is_relevant": True,
+                "category": "凌晨硬件压制",
+                "headline": "Intel VAAPI 核显硬编实测 19.3×，凌晨窗口多段压制预计释放 ~151 GiB",
+                "brief_points": [
+                    "vaapi_full 平均 CPU 占用低于 1 核，支持 vaapi_full -> vaapi_swdec -> cpu 三级回退。",
+                    "配合默认关闭的媒体瘦身策略，仅回收大体积视频并永久保留转写与摘要知识。",
+                ],
+                "reason": "明确阐述 VAAPI 压制效率与存储治理，高相关保留快讯",
+                "at": now - timedelta(minutes=50),
+            },
+            "enrichment": {
+                "state": "done",
+                "ready_at": now - timedelta(minutes=50, seconds=30),
+                "done_at": now - timedelta(minutes=50),
+            },
             "evidence": {
                 "state": "available",
                 "start_at": now - timedelta(minutes=52, seconds=6),

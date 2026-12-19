@@ -72,6 +72,8 @@ def test_demo_seed_is_idempotent_and_satisfies_traceable_evidence_contract(tmp_p
     transcripts_by_rec = {row["recording_id"]: row for row in db["transcripts"].rows}
     for summary in db["summaries"].rows:
         assert summary["unlocated_points"] == []
+        assert len(summary["chapters"]) >= 3
+        assert summary["llm_usage"]["calls"] == 1
         seg_by_id = {seg["id"]: seg for seg in transcripts_by_rec[summary["recording_id"]]["segments"]}
         assert len(summary["evidence"]) >= 3
         for ev in summary["evidence"]:
@@ -85,6 +87,12 @@ def test_demo_seed_is_idempotent_and_satisfies_traceable_evidence_contract(tmp_p
         assert ev["expires_at"] > fixed_now
         assert ev["clip"]["relative_path"].startswith("evidence/")
         assert len(ev["screenshots"]) >= 1
+
+    enriched = [e for e in db["watch_events"].rows if e.get("triage")]
+    assert len(enriched) >= 2
+    assert enriched[0]["epg_program"]["title"]
+    assert enriched[0]["triage"]["headline"]
+    assert len(enriched[0]["triage"]["brief_points"]) >= 2
 
     # At least one backup source demonstrates tiered failover cooldown.
     cooldown_sources = [s for s in db["sources"].rows if s.get("early_exit_cooldown_until")]
