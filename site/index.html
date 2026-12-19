@@ -34,7 +34,7 @@
     "applicationCategory": "MultimediaApplication",
     "operatingSystem": "Linux (linux/amd64, Docker Compose)",
     "license": "https://www.apache.org/licenses/LICENSE-2.0",
-    "softwareVersion": "0.1.0-rc.38",
+    "softwareVersion": "0.1.0",
     "url": "https://iptv-pilot.6v1.cn/",
     "codeRepository": "https://github.com/karlazx/iptv-pilot",
     "description": "Self-hosted AI DVR & live stream monitor for personal NAS: reliable HLS/M3U & 7-day catchup, 0.31s raw .ts lightweight HLS VOD, 15x-23x SenseVoiceSmall CPU & OpenVINO iGPU ASR, 19.3x VAAPI encoding, Watch 2.0 LLM flash briefs with catchup escalation, and inline chaptered AI digests.",
@@ -112,7 +112,7 @@
       <div class="container">
         <div class="hero-top">
           <div class="pill-row">
-            <span class="pill">Apache-2.0 · v0.1.0-rc.38</span>
+            <span class="pill">Apache-2.0 · v0.1.0</span>
             <span class="pill">linux/amd64 · Docker Compose</span>
             <span class="pill green">SenseVoice CPU 15×–23× + Intel VAAPI</span>
           </div>
@@ -180,7 +180,7 @@
                 <th>Dimension</th>
                 <th>Generic Players / Scripts</th>
                 <th>Traditional Open-Source DVRs</th>
-                <th class="highlight-col">IPTVPilot (<code>v0.1.0-rc.38</code>)</th>
+                <th class="highlight-col">IPTVPilot (<code>v0.1.0</code>)</th>
               </tr>
             </thead>
             <tbody>
@@ -188,7 +188,7 @@
                 <td><strong>Recording &amp; Catchup</strong></td>
                 <td>Fragile; no catchup support</td>
                 <td>Focused on live timers</td>
-                <td class="highlight-col">Multi-source health scores, 45s stall watchdog, no-EPG schedules, <strong>plus 7-day standard M3U Catchup playback (6h tokens) &amp; <code>30×</code> concurrent pulls</strong></td>
+                <td class="highlight-col">Multi-source health scores, 45s stall watchdog, no-EPG schedules, <strong>plus 7-day standard M3U Catchup playback (6h tokens), recent-first EPG cursor search &amp; <code>30×</code> concurrent pulls</strong></td>
               </tr>
               <tr>
                 <td><strong>Instant Raw <code>.ts</code> VOD</strong></td>
@@ -212,7 +212,7 @@
                 <td><strong>Real-Time Watch 2.0</strong></td>
                 <td>Not supported</td>
                 <td>Not supported</td>
-                <td class="highlight-col"><strong><code>±60–90s</code> context enrichment</strong>, ~500-token fail-open LLM noise filter, inline-snapshot flash briefs &amp; one-click/auto catchup escalation</td>
+                <td class="highlight-col"><strong><code>±60–90s</code> context enrichment</strong> (protected grace &amp; transactional noise refund), ~500-token fail-open LLM triage, inline-snapshot flash briefs &amp; policy-driven catchup escalation</td>
               </tr>
               <tr>
                 <td><strong>Lifecycle &amp; Hardware</strong></td>
@@ -237,7 +237,7 @@
         <div class="section-head">
           <span class="eyebrow">Real NAS Benchmarks</span>
           <h2>Measured on a single low-power Intel N305 NAS</h2>
-          <p>All numbers below come from public release verification (<code>v0.1.0-rc.26</code> to <code>rc.38</code>) on <code>linux/amd64</code> Docker Compose. Actual throughput varies by hardware, bitrate, and model choice.</p>
+          <p>All numbers below come from public release verification (<code>v0.1.0-rc.26</code> to <code>v0.1.0</code>) on <code>linux/amd64</code> Docker Compose. Actual throughput varies by hardware, bitrate, and model choice.</p>
         </div>
 
         <div class="grid-3">
@@ -384,7 +384,7 @@ docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d
             <pre id="cmd-prod">git clone https://github.com/karlazx/iptv-pilot.git
 cd iptv-pilot
 cp .env.example .env
-# Set IPTV_PILOT_IMAGE=ghcr.io/karlazx/iptv-pilot &amp; APP_TAG=0.1.0-rc.38
+# Set IPTV_PILOT_IMAGE=ghcr.io/karlazx/iptv-pilot &amp; APP_TAG=0.1.0
 docker compose pull &amp;&amp; docker compose up -d</pre>
           </div>
         </div>

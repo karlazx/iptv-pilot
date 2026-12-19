@@ -8,7 +8,7 @@ Reliably record &amp; catch up on authorized HLS/M3U streams, play raw `.ts` in 
 
 <p>
   <a href="https://github.com/karlazx/iptv-pilot/actions/workflows/ci.yml"><img src="https://github.com/karlazx/iptv-pilot/actions/workflows/ci.yml/badge.svg" alt="CI"></a>&nbsp;
-  <a href="https://github.com/karlazx/iptv-pilot/releases"><img src="https://img.shields.io/github/v/release/karlazx/iptv-pilot?include_prereleases&style=flat-square&color=2563EB" alt="Release"></a>&nbsp;
+  <a href="https://github.com/karlazx/iptv-pilot/releases"><img src="https://img.shields.io/github/v/release/karlazx/iptv-pilot?style=flat-square&color=2563EB" alt="Release"></a>&nbsp;
   <a href="LICENSE"><img src="https://img.shields.io/github/license/karlazx/iptv-pilot?style=flat-square" alt="License: Apache-2.0"></a>&nbsp;
   <img src="https://img.shields.io/badge/platform-linux%2Famd64-0EA5E9?style=flat-square" alt="Platform: linux/amd64">&nbsp;
   <img src="https://img.shields.io/badge/Local%20AI-SenseVoice%20%2B%20OpenVINO%20%2B%20VAAPI-10B981?style=flat-square" alt="SenseVoice + OpenVINO + VAAPI">
@@ -53,9 +53,9 @@ Reliably record &amp; catch up on authorized HLS/M3U streams, play raw `.ts` in 
 
 Standard media players and conventional DVRs save raw video files — you still have to scrub through hours of footage to find what mattered. IPTVPilot turns your home NAS into an unattended, resource-efficient live stream archiving, catchup, and AI monitoring pipeline:
 
-| Dimension | Generic Players / Scripts | Traditional Open-Source DVRs | **IPTVPilot (`v0.1.0-rc.38`)** |
+| Dimension | Generic Players / Scripts | Traditional Open-Source DVRs | **IPTVPilot (`v0.1.0`)** |
 | --- | --- | --- | --- |
-| **Recording & Catchup** | Fragile; no catchup support | Focused on live timers | Multi-source health scoring, 45s stall watchdog, no-EPG schedules, **plus 7-day standard M3U Catchup/TVOD playback (6h tokens) & `30×` concurrent downloads** |
+| **Recording & Catchup** | Fragile; no catchup support | Focused on live timers | Multi-source health scoring, 45s stall watchdog, no-EPG schedules, **plus 7-day standard M3U Catchup/TVOD playback (6h tokens), recent-first EPG cursor search & `30×` concurrent downloads** |
 | **Instant Raw `.ts` Playback** | Wait for full remux | Heavy full transcode | **On-demand lightweight HLS VOD**: `3.8 GB` raw `.ts` starts playing in **`0.31s` (`245×` faster)** |
 | **Fast Local Transcription** | Slow CPU Whisper or cloud API | Not built-in | **Dual local ASR backends**: `sherpa-onnx` **`SenseVoiceSmall INT8`** (`15×–23×` on CPU, `~520 MiB` RAM — no iGPU required) **or** Intel OpenVINO / `faster-whisper` |
 | **Traceable AI Digests** | Manual scrubbing | Raw video archive only | **Single-pass compact summaries (`-85%` LLM cost)** with **native zero-duplicate chapters**, **inline YouTube-style chapter player**, verbatim quote anchors &amp; multi-action entity chips |
@@ -67,11 +67,11 @@ Standard media players and conventional DVRs save raw video files — you still 
 
 ## Core Capabilities
 
-- **Reliable Recording & 7-Day Catchup / TVOD**: Manage channels with local M3U/TXT upload &amp; batch operations, lock primary sources or enable automatic failover with a 45s FFmpeg stall watchdog and tiered cooldown. For authorized streams that support standard M3U Catchup (`default`/`append`/`shift`/`flussonic`), enjoy 7-day diskless online playback (6h long-lived VOD proxy tokens + auto-resume) and `30×` bounded-memory (`64 MiB` cap, zero `/dev/shm`) concurrent downloads.
+- **Reliable Recording, 7-Day Catchup & Recent-First EPG Search**: Manage channels with local M3U/TXT upload &amp; batch operations, lock primary sources or enable automatic failover with a 45s FFmpeg stall watchdog and tiered cooldown. Enjoy 7-day diskless M3U Catchup playback (6h long-lived VOD proxy tokens + auto-resume), `30×` bounded-memory (`64 MiB` cap, zero `/dev/shm`) downloads, midnight-overlap daily guides, and recent-first paged EPG search with safe live/upcoming backfill guards.
 - **Instant `.ts` Playback (`0.31s` Cold Start)**: Uncompressed `.ts` recordings stream immediately via on-demand `-c copy` 4-second HLS segmentation with `MediaReader` locking and unified LRU cache eviction.
 - **Fast Dual-Engine Local ASR (`SenseVoiceSmall` + `OpenVINO`/`Whisper`)**: Choose `sherpa-onnx` `SenseVoiceSmall INT8` + `Silero VAD` (`15×–23×` real-time on 4 CPU cores, `~520 MiB` RAM, zero bilingual repeat hallucinations — works great even without an Intel iGPU) or switch anytime to Intel OpenVINO GPU / `faster-whisper` in Web UI settings.
 - **High-Density Native Chapters & Embedded Player**: Compact single-pass LLM summarization cuts calls by `92.3%` and cost by `~85.1%`, tracks per-summary token usage, and outputs native short-title chapters alongside verbatim `evidence.quote` timestamps. Watch inline with a YouTube-style segmented chapter bar, modal back-stack navigation, and multi-action entity chips.
-- **Real-Time Content Watch 2.0**: Monitor 1–8 streams concurrently with rolling buffers. Every keyword hit binds the active EPG program, aggregates `±60–90s` of full context, runs a ~500-token fail-open LLM triage to drop ads/homophone noise (refunding daily quota on noise), delivers dual-mode HTML + inline-screenshot flash-brief emails, and supports one-click or automatic full-program catchup escalation.
+- **Real-Time Content Watch 2.0**: Monitor 1–8 streams concurrently with rolling buffers. Every keyword hit binds the active EPG program, aggregates `±60–90s` of full context, protects enrichment windows (`max(first_at+90s, ready_at+30s)`) with atomic noise-refund transactions and fail-open LLM triage, delivers dual-mode HTML + inline-screenshot flash-brief emails, and supports policy-driven (`off` / `relevant_only` / `always`) catchup escalation.
 - **Intel VAAPI Overnight Encoding & Knowledge-Preserving Lifecycle**: Three-tier hardware fallback (`vaapi_full -> vaapi_swdec -> cpu`) at `19.3×` real-time during configurable overnight windows (`01:00–06:30`), plus an opt-in (`enabled=false` by default) daily media-lifecycle sweeper that reclaims large video files while preserving transcripts, digests, and search indexes forever.
 
 <details>
@@ -167,7 +167,7 @@ Edit `.env` to set:
 3. Official GHCR image tag (verified with SBOM &amp; build provenance):
    ```dotenv
    IPTV_PILOT_IMAGE=ghcr.io/karlazx/iptv-pilot
-   APP_TAG=0.1.0-rc.38
+   APP_TAG=0.1.0
    ```
 4. Your OpenAI-compatible LLM settings (or keep `LLM_PROVIDER=mock` for initial smoke tests).
 

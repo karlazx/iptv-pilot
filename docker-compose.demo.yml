@@ -13,7 +13,7 @@ services:
       - ./config/mongod-core.conf:/etc/mongod.conf:ro
 
   demo-streams:
-    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0-rc.30}
+    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0}
     restart: unless-stopped
     command: ["python", "-m", "scripts.demo_stream"]
     environment:
@@ -33,7 +33,7 @@ services:
     networks: [iptv]
 
   demo-seed:
-    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0-rc.30}
+    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0}
     restart: "no"
     command: ["python", "-m", "scripts.demo_seed"]
     environment:
@@ -57,7 +57,7 @@ services:
     networks: [iptv]
 
   recorder:
-    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0-rc.30}
+    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0}
     environment:
       WATCH_ENABLED: "1"
       LIVE_ASR_ENABLED: "0"
@@ -73,7 +73,7 @@ services:
         condition: service_completed_successfully
 
   encoder:
-    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0-rc.30}
+    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0}
     environment:
       RECORDING_ENCODE_SCHEDULE_ENABLED: "true"
       RECORDING_ENCODE_SCHEDULE_START: "01:00"
@@ -83,7 +83,7 @@ services:
       - demo-m3u:/data/m3u:ro
 
   web:
-    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0-rc.30}
+    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0}
     environment:
       WATCH_ENABLED: "1"
       LLM_PROVIDER: mock
@@ -105,7 +105,7 @@ services:
         condition: service_completed_successfully
 
   background:
-    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0-rc.30}
+    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0}
     environment:
       WATCH_ENABLED: "1"
       LLM_PROVIDER: mock

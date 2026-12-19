@@ -35,7 +35,7 @@
     "applicationCategory": "MultimediaApplication",
     "operatingSystem": "Linux (linux/amd64, Docker Compose)",
     "license": "https://www.apache.org/licenses/LICENSE-2.0",
-    "softwareVersion": "0.1.0-rc.38",
+    "softwareVersion": "0.1.0",
     "url": "https://iptv-pilot.6v1.cn/zh/",
     "codeRepository": "https://github.com/karlazx/iptv-pilot",
     "description": "运行在个人 NAS 上的开源自托管 AI 直播录播与实时关注系统：多源容灾录制、7 天免落盘回看与 30× 并发采集、0.31s 轻量 HLS 秒开、纯 CPU 15×–23× SenseVoice / 核显 OpenVINO 双引擎本地转写、19.3× VAAPI 硬编、Watch 2.0 扩窗降噪追录与带原生章节播放器的可追溯 AI 摘要。",
@@ -105,7 +105,7 @@
       <div class="container">
         <div class="hero-top">
           <div class="pill-row">
-            <span class="pill">Apache-2.0 · v0.1.0-rc.38</span>
+            <span class="pill">Apache-2.0 · v0.1.0</span>
             <span class="pill">linux/amd64 · Docker Compose</span>
             <span class="pill green">纯 CPU SenseVoice 15×–23× + Intel VAAPI 实测</span>
           </div>
@@ -173,7 +173,7 @@
                 <th>维度</th>
                 <th>普通播放器 / 手工脚本</th>
                 <th>传统开源 DVR</th>
-                <th class="highlight-col">IPTVPilot（<code>v0.1.0-rc.38</code>）</th>
+                <th class="highlight-col">IPTVPilot（<code>v0.1.0</code>）</th>
               </tr>
             </thead>
             <tbody>
@@ -181,7 +181,7 @@
                 <td><strong>录制与回放底座</strong></td>
                 <td>断流即废；无回放能力</td>
                 <td>偏重播放与基础预约</td>
-                <td class="highlight-col">多源健康评分 + 45s 停滞看门狗 + 无 EPG 钟点录 + <strong>7 天标准 M3U Catchup 回看（6h 令牌）与 <code>30×</code> 并发采集</strong></td>
+                <td class="highlight-col">多源健康评分 + 45s 停滞看门狗 + 无 EPG 钟点录 + <strong>7 天标准 M3U Catchup 回看（6h 令牌）、近期 EPG 分页检索与 <code>30×</code> 并发采集</strong></td>
               </tr>
               <tr>
                 <td><strong>未压原片点播</strong></td>
@@ -205,7 +205,7 @@
                 <td><strong>实时关注 2.0</strong></td>
                 <td>不支持</td>
                 <td>不支持</td>
-                <td class="highlight-col"><strong><code>±60–90s</code> 完整语境扩窗</strong> + ~500 token 轻量 LLM 降噪（fail-open + 误报退额）+ 内嵌截图快讯邮件 + 一键/自动追录整档</td>
+                <td class="highlight-col"><strong><code>±60–90s</code> 完整语境扩窗</strong>（事务退额与富化宽限保护）+ ~500 token fail-open LLM 降噪 + 内嵌截图快讯 + 策略化自动追录整档</td>
               </tr>
               <tr>
                 <td><strong>空间与硬件治理</strong></td>
@@ -230,7 +230,7 @@
         <div class="section-head">
           <span class="eyebrow">Intel N305 NAS 实测数据</span>
           <h2>低功耗家用 NAS 真实负载压测读数</h2>
-          <p>所有读数均来自公开 Release Notes（<code>v0.1.0-rc.26</code> 至 <code>rc.38</code>）中单台 Intel N305（<code>linux/amd64</code>，Docker Compose）实测，具体表现随硬件、码率与模型不同而异。</p>
+          <p>所有读数均来自公开 Release Notes（<code>v0.1.0-rc.26</code> 至 <code>v0.1.0</code>）中单台 Intel N305（<code>linux/amd64</code>，Docker Compose）实测，具体表现随硬件、码率与模型不同而异。</p>
         </div>
 
         <div class="grid-3">
@@ -377,7 +377,7 @@ docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d
             <pre id="cmd-prod-zh">git clone https://github.com/karlazx/iptv-pilot.git
 cd iptv-pilot
 cp .env.example .env
-# 在 .env 中设置 IPTV_PILOT_IMAGE=ghcr.io/karlazx/iptv-pilot 与 APP_TAG=0.1.0-rc.38
+# 在 .env 中设置 IPTV_PILOT_IMAGE=ghcr.io/karlazx/iptv-pilot 与 APP_TAG=0.1.0
 docker compose pull &amp;&amp; docker compose up -d</pre>
           </div>
         </div>

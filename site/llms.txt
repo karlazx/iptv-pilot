@@ -1,16 +1,16 @@
 # IPTVPilot
 
-> Self-hosted AI Live Stream DVR & Content Monitor for your NAS (v0.1.0-rc.38).
+> Self-hosted AI Live Stream DVR & Content Monitor for your NAS (v0.1.0).
 
 IPTVPilot is an Apache-2.0 open-source, self-hosted live stream archiving, 7-day catchup, real-time Watch 2.0 keyword monitoring, and traceable AI digest pipeline built for low-power Linux/NAS hosts (`linux/amd64`, Docker Compose). It is designed for authorized personal/LAN live streams (such as local hardware tuners, authorized LAN feeds, or public conference/campus streams) — not as a short-video clipping tool, and it never bundles or links to any IPTV playlists, stream URLs, EPG feeds, or DRM-bypass tools.
 
-## Core Capabilities (v0.1.0-rc.38)
+## Core Capabilities (v0.1.0)
 
-- **Multi-Source Recording & 7-Day Catchup/TVOD**: Browser M3U/TXT upload & batch source management, primary locking or automatic failover, 45-second FFmpeg stall watchdog, tiered early-exit cooldown, no-EPG clock schedules, 7-day standard M3U Catchup/TVOD diskless online playback (`>= 6h` proxy tokens + auto-resume), and `30x` concurrent pull (`64 MiB` memory cap, zero `/dev/shm`).
+- **Multi-Source Recording, 7-Day Catchup & Recent-First EPG Search**: Browser M3U/TXT upload & batch source management, primary locking or automatic failover, 45-second FFmpeg stall watchdog, tiered early-exit cooldown, no-EPG clock schedules, 7-day standard M3U Catchup/TVOD diskless online playback (`>= 6h` proxy tokens + auto-resume), `30x` concurrent pull (`64 MiB` memory cap, zero `/dev/shm`), midnight-overlap daily listings, and recent-first cursor-paged EPG search with safe live/upcoming backfill guards.
 - **Instant Raw `.ts` Lightweight HLS VOD (`0.31s` Cold Start)**: Uncompressed `.ts` recordings stream immediately via on-demand `-c copy` 4s HLS segmentation with `MediaReader` locking and unified LRU cache eviction.
 - **Dual-Engine Local High-Speed ASR (`SenseVoiceSmall` + `OpenVINO`/`Whisper`)**: Choose built-in `sherpa-onnx` `SenseVoiceSmall INT8` + Silero VAD (`15x–23x` real-time on 4 CPU cores, `~520 MiB` RAM, zero bilingual repeat hallucinations — works fast without an iGPU) or switch anytime to Intel OpenVINO GPU / `faster-whisper` in Web UI settings.
 - **Compact Single-Pass Native Chapters & Embedded Player**: Single-pass LLM summarization cuts calls by `92.3%` and cost by `~85.1%`, tracks per-summary token usage, and outputs zero-duplicate short-title chapters with verbatim `evidence.quote` timestamps, an embedded YouTube-style chapter scrubber player, modal back-stack navigation, and multi-action entity chips.
-- **Real-Time Watch 2.0**: Monitor 1–8 streams concurrently via rolling buffers. Keyword hits bind the active EPG program, aggregate `+-60–90s` full context, run a ~500-token fail-open LLM triage to filter ad/homophone noise (refunding daily quota on noise), send inline-snapshot HTML flash-brief emails, and support one-click or automatic full-program catchup escalation.
+- **Real-Time Watch 2.0**: Monitor 1–8 streams concurrently via rolling buffers. Keyword hits bind the active EPG program, aggregate `+-60–90s` full context, guarantee `max(first_at+90s, ready_at+30s)` enrichment grace with transactional quota refunds on noise, run a ~500-token fail-open LLM triage, send inline-snapshot HTML flash-brief emails, and support policy-driven (`off` / `relevant_only` / `always`) catchup escalation.
 - **Intel VAAPI Hardware Encode & Opt-In Knowledge-Preserving Lifecycle**: Three-tier hardware fallback (`vaapi_full -> vaapi_swdec -> cpu`) at `19.3x` real-time during overnight windows (`01:00–06:30`), plus an opt-in (`enabled=false` by default) daily media-lifecycle sweeper that reclaims large video files while preserving transcripts, digests, and search indexes forever (with 7-day catchup fallback playback).
 - **100% Local-First & OpenAI-Compatible**: Media, buffers, and transcription stay inside your trusted private network. Plug in any local or cloud OpenAI-compatible LLM, or run `LLM_PROVIDER=mock` offline.
 

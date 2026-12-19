@@ -8,7 +8,7 @@
 
 <p>
   <a href="https://github.com/karlazx/iptv-pilot/actions/workflows/ci.yml"><img src="https://github.com/karlazx/iptv-pilot/actions/workflows/ci.yml/badge.svg" alt="CI"></a>&nbsp;
-  <a href="https://github.com/karlazx/iptv-pilot/releases"><img src="https://img.shields.io/github/v/release/karlazx/iptv-pilot?include_prereleases&style=flat-square&color=2563EB" alt="Release"></a>&nbsp;
+  <a href="https://github.com/karlazx/iptv-pilot/releases"><img src="https://img.shields.io/github/v/release/karlazx/iptv-pilot?style=flat-square&color=2563EB" alt="Release"></a>&nbsp;
   <a href="LICENSE"><img src="https://img.shields.io/github/license/karlazx/iptv-pilot?style=flat-square" alt="License: Apache-2.0"></a>&nbsp;
   <img src="https://img.shields.io/badge/platform-linux%2Famd64-0EA5E9?style=flat-square" alt="Platform: linux/amd64">&nbsp;
   <img src="https://img.shields.io/badge/Local%20AI-SenseVoice%20%2B%20OpenVINO%20%2B%20VAAPI-10B981?style=flat-square" alt="SenseVoice + OpenVINO + VAAPI">
@@ -53,9 +53,9 @@
 
 普通播放器与传统开源 DVR 只负责“把视频录下来”，面对每天几小时的原片，你仍需要手动拉进度条找重点。IPTVPilot 把个人 NAS 打造成一套无人值守、极致省资源的直播留存、回看点播与 AI 信息整理流水线：
 
-| 维度 | 普通播放器 / 手工脚本 | 传统开源 DVR（如 Tvheadend / Jellyfin DVR） | **IPTVPilot（`v0.1.0-rc.38`）** |
+| 维度 | 普通播放器 / 手工脚本 | 传统开源 DVR（如 Tvheadend / Jellyfin DVR） | **IPTVPilot（`v0.1.0`）** |
 | --- | --- | --- | --- |
-| **录制与回放底座** | 断流即废；无回放能力 | 偏重播放与基础预约 | 多源健康评分 + 45s 停滞看门狗 + 无 EPG 钟点录 + **7 天标准 M3U Catchup 免落盘回看（6h 防断流令牌）与 `30×` 并发采集** |
+| **录制与回放底座** | 断流即废；无回放能力 | 偏重播放与基础预约 | 多源健康评分 + 45s 停滞看门狗 + 无 EPG 钟点录 + **7 天标准 M3U Catchup 免落盘回看（6h 令牌）、近期 EPG 分页检索与 `30×` 并发采集** |
 | **未压原片点播** | 苦等整文件转封装 | 依赖全量转码 | **轻量 HLS 边切边播：`3.8 GB` 未压 `.ts` `0.31s` 首片起播（`245×` 提速）** |
 | **本地高速转写** | 慢速 CPU 或依赖云端 API | 不内置 | **双引擎可选**：`sherpa-onnx` **`SenseVoiceSmall INT8`**（纯 CPU `15×–23×`、常驻 `~520 MiB`，无核显也能跑飞）**或** Intel OpenVINO / `faster-whisper` |
 | **可追溯 AI 摘要** | 人工快进找片段 | 只存原始视频文件 | **紧凑单次直出（省 ~85% LLM 费用）** + **零重复原生章节** + **嵌入式 YouTube 风格章节播放器** + 多动作实体行动芯片 |
@@ -67,11 +67,11 @@
 
 ## 核心能力一览
 
-- **多源容灾录制 + 7 天 Catchup 回放与批次管理**：支持浏览器直接上传/粘贴本地 `.m3u`/`.txt` 与按来源批次整批管理，支持首选锁定、45 秒 FFmpeg 停滞看门狗秒切与阶梯冷却；对支持标准 M3U Catchup（`default`/`append`/`shift`/`flussonic`）的授权流，原生支持 7 天免落盘在线回看（`>= 6h` 长效回放令牌 + 自动断点续播）与纯 Python `30×` 有界滑动窗极速下载（`64 MiB` 内存硬限、零 `/dev/shm`）。
+- **多源容灾录制 + 7 天 Catchup 回放与近期 EPG 检索**：支持浏览器直接上传/粘贴本地 `.m3u`/`.txt` 与按来源批次整批管理，支持首选锁定、45 秒 FFmpeg 停滞看门狗秒切与阶梯冷却；原生支持 7 天免落盘在线回看（`>= 6h` 长效回放令牌 + 自动断点续播）、纯 Python `30×` 有界滑动窗下载（`64 MiB` 内存硬限、零 `/dev/shm`）、跨零点节目归属、近期优先的游标分页搜索以及禁止正在播/未来节目超前补录的安全校验。
 - **未压缩 `.ts` `0.31s` 秒开点播**：白天刚录完尚未夜间压缩的大体积 `.ts` 录像，按需启动 `-c copy` 4 秒轻量 HLS 边切边播，带 `MediaReader` 读锁保护与统一 LRU 缓存淘汰。
 - **纯 CPU `15×–23×` SenseVoice + Intel 核显双引擎本地转写**：新增 `sherpa-onnx` `SenseVoiceSmall INT8` + `Silero VAD`（4 核 CPU 常驻仅 `~520 MiB`，较 OpenVINO Whisper 核显再提速 `2.2×`、零双语复读幻觉，无核显主机同样高速运行），同时保留 Intel OpenVINO GPU 与 `faster-whisper` 在管理台随时切换。
 - **紧凑单次摘要、原生章节与嵌入式章节播放器**：自适应单次直出将 LLM 调用降 `92.3%`、费用直降 `~85.1%`、提速 `7.3×–7.7×` 并持久化精细 Token 账单；同一次调用输出零重复短标题章节与逐字 `evidence.quote` 时间锚点，内置分段章节进度条播放器、全站弹窗返回栈与多动作实体行动芯片。
-- **实时关注 Watch 2.0 闭环**：1–8 路并发滚动缓存监测，命中自动绑定当下 EPG 节目并聚合前后 `±60–90s` 完整语境；经 ~500 token 轻量 LLM 过滤广告与谐音误报（fail-open 永不丢告警、误报自动退还每日配额），发送带现场内嵌截图的 HTML 快讯邮件，高价值命中支持一键或自动触发 Catchup 追录整档。
+- **实时关注 Watch 2.0 闭环**：1–8 路并发滚动缓存监测，命中自动绑定当下 EPG 节目并聚合前后 `±60–90s` 完整语境，保留 `max(first_at+90s, ready_at+30s)` 富化宽限并通过副本集事务与 fail-open 轻量 LLM 降噪实现误报自动退额，发送带现场内嵌截图的 HTML 快讯邮件，按规则策略（`关闭` / `仅相关` / `每次命中`）触发整档自动追录。
 - **Intel VAAPI 核显硬编与「永留知识」媒体瘦身**：`vaapi_full -> vaapi_swdec -> cpu` 三级回退实测 `19.3×` 倍速，支持凌晨窗口多段压制与原 `.ts` 自动回收；新增默认关闭的每日媒体瘦身巡检，仅回收大体积视频文件、**永久保留转写/摘要/向量知识**，7 天内播放自动无缝降级跳在线回放。
 
 <details>
@@ -167,7 +167,7 @@ cp .env.example .env
 3. 使用带 SBOM 与构建溯源证明的 GHCR 官方镜像（无需漫长本地构建）：
    ```dotenv
    IPTV_PILOT_IMAGE=ghcr.io/karlazx/iptv-pilot
-   APP_TAG=0.1.0-rc.38
+   APP_TAG=0.1.0
    ```
 4. 配置 OpenAI 兼容的 LLM 服务；首次冒烟测试可保留默认 `LLM_PROVIDER=mock`。
 
