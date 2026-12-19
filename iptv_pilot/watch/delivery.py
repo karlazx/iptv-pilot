@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 
 from iptv_pilot.push.providers import EmailProvider
 from iptv_pilot.push.settings import load_config
-from iptv_pilot.watch import enabled
+from iptv_pilot.watch import _as_utc, enabled, enrichment_deadline
 from iptv_pilot.watch.rules import within_quiet_hours
 from iptv_pilot.watch.settings import media_path, media_root
 
@@ -25,11 +25,6 @@ logger = logging.getLogger(__name__)
 MAX_AGE = timedelta(minutes=5)
 MAX_INLINE_BYTES = 512 * 1024
 CONTEXT_EXCERPT = 600
-ENRICHMENT_DEADLINE = timedelta(seconds=90)
-
-
-def _as_utc(value: datetime) -> datetime:
-    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
 def _run_tx(database, fn):
@@ -80,7 +75,7 @@ def reserve(database, ids, now, session):
                 break
             ready_at = enrichment.get("ready_at") or moment if has_enrichment else moment
             deadline_at = (
-                enrichment.get("deadline_at") or (_as_utc(event["first_at"]) + ENRICHMENT_DEADLINE)
+                enrichment.get("deadline_at") or enrichment_deadline(event["first_at"], enrichment.get("ready_at"))
                 if has_enrichment else None
             )
             database.watch_delivery_days.update_one({"_id": day_id}, {"$inc": {"count": 1},
@@ -289,7 +284,8 @@ def _delivery_deadline(event, item) -> datetime:
     raw = enrich.get("deadline_at") or item.get("deadline_at")
     if isinstance(raw, datetime):
         return _as_utc(raw)
-    return _as_utc(event["first_at"]) + ENRICHMENT_DEADLINE
+    ready_at = enrich.get("ready_at") or item.get("ready_at")
+    return enrichment_deadline(event["first_at"], ready_at if isinstance(ready_at, datetime) else None)
 
 
 def send_once(database, now, provider=EmailProvider):

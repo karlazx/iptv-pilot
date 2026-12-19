@@ -5,14 +5,13 @@ from datetime import UTC, datetime, timedelta
 from bson import ObjectId
 
 from iptv_pilot.scheduler.rules import occurrences
-from iptv_pilot.watch import prepare_lock
+from iptv_pilot.watch import enrichment_deadline, prepare_lock
 from iptv_pilot.watch.matching import evidence_time, hits, recorded_matches
 from iptv_pilot.watch.rules import active_at, normalize
 
 MAX_LIVE_AGE = timedelta(minutes=5)
 SAME_MENTION = timedelta(seconds=1)
 REVIEW_LIFETIME = timedelta(days=2)
-ENRICHMENT_DEADLINE = timedelta(seconds=90)
 
 
 def setup(database):
@@ -58,7 +57,8 @@ def store_hit(database, recording, chunk, rule, match, now, session):
         epg_program = {"title": program["title"], "start_time": program["start_time"],
                        "end_time": program["end_time"]} if program else None
         ready_delay = min(max(rule.get("post_seconds", 60), 45), 90)
-        deadline_at = instant + ENRICHMENT_DEADLINE
+        ready_at = instant + timedelta(seconds=ready_delay)
+        deadline_at = enrichment_deadline(instant, ready_at)
         collection.insert_one({
             "_id": event_id, **identity, "term": match["term"], "text": match["text"],
             "first_at": instant, "created_at": now, "review_after": now,
@@ -75,7 +75,7 @@ def store_hit(database, recording, chunk, rule, match, now, session):
             "epg_program": epg_program,
             "enrichment": {
                 "state": "pending",
-                "ready_at": instant + timedelta(seconds=ready_delay),
+                "ready_at": ready_at,
                 "deadline_at": deadline_at,
             },
         }, session=session)

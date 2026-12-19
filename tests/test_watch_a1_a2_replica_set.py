@@ -14,7 +14,7 @@ import pytest
 from bson import ObjectId
 from pymongo import MongoClient
 
-from iptv_pilot.watch import delivery, enrichment, escalation, recordings
+from iptv_pilot.watch import ENRICHMENT_DEADLINE, delivery, enrichment, escalation, recordings
 from iptv_pilot.watch.rules import Rule
 
 DEFAULT_URI = "mongodb://127.0.0.1:27017/?replicaSet=rs0"
@@ -308,7 +308,7 @@ def test_a1_worker_crash_recovers_expired_lease_without_extending_deadline(datab
     CapturingMailProvider.reset()
     rule_id, event_id, first_at, rule_doc = _seed_mail_and_channel(database)
     orig_deadline = database.watch_events.find_one({"_id": event_id})["enrichment"]["deadline_at"]
-    assert orig_deadline.replace(tzinfo=UTC) == first_at + recordings.ENRICHMENT_DEADLINE
+    assert orig_deadline.replace(tzinfo=UTC) == first_at + ENRICHMENT_DEADLINE
 
     # Simulate crashed worker holding expired processing lease
     database.watch_events.update_one(
@@ -337,6 +337,10 @@ def test_a1_timeout_degradation_sends_once_and_late_noise_never_resends_or_doubl
     CapturingMailProvider.reset()
     rule_id, event_id, first_at, rule_doc = _seed_mail_and_channel(database)
 
+    # Before deadline_at (+89s) while enrichment never ran -> waits cleanly
+    delivery.send_once(database, first_at + timedelta(seconds=89), provider=CapturingMailProvider)
+    assert len(CapturingMailProvider.sent) == 0
+
     # Past deadline_at (+91s) while enrichment never ran (stays pending)
     delivery.send_once(database, first_at + timedelta(seconds=91), provider=CapturingMailProvider)
     delivery.send_once(database, first_at + timedelta(seconds=95), provider=CapturingMailProvider)
@@ -360,6 +364,82 @@ def test_a1_timeout_degradation_sends_once_and_late_noise_never_resends_or_doubl
     assert database.watch_deliveries.find_one({"_id": event_id})["state"] == "sent"
     assert database.watch_events.find_one({"_id": event_id})["notification_state"] == "sent"
     assert len(CapturingMailProvider.sent) == 1
+
+
+@pytest.mark.parametrize(
+    ("post_seconds", "expected_offset"),
+    [
+        (90, 120),
+        (85, 115),
+    ],
+)
+def test_a1_high_post_seconds_preserves_30s_enrichment_grace_and_noise_refund(database, post_seconds, expected_offset):
+    CapturingMailProvider.reset()
+    rule_id, event_id, first_at, rule_doc = _seed_mail_and_channel(
+        database,
+        channel_id=f"ch-post-{post_seconds}",
+        rule_overrides={"post_seconds": post_seconds, "filter_noise": True},
+    )
+    ev = database.watch_events.find_one({"_id": event_id})
+    assert ev["enrichment"]["ready_at"].replace(tzinfo=UTC) == first_at + timedelta(seconds=post_seconds)
+    assert ev["enrichment"]["deadline_at"].replace(tzinfo=UTC) == first_at + timedelta(seconds=expected_offset)
+
+    # At +90s (ready_at just reached when post_seconds=90), delivery must NOT degrade prematurely.
+    delivery.send_once(database, first_at + timedelta(seconds=90), provider=CapturingMailProvider)
+    assert len(CapturingMailProvider.sent) == 0
+    assert database.watch_deliveries.find_one({"_id": event_id})["state"] == "queued"
+
+    # At +95s enrichment runs within the 30s grace window and classifies as noise -> atomic refund, 0 sent.
+    with patch(
+        "iptv_pilot.watch.enrichment.triage_event",
+        return_value=(_triage_payload(False, reason="高post秒数窗口判噪"), [rule_doc]),
+    ):
+        processed = enrichment.run_once(database, now=first_at + timedelta(seconds=95))
+    assert processed == 1
+
+    delivery.send_once(database, first_at + timedelta(seconds=96), provider=CapturingMailProvider)
+    delivery.send_once(database, first_at + timedelta(seconds=expected_offset + 10), provider=CapturingMailProvider)
+    assert len(CapturingMailProvider.sent) == 0
+    item = database.watch_deliveries.find_one({"_id": event_id, "rule_id": rule_id})
+    assert item["state"] == "skipped"
+    assert item["reason"] == "filtered_noise"
+    assert _quota_count(database, rule_id) == 0
+
+
+@pytest.mark.parametrize(
+    ("post_seconds", "expected_offset"),
+    [
+        (90, 120),
+        (85, 115),
+    ],
+)
+def test_a1_high_post_seconds_degrades_at_ready_plus_30s_including_unset_fallback(database, post_seconds, expected_offset):
+    CapturingMailProvider.reset()
+    rule_id, event_id, first_at, _ = _seed_mail_and_channel(
+        database,
+        channel_id=f"ch-deg-{post_seconds}",
+        rule_overrides={"post_seconds": post_seconds},
+    )
+
+    # Clear persisted deadline_at to also cover the fallback calculation path from ready_at.
+    database.watch_events.update_one({"_id": event_id}, {"$unset": {"enrichment.deadline_at": ""}})
+    database.watch_deliveries.update_one({"_id": event_id}, {"$unset": {"deadline_at": ""}})
+
+    # Still waiting at +90s and right before deadline.
+    delivery.send_once(database, first_at + timedelta(seconds=90), provider=CapturingMailProvider)
+    delivery.send_once(database, first_at + timedelta(seconds=expected_offset - 1), provider=CapturingMailProvider)
+    assert len(CapturingMailProvider.sent) == 0
+
+    # Degrades at most once once t >= max(first_at + 90s, ready_at + 30s).
+    delivery.send_once(database, first_at + timedelta(seconds=expected_offset), provider=CapturingMailProvider)
+    delivery.send_once(database, first_at + timedelta(seconds=expected_offset + 5), provider=CapturingMailProvider)
+    assert len(CapturingMailProvider.sent) == 1
+    assert "语境未齐" in CapturingMailProvider.sent[0]["subject"]
+    assert "降级发送" in CapturingMailProvider.sent[0]["text"]
+    item = database.watch_deliveries.find_one({"_id": event_id, "rule_id": rule_id})
+    assert item["state"] == "sent"
+    assert item["reason"] == "enrichment_timeout"
+    assert _quota_count(database, rule_id) == 1
 
 
 def test_a1_concurrent_delivery_and_enrichment_race_never_sends_and_refunds_together(database):
