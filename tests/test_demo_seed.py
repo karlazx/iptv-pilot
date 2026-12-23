@@ -68,6 +68,13 @@ def test_demo_seed_is_idempotent_and_satisfies_traceable_evidence_contract(tmp_p
     assert len(db["watch_rules"].rows) == 2
     assert len(db["watch_events"].rows) == 3
 
+    # scripts/db/init_mongo.js enforces uniqueness on (summary_id, provider).
+    summaries = {row["recording_id"]: row["_id"] for row in db["summaries"].rows}
+    events = db["push_events"].rows
+    assert len(events) == 2
+    assert len({(row["summary_id"], row["provider"]) for row in events}) == len(events)
+    assert all(row["summary_id"] == summaries[row["recording_id"]] for row in events)
+
     # Every summary evidence quote must be a verbatim substring of its referenced transcript segment.
     transcripts_by_rec = {row["recording_id"]: row for row in db["transcripts"].rows}
     for summary in db["summaries"].rows:
