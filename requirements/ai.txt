@@ -1,4 +1,4 @@
 av==18.1.0
 faster-whisper==1.1.1
-requests==2.32.5
+requests==2.33.0
 sherpa-onnx==2.0.4
