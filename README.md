@@ -134,6 +134,8 @@ IPTVPilot is designed so you can build personalized AI workflows **without forki
 
 ## 60-Second Local Demo
 
+On Apple Silicon, run `./mac.command demo` and open the [local demo](http://127.0.0.1:5191/). Double-click `mac.command` for a separate installation. This experimental path builds from source on first use. See the [Mac guide (Chinese)](docs/macos.md).
+
 Want to explore the full UI, Watch 2.0 flash briefs, and chaptered AI digests **without any IPTV stream or LLM API key**? Run the built-in synthetic test stream demo:
 
 ```bash

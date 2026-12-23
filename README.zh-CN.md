@@ -134,6 +134,8 @@ IPTVPilot 坚持「清晰公开核心 + 轻量扩展挂点」，无需分叉或�
 
 ## 60 秒无源本地体验
 
+Apple Silicon Mac 用户可运行 `./mac.command demo` 并访问 [本机演示](http://127.0.0.1:5191/)。正式使用可双击 `mac.command`。首次会从源码构建，详见 [Mac 部署说明](docs/macos.md)。
+
 手头暂时没有直播流或 LLM Key，也想立刻体验完整界面、Watch 2.0 降噪快讯与原生章节摘要跳转？直接运行内置无版权合成测试流 Demo：
 
 ```bash
