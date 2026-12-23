@@ -52,6 +52,9 @@ def test_mac_config(tmp_path, demo):
     assert str(port["published"]) == ("5191" if demo else "5190")
     assert services["web"]["image"] == "iptv-pilot-mac:local"
     assert services["web"]["platform"] == "linux/arm64"
+    for name in {"web", "recorder", "encoder", "background"} & services.keys():
+        assert services[name]["build"]["args"]["INSTALL_SYSTEM_FFMPEG"] == "1"
+        assert services[name]["environment"]["FFMPEG_BIN"] == "/usr/bin/ffmpeg"
     assert services["mongodb"]["platform"] == "linux/arm64"
     assert any(v["type"] == "volume" and v["target"] == "/data/db"
                for v in services["mongodb"]["volumes"])

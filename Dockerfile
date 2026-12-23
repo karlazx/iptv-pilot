@@ -26,13 +26,15 @@ RUN if [ "$INSTALL_AI_DEPS" = "1" ]; then pip install --index-url "$PYPI_INDEX_U
 
 ARG INSTALL_SYSTEM_FFMPEG=0
 RUN if [ "$INSTALL_SYSTEM_FFMPEG" = "1" ]; then \
+      set -- ffmpeg; \
+      if [ "$(dpkg --print-architecture)" = amd64 ]; then set -- "$@" intel-media-va-driver; fi; \
       sed -i \
         -e "s#http://deb.debian.org/debian-security#${DEBIAN_MIRROR}/debian-security#g" \
         -e "s#http://deb.debian.org/debian#${DEBIAN_MIRROR}/debian#g" \
         /etc/apt/sources.list.d/debian.sources \
       && apt-get -o Acquire::Retries=3 update \
       && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        ffmpeg intel-media-va-driver \
+        "$@" \
       && rm -rf /var/lib/apt/lists/*; \
     fi
 

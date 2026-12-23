@@ -34,3 +34,7 @@
 - 端口冲突时修改对应 `.env.mac.local` 或 `.env.mac-demo.local` 的 `WEB_PORT`，重新运行启动命令。管理台仅在本机监听。不要把管理台或数据库直接发布到公网。
 - Mac mini 用作家庭服务器时，请确认 Docker Desktop 在用户登录后启动，并按需配置接通电源时的系统睡眠。Mac 睡眠或 Docker Desktop 退出期间无法录像。脚本不会改变登录项或电源设置。
 - 模型下载受限时，可先体验 Demo。仅需直播录像时，在首次启动前运行 `./mac.command config`，把正式配置的 `COMPOSE_PROFILES` 改成 `compact`、`WATCH_ENABLED` 改成 `0`，不启用转写任务。
+
+### ARM64 直播域名解析
+
+Mac 媒体服务默认使用 Debian 的 `/usr/bin/ffmpeg`。部分 ARM64 环境中，随 Python 包分发的 FFmpeg 无法解析直播域名，导致关注反复重试。升级旧镜像前请等待录制完成，再运行 `./mac.command build` 和 `./mac.command start`。如果自行指定 `FFMPEG_BIN`，请确认该路径在容器中可执行。
