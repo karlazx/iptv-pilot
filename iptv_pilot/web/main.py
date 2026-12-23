@@ -583,6 +583,7 @@ def channel_display(channel: dict) -> dict:
     result = dict(channel)
     result["name"] = channel.get("name_override") or channel.get("name") or channel.get("channel_id")
     result["category"] = channel.get("category_override") or _default_category(channel)
+    result.pop("raw_m3u", None)
     if "m3u_url" in result and result["m3u_url"]:
         result["m3u_url"] = redact_stream_url(result["m3u_url"])
     if "catchup" in result:
@@ -598,7 +599,7 @@ def channels(category: str | None = None, include_disabled: bool = False) -> lis
     rows = [
         channel_display(row)
         for row in database.channels.find(
-            query, {"raw_m3u": 0, "stream_candidates": 0, "stream_quality": 0}
+            query, {"stream_candidates": 0, "stream_quality": 0}
         )
     ]
     if category:
