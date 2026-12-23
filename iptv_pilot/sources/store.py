@@ -64,6 +64,16 @@ def sync_channel_mirror(database, channel: dict, rows: list[dict] | None = None)
         "updated_at": now(),
     }
     if active:
+        # XMLTV stubs start inactive. Publish the first usable source and
+        # enable the stub in the same write, preserving explicit opt-outs.
+        if (
+            channel.get("epg_source") == "xmltv"
+            and channel.get("enabled") is False
+            and not channel.get("disabled")
+            and "m3u_url" not in channel
+            and active.get("url")
+        ):
+            update["enabled"] = True
         update["m3u_url"] = active.get("url")
         update["active_source_id"] = active.get("source_id")
         update["active_state"] = (
