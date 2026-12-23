@@ -958,6 +958,7 @@ def build_demo_dataset(
     push_events = [
         {
             "_id": ObjectId("69d000000000000000000901"),
+            "summary_id": SUM_TECH_ID,
             "recording_id": REC_TECH_ID,
             "provider": "email (demo)",
             "status": "delivered",
@@ -966,6 +967,7 @@ def build_demo_dataset(
         },
         {
             "_id": ObjectId("69d000000000000000000902"),
+            "summary_id": SUM_SCI_ID,
             "recording_id": REC_SCI_ID,
             "provider": "email (demo)",
             "status": "delivered",
