@@ -1,0 +1,35 @@
+# Apple Silicon with Docker Desktop. See docs/macos.md.
+# Compose merges mounts by container target. Keep the database on Linux storage.
+services:
+  mongodb:
+    platform: linux/arm64
+    volumes:
+      - mac-db:/data/db
+  backup:
+    env_file: !reset []
+  mongo-init:
+    platform: linux/arm64
+
+  web:
+    platform: linux/arm64
+    ports: !override
+      - "127.0.0.1:${WEB_PORT:-5190}:8080"
+    environment:
+      ASR_BACKEND: ${ASR_BACKEND:-mock}
+      ASR_DEVICE: cpu
+      ASR_CPU_THREADS: ${ASR_CPU_THREADS:-2}
+      EMBEDDING_BACKEND: none
+  recorder:
+    platform: linux/arm64
+  encoder:
+    platform: linux/arm64
+  background:
+    platform: linux/arm64
+  asr:
+    platform: linux/arm64
+    environment:
+      ASR_DEVICE: cpu
+      EMBEDDING_BACKEND: none
+
+volumes:
+  mac-db:
