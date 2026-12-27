@@ -77,6 +77,19 @@ jobs:
         run: docker compose build web
       - name: Verify media dependencies without Whisper
         run: docker run --rm --entrypoint python iptv-pilot:local -c "import av, numpy, imageio_ffmpeg, importlib.util; assert importlib.util.find_spec('faster_whisper') is None"
+      - name: Validate portable Compose modes
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.portable.yml config --quiet
+          COMPOSE_PROFILES=compact,ai docker compose -f docker-compose.yml -f docker-compose.portable.yml config --quiet
+          COMPOSE_PROFILES=compact docker compose -f docker-compose.yml -f docker-compose.demo.yml -f docker-compose.portable-demo.yml config --quiet
+          demo_services=$(COMPOSE_PROFILES=compact docker compose -f docker-compose.yml -f docker-compose.demo.yml -f docker-compose.portable-demo.yml config --services)
+          grep -qx background <<< "$demo_services"
+          if grep -qx asr <<< "$demo_services"; then exit 1; fi
+      - name: Validate portable install bundle packaging
+        run: |
+          python3 -m scripts.package_portable --version 0.0.0-ci --output-dir /tmp/portable-ci
+          python3 -m scripts.package_portable --verify /tmp/portable-ci/iptv-pilot-portable-0.0.0-ci.tar.gz
+          python3 -m scripts.package_portable --verify /tmp/portable-ci/iptv-pilot-portable-0.0.0-ci.zip
       - name: Validate deployment modes
         run: |
           COMPOSE_PROFILES=split,ai docker compose config --quiet

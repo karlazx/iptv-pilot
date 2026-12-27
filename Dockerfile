@@ -25,9 +25,12 @@ RUN if [ "$INSTALL_AI_DEPS" = "1" ]; then pip install --index-url "$PYPI_INDEX_U
     && if [ "$INSTALL_EMBEDDING_DEPS" = "1" ]; then pip install --index-url "$PYPI_INDEX_URL" --no-cache-dir -r requirements/embedding.txt; fi
 
 ARG INSTALL_SYSTEM_FFMPEG=0
-RUN if [ "$INSTALL_SYSTEM_FFMPEG" = "1" ]; then \
+RUN need_sys_ffmpeg="$INSTALL_SYSTEM_FFMPEG"; \
+    arch="$(dpkg --print-architecture)"; \
+    if [ "$INSTALL_FFMPEG" = "1" ] && [ "$arch" = arm64 ]; then need_sys_ffmpeg="1"; fi; \
+    if [ "$need_sys_ffmpeg" = "1" ]; then \
       set -- ffmpeg; \
-      if [ "$(dpkg --print-architecture)" = amd64 ]; then set -- "$@" intel-media-va-driver; fi; \
+      if [ "$INSTALL_SYSTEM_FFMPEG" = "1" ] && [ "$arch" = amd64 ]; then set -- "$@" intel-media-va-driver; fi; \
       sed -i \
         -e "s#http://deb.debian.org/debian-security#${DEBIAN_MIRROR}/debian-security#g" \
         -e "s#http://deb.debian.org/debian#${DEBIAN_MIRROR}/debian#g" \

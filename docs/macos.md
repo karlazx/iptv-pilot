@@ -1,5 +1,7 @@
 # 在 Apple Silicon Mac 上使用 Docker Desktop
 
+> **免编译极简安装包**：如需无需 Git、无需本地编译的预构建多架构版本化安装包（支持 `lite` / `smart` / `demo`、`preflight`、`diagnose`、`backup` / `upgrade` / `rollback`），请参阅 [极简安装指南](portable-install.md)（[English](portable-install.en.md)）。当 `mac.command` 位于解压后的版本化安装包内（存在 `.portable-manifest.json`）时，会自动委托给 `./iptv-pilot.sh`；在 Git 源码目录中仍保留下方 PR #95 的源码构建流程。
+
 本方案面向 Mac mini 等 Apple Silicon 主机，处于实验阶段。应用和转写镜像在本机从源码构建成 `linux/arm64`，MongoDB 使用多架构官方镜像。无需 Rosetta、本机 Python 或 Intel 显卡。首次构建还需要联网获取依赖，耗时取决于网络。
 
 ## 第一次运行

@@ -1,0 +1,103 @@
+# Portable install overlay (Linux x86-64 & Apple Silicon, prebuilt GHCR images).
+# Managed by iptv-pilot.sh / mac.command; no Git, manual .env, or local build required.
+#
+# Security defaults:
+#   - Web UI binds strictly to loopback (127.0.0.1:${WEB_PORT:-5190}).
+#   - MongoDB has no published host port and uses a Docker named volume.
+#   - Lite mode defaults to single-channel recording + catchup with zero model downloads.
+
+services:
+  mongodb:
+    volumes: !override
+      - portable-db:/data/db
+      - ./config/mongod-core.conf:/etc/mongod.conf:ro
+
+  backup:
+    env_file: !reset []
+    volumes: !override
+      - ./scripts/db/backup.sh:/scripts/backup.sh:ro
+      - ${BACKUP_PATH:-./data/portable/backup}:/data/backup
+
+  cleanup-recordings:
+    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0}
+    pull_policy: missing
+    volumes: !override
+      - ${RECORDINGS_PATH:-./data/portable/recordings}:/data/recordings
+
+  web:
+    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0}
+    pull_policy: missing
+    ports: !override
+      - "127.0.0.1:${WEB_PORT:-5190}:8080"
+    environment:
+      FFMPEG_BIN: ${FFMPEG_BIN:-auto}
+      ASR_BACKEND: ${ASR_BACKEND:-mock}
+      ASR_DEVICE: cpu
+      ASR_CPU_THREADS: ${ASR_CPU_THREADS:-2}
+      EMBEDDING_BACKEND: none
+      WATCH_ENABLED: ${WATCH_ENABLED:-0}
+      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+      MEDIA_CACHE_MAX_BYTES: ${MEDIA_CACHE_MAX_BYTES:-2147483648}
+    volumes: !override
+      - ${RECORDINGS_PATH:-./data/portable/recordings}:/data/recordings:ro
+      - ${MEDIA_CACHE_PATH:-./data/portable/media-cache}:/data/media-cache
+      - ${MODELS_PATH:-./data/portable/models}:/root/.cache
+      - ${WATCH_MEDIA_PATH:-watch-media}:/data/watch-media:ro
+
+  recorder:
+    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0}
+    pull_policy: missing
+    environment:
+      FFMPEG_BIN: ${FFMPEG_BIN:-auto}
+      RECORDING_CONCURRENCY: ${RECORDING_CONCURRENCY:-1}
+      RECORDING_MAX_PER_CHANNEL: ${RECORDING_MAX_PER_CHANNEL:-1}
+      RECORDING_ENCODE_ENABLED: ${RECORDING_ENCODE_ENABLED:-false}
+      LIVE_ASR_ENABLED: ${LIVE_ASR_ENABLED:-0}
+      WATCH_ENABLED: ${WATCH_ENABLED:-0}
+    volumes: !override
+      - ${LIVE_AUDIO_PATH:-./data/portable/live-audio}:/data/live-audio
+      - ${RECORDINGS_PATH:-./data/portable/recordings}:/data/recordings
+      - ${M3U_DATA_PATH:-./data/portable/m3u}:/data/m3u:ro
+      - ${WATCH_MEDIA_PATH:-watch-media}:/data/watch-media
+
+  encoder:
+    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0}
+    pull_policy: missing
+    environment:
+      FFMPEG_BIN: ${FFMPEG_BIN:-auto}
+      RECORDING_ENCODE_ENABLED: ${RECORDING_ENCODE_ENABLED:-false}
+      RECORDING_ENCODE_BACKEND: cpu
+    volumes: !override
+      - ${RECORDINGS_PATH:-./data/portable/recordings}:/data/recordings
+      - ${M3U_DATA_PATH:-./data/portable/m3u}:/data/m3u:ro
+
+  background:
+    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0}
+    pull_policy: missing
+    environment:
+      FFMPEG_BIN: ${FFMPEG_BIN:-auto}
+      ASR_BACKEND: ${ASR_BACKEND:-mock}
+      WATCH_ENABLED: ${WATCH_ENABLED:-0}
+      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+      PUSH_PROVIDER: ${PUSH_PROVIDER:-none}
+    volumes: !override
+      - ${M3U_DATA_PATH:-./data/portable/m3u}:/data/m3u:ro
+      - ${RECORDINGS_PATH:-./data/portable/recordings}:/data/recordings:ro
+      - ${WATCH_MEDIA_PATH:-watch-media}:/data/watch-media
+
+  asr:
+    image: ${IPTV_PILOT_AI_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${IPTV_PILOT_AI_TAG:-0.1.0-ai}
+    pull_policy: missing
+    environment:
+      ASR_BACKEND: ${ASR_BACKEND:-sherpa_sensevoice}
+      ASR_DEVICE: cpu
+      ASR_CPU_THREADS: ${ASR_CPU_THREADS:-2}
+      EMBEDDING_BACKEND: none
+    volumes: !override
+      - ${LIVE_AUDIO_PATH:-./data/portable/live-audio}:/data/live-audio
+      - ${RECORDINGS_PATH:-./data/portable/recordings}:/data/recordings:ro
+      - ${MODELS_PATH:-./data/portable/models}:/root/.cache
+      - ${WATCH_MEDIA_PATH:-watch-media}:/data/watch-media:ro
+
+volumes:
+  portable-db:
