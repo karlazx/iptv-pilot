@@ -25,6 +25,7 @@ jobs:
         include:
           - variant: app
             suffix: ""
+            platforms: linux/amd64,linux/arm64
             build_args: |
               INSTALL_AI_DEPS=0
               INSTALL_FFMPEG=1
@@ -32,6 +33,7 @@ jobs:
               INSTALL_EMBEDDING_DEPS=0
           - variant: ai
             suffix: -ai
+            platforms: linux/amd64,linux/arm64
             build_args: |
               INSTALL_AI_DEPS=1
               INSTALL_FFMPEG=1
@@ -39,6 +41,7 @@ jobs:
               INSTALL_EMBEDDING_DEPS=0
           - variant: live-normalizer
             suffix: -live-normalizer
+            platforms: linux/amd64
             build_args: |
               INSTALL_AI_DEPS=0
               INSTALL_FFMPEG=0
@@ -46,6 +49,7 @@ jobs:
               INSTALL_EMBEDDING_DEPS=0
           - variant: asr-intel
             suffix: -asr-intel
+            platforms: linux/amd64
             build_args: |
               INSTALL_AI_DEPS=1
               INSTALL_FFMPEG=1
@@ -54,6 +58,8 @@ jobs:
               INSTALL_OPENVINO_DEPS=1
     steps:
       - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
 
       - uses: docker/setup-buildx-action@v3
 
@@ -80,7 +86,7 @@ jobs:
         with:
           context: .
           file: Dockerfile
-          platforms: linux/amd64
+          platforms: ${{ matrix.platforms }}
           push: ${{ github.event_name == 'push' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -104,6 +110,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Build versioned portable install bundles
+        env:
+          RELEASE_VERSION: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          version="${RELEASE_VERSION#v}"
+          python3 -m scripts.package_portable --version "$version" --output-dir dist/portable
+          python3 -m scripts.package_portable --verify "dist/portable/iptv-pilot-portable-${version}.tar.gz"
+
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -125,4 +140,4 @@ jobs:
             release_args+=(--prerelease --latest=false)
           fi
 
-          gh release create "$GITHUB_REF_NAME" "${release_args[@]}"
+          gh release create "$GITHUB_REF_NAME" "${release_args[@]}" dist/portable/*

@@ -1,0 +1,33 @@
+# Portable isolated Demo overlay (layered after docker-compose.demo.yml).
+# Pulls prebuilt GHCR images without requiring the full scripts/ source tree on host.
+
+services:
+  demo-streams:
+    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0}
+    pull_policy: missing
+    volumes: !reset []
+
+  demo-seed:
+    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0}
+    pull_policy: missing
+    volumes: !override
+      - demo-recordings:/data/recordings
+      - demo-watch-media:/data/watch-media
+
+  web:
+    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0}
+    pull_policy: missing
+    ports: !override
+      - "127.0.0.1:${WEB_PORT:-5191}:8080"
+
+  recorder:
+    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0}
+    pull_policy: missing
+
+  encoder:
+    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0}
+    pull_policy: missing
+
+  background:
+    image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0}
+    pull_policy: missing

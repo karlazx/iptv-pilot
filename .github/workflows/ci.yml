@@ -85,3 +85,11 @@ jobs:
           docker compose -f docker-compose.yml -f docker-compose.encoder-vaapi.yml config --quiet
           docker compose -f docker-compose.yml -f docker-compose.asr-intel.yml -f docker-compose.encoder-vaapi.yml -f docker-compose.live-analysis.yml config --quiet
           docker compose -f docker-compose.yml -f docker-compose.demo.yml config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.portable.yml config --quiet
+          COMPOSE_PROFILES=compact,ai docker compose -f docker-compose.yml -f docker-compose.portable.yml config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.demo.yml -f docker-compose.portable-demo.yml config --quiet
+      - name: Validate portable install bundle packaging
+        run: |
+          python3 -m scripts.package_portable --version 0.0.0-ci --output-dir /tmp/portable-ci
+          python3 -m scripts.package_portable --verify /tmp/portable-ci/iptv-pilot-portable-0.0.0-ci.tar.gz
+          python3 -m scripts.package_portable --verify /tmp/portable-ci/iptv-pilot-portable-0.0.0-ci.zip
