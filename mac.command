@@ -5,6 +5,14 @@ cd "$(dirname "$0")"
 export PATH="$HOME/.docker/bin:/Applications/Docker.app/Contents/Resources/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 umask 077
 
+# Inside a versioned portable bundle, delegate directly to prebuilt-image launcher.
+if [ -f ".portable-manifest.json" ] && [ -f "./iptv-pilot.sh" ]; then
+  if [ "$#" -eq 0 ]; then
+    exec bash ./iptv-pilot.sh start --open
+  fi
+  exec bash ./iptv-pilot.sh "$@"
+fi
+
 fail() { echo "$*" >&2; exit 1; }
 open_browser=false
 if [ "$#" -eq 0 ]; then open_browser=true; fi
