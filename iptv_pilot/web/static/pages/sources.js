@@ -1,5 +1,60 @@
 "use strict";
 
+const SOURCE_BATCH_I18N_KEYS = {
+  "iptv-api": "sourceBatch.iptvApi",
+  "IPTV-API 同步": "sourceBatch.iptvApi",
+  seed: "sourceBatch.iptvApi",
+  bridge: "sourceBatch.officialMulticastBridge",
+  "官方组播桥接": "sourceBatch.officialMulticastBridge",
+  "官方组播": "sourceBatch.officialMulticast",
+  "第三方": "sourceBatch.thirdParty",
+  import: "sourceBatch.m3uImport",
+  "M3U 导入": "sourceBatch.m3uImport",
+  "手动添加": "sourceBatch.manualAdd",
+  "legacy-m3u": "sourceBatch.legacyM3u",
+  "历史 M3U 源": "sourceBatch.legacyM3u",
+  migration: "sourceBatch.legacyM3u",
+  custom: "sourceBatch.custom",
+  "用户自定义": "sourceBatch.custom",
+};
+const UNNAMED_CATCHUP_BATCH_RAW = "手动/未命名回放源";
+
+function lookupSourceBatchKey(value) {
+  if (!value) return null;
+  const raw = String(value).trim();
+  if (!raw) return null;
+  if (Object.prototype.hasOwnProperty.call(SOURCE_BATCH_I18N_KEYS, raw)) {
+    return SOURCE_BATCH_I18N_KEYS[raw];
+  }
+  const lower = raw.toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(SOURCE_BATCH_I18N_KEYS, lower)) {
+    return SOURCE_BATCH_I18N_KEYS[lower];
+  }
+  return null;
+}
+
+function resolveSourceBatchLabelKey(batch) {
+  if (!batch) return null;
+  const rawKey = String(batch.key || "").trim();
+  const rawLabel = String(batch.label || "").trim();
+  const rawOrigin = String(batch.origin || "").trim();
+  if (rawKey) return lookupSourceBatchKey(rawKey);
+  if (rawLabel) return lookupSourceBatchKey(rawLabel);
+  return lookupSourceBatchKey(rawOrigin);
+}
+
+function formatSourceBatchLabel(batch) {
+  const key = resolveSourceBatchLabelKey(batch);
+  if (key) return t(key);
+  const label = String(batch?.label || "").trim();
+  const rawKey = String(batch?.key || "").trim();
+  return label || rawKey || t("sources.otherOrigin");
+}
+
+function formatCatchupBatchLabel(name) {
+  return name === UNNAMED_CATCHUP_BATCH_RAW ? t("sourceBatch.unnamedCatchup") : (name || "");
+}
+
 function sourceHost(url) {
   try { return new URL(url).host; } catch { return url || "—"; }
 }
@@ -48,7 +103,9 @@ async function renderSources() {
     for (const b of batches) {
       const opt = document.createElement("option");
       opt.value = b.key;
-      opt.textContent = `${b.label} (${b.source_count})`;
+      setI18nUpdater(opt, () => {
+        opt.textContent = `${formatSourceBatchLabel(b)} (${b.source_count})`;
+      });
       groupSelect.append(opt);
     }
   }
@@ -83,7 +140,10 @@ async function renderSources() {
       const tr = node.querySelector("tr");
       const isSelected = state.group === b.key;
       if (isSelected) tr.classList.add("batch-row-active");
-      setCol(node, "label", b.label);
+      const labelEl = $("[data-col='label']", node);
+      const batchLabelKey = resolveSourceBatchLabelKey(b);
+      if (batchLabelKey) setI18n(labelEl, batchLabelKey);
+      else labelEl.textContent = b.label || b.key || "";
       const metaEl = $("[data-col='meta']", node);
       if (b.latest_created_at) {
         setI18nUpdater(metaEl, () => {
@@ -118,6 +178,7 @@ async function renderSources() {
           actionButton("button small secondary", "sources.batchSetPreferred", {
             batchPreferred: b.key,
             batchLabel: b.label,
+            batchOrigin: b.origin || "",
             batchChannels: String(b.channel_count),
           }),
         );
@@ -128,6 +189,7 @@ async function renderSources() {
           batchToggle: b.key,
           batchEnable: nextEnable ? "true" : "false",
           batchLabel: b.label,
+          batchOrigin: b.origin || "",
         }),
       );
       if (b.deletable) {
@@ -135,6 +197,7 @@ async function renderSources() {
           actionButton("button small danger", "sources.batchDelete", {
             batchDelete: b.key,
             batchLabel: b.label,
+            batchOrigin: b.origin || "",
             batchCount: String(b.source_count),
           }),
         );
@@ -172,7 +235,7 @@ async function renderSources() {
         <th data-i18n="sources.cuCol.actions">${esc(t("sources.cuCol.actions"))}</th>
       </tr></thead>
       <tbody>${cuBatches.map(cb => `<tr>
-        <td><strong>${esc(cb.batch_name)}</strong></td>
+        <td>${cb.batch_name === UNNAMED_CATCHUP_BATCH_RAW ? i18nSpan("sourceBatch.unnamedCatchup", null, "strong") : `<strong>${esc(cb.batch_name)}</strong>`}</td>
         <td ${i18nAttrs("common.countChannelsFull", { count: cb.channel_count })}>${esc(t("common.countChannelsFull", { count: cb.channel_count }))}</td>
         <td ${i18nAttrs("sources.cuDaysMode", { days: cb.days, mode: cb.mode })}>${esc(t("sources.cuDaysMode", { days: cb.days, mode: cb.mode }))}</td>
         <td>${cb.expired_count > 0 ? i18nSpan("sources.cuExpiredCount", { count: cb.expired_count }, "span", "badge danger") : i18nSpan("common.ok", null, "span", "badge success")}</td>
@@ -187,10 +250,15 @@ async function renderSources() {
 
   const boundRows = (page.items || []).filter(row => row.channel_id);
   const unbound = (page.items || []).filter(row => !row.channel_id);
-  const activeBatchLabel = batches.find(b => b.key === state.group)?.label || state.group;
+  const activeBatch = batches.find(b => b.key === state.group) || (state.group ? { key: state.group, label: state.group } : null);
   const linesTitle = $("#source-lines-title");
-  if (state.group) setI18n(linesTitle, "sources.linesTitleBatch", { batch: activeBatchLabel });
-  else setI18n(linesTitle, "sources.linesTitle");
+  if (state.group) {
+    setI18nUpdater(linesTitle, () => {
+      linesTitle.textContent = t("sources.linesTitleBatch", { batch: formatSourceBatchLabel(activeBatch) });
+    });
+  } else {
+    setI18n(linesTitle, "sources.linesTitle");
+  }
   setI18n($("#source-count"), "sources.linesCount", { count: boundRows.length });
 
   const linesBody = $("#source-lines-body");
@@ -252,8 +320,13 @@ async function renderSources() {
       batchBtn.className = "badge badge-button";
       batchBtn.dataset.batchFilter = row.group?.key || "";
       setI18nAttr(batchBtn, "title", "sources.clickFilterBatch");
-      if (row.group?.label) batchBtn.textContent = row.group.label;
-      else setI18n(batchBtn, "sources.otherOrigin");
+      if (row.group && (row.group.key || row.group.label)) {
+        const rowBatchKey = resolveSourceBatchLabelKey(row.group);
+        if (rowBatchKey) setI18n(batchBtn, rowBatchKey);
+        else batchBtn.textContent = row.group.label || row.group.key;
+      } else {
+        setI18n(batchBtn, "sources.otherOrigin");
+      }
       batchCell.append(batchBtn);
 
       const chCell = setCol(node, "channel", "");
@@ -357,7 +430,7 @@ async function renderSources() {
     const prefBtn = event.target.closest("[data-batch-preferred]");
     if (prefBtn) {
       const key = prefBtn.dataset.batchPreferred;
-      const label = prefBtn.dataset.batchLabel || key;
+      const label = formatSourceBatchLabel({ key, label: prefBtn.dataset.batchLabel, origin: prefBtn.dataset.batchOrigin });
       const count = prefBtn.dataset.batchChannels || "";
       if (!confirm(t("sources.confirmBatchPreferred", { label, count }))) return;
       try {
@@ -371,7 +444,7 @@ async function renderSources() {
     const toggleBtn = event.target.closest("[data-batch-toggle]");
     if (toggleBtn) {
       const key = toggleBtn.dataset.batchToggle;
-      const label = toggleBtn.dataset.batchLabel || key;
+      const label = formatSourceBatchLabel({ key, label: toggleBtn.dataset.batchLabel, origin: toggleBtn.dataset.batchOrigin });
       const enable = toggleBtn.dataset.batchEnable === "true";
       const action = t(enable ? "sources.batchEnable" : "sources.batchDisable");
       if (!confirm(t("sources.confirmBatchToggle", { action, label }))) return;
@@ -385,7 +458,7 @@ async function renderSources() {
     const delBtn = event.target.closest("[data-batch-delete]");
     if (delBtn) {
       const key = delBtn.dataset.batchDelete;
-      const label = delBtn.dataset.batchLabel || key;
+      const label = formatSourceBatchLabel({ key, label: delBtn.dataset.batchLabel, origin: delBtn.dataset.batchOrigin });
       const count = delBtn.dataset.batchCount || "";
       if (!confirm(t("sources.confirmBatchDelete", { label, count }))) return;
       try {
@@ -405,8 +478,9 @@ async function renderSources() {
     const cuClear = event.target.closest("[data-cu-clear]");
     if (cuClear) {
       const bname = cuClear.dataset.cuClear;
+      const displayName = formatCatchupBatchLabel(bname);
       const count = cuClear.dataset.cuCount || "";
-      if (!confirm(t("sources.confirmClearCatchup", { name: bname, count }))) return;
+      if (!confirm(t("sources.confirmClearCatchup", { name: displayName, count }))) return;
       try {
         const res = await api("/api/sources/catchup/clear", { method: "POST", body: { batch_name: bname } });
         toast(t("sources.clearedCatchupToast", { count: res.cleared || 0 }));

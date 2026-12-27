@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from bson import ObjectId
@@ -20,8 +21,17 @@ from iptv_pilot.watch.rules import Rule
 DEFAULT_URI = "mongodb://127.0.0.1:27017/?replicaSet=rs0"
 
 
-def _utc(hour: int = 12, minute: int = 0, second: int = 0, *, day: int = 17) -> datetime:
-    return datetime(2026, 12, day, hour, minute, second, tzinfo=UTC)
+_BASE_DATE = datetime.now(UTC).date()
+
+
+def _utc(hour: int = 12, minute: int = 0, second: int = 0, *, day_offset: int = 0) -> datetime:
+    base = _BASE_DATE + timedelta(days=day_offset)
+    return datetime(base.year, base.month, base.day, hour, minute, second, tzinfo=UTC)
+
+
+def _local_day(moment: datetime | None = None, tz_name: str = "Asia/Shanghai") -> str:
+    target = moment if moment is not None else _utc(12, 0, 0)
+    return target.astimezone(ZoneInfo(tz_name)).date().isoformat()
 
 
 @pytest.fixture
@@ -80,8 +90,16 @@ class CapturingMailProvider:
         return True
 
 
-def _quota_count(db, rule_id: ObjectId, day: str = "2026-12-17") -> int:
-    doc = db.watch_delivery_days.find_one({"_id": f"{rule_id}:{day}"})
+def _quota_count(
+    db,
+    rule_id: ObjectId,
+    day: str | None = None,
+    *,
+    moment: datetime | None = None,
+    tz_name: str = "Asia/Shanghai",
+) -> int:
+    resolved_day = day if day is not None else _local_day(moment, tz_name)
+    doc = db.watch_delivery_days.find_one({"_id": f"{rule_id}:{resolved_day}"})
     return int((doc or {}).get("count", 0))
 
 
