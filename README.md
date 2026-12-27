@@ -157,6 +157,8 @@ Open `http://localhost:5190` — preloaded with royalty-free synthetic test stre
 
 ### Deploy with Official Prebuilt Images (Recommended)
 
+> **Portable Install (No Git / No `.env` / No Build)**: Prefer a single-command or double-click versioned archive for Linux x86-64 and Apple Silicon? See the [Portable Install Guide](docs/portable-install.en.md) ([简体中文](docs/portable-install.md)).
+
 ```bash
 git clone https://github.com/karlazx/iptv-pilot.git
 cd iptv-pilot

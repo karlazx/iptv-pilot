@@ -157,6 +157,8 @@ docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d
 
 ### 拉取官方预构建镜像部署（推荐）
 
+> **极简安装包（无需 Git / 手填 `.env` / 本地编译）**：面向 Linux x86-64 与 Apple Silicon 的版本化双击/单命令安装包，详见 [极简安装指南](docs/portable-install.md)（[English](docs/portable-install.en.md)）。
+
 ```bash
 git clone https://github.com/karlazx/iptv-pilot.git
 cd iptv-pilot
