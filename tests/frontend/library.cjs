@@ -14,10 +14,14 @@ const wait = async predicate => {
     {url:base+'/#/recordings',runScripts:'outside-only',pretendToBeVisual:true});
   const w=dom.window, requests=[];
   try {
+    w.localStorage.setItem('iptv_pilot_locale','zh-CN');
     w.fetch=(url,options)=>{requests.push({url:String(url),options});return fetch(new URL(url,base),options);};
     const timer=w.setTimeout.bind(w);
     w.setTimeout=(fn,ms,...args)=>timer(fn,ms===10000?50:ms,...args);
     const ctx = dom.getInternalVMContext();
+    for (const rel of ['locales/zh-CN.js','locales/en.js','i18n.js']) {
+      vm.runInContext(fs.readFileSync(`iptv_pilot/web/static/${rel}`,'utf8'), ctx);
+    }
     const pageScripts = ['watch','status','epg','subscriptions','recordings','summaries','bookmarks','channels','sources','system'];
     for (const name of pageScripts) {
       vm.runInContext(fs.readFileSync(`iptv_pilot/web/static/pages/${name}.js`,'utf8'), ctx);
