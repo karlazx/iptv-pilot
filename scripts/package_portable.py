@@ -40,13 +40,14 @@ No Git, no manual `.env`, and no local Docker build required.
 ## Quick Start
 - **macOS**: double-click `mac.command` (or run `./iptv-pilot.sh start --open`)
 - **Linux**: `./iptv-pilot.sh start`
-- **Isolated Demo**: `./iptv-pilot.sh demo start` (http://127.0.0.1:5191/)
-- **Preflight**: `./iptv-pilot.sh preflight`
-- **Optional Smart/AI mode**: `./iptv-pilot.sh enable-smart`
-- **Status / Redacted Diagnostics / Stop**: `./iptv-pilot.sh status | diagnose | stop`
-- **Backup / Upgrade / Rollback**: `./iptv-pilot.sh backup | upgrade <ver> | rollback`
+- **Isolated Demo**: `./iptv-pilot.sh demo start` (http://127.0.0.1:5191/, `compact` profile with `background`)
+- **Preflight**: `./iptv-pilot.sh [--lang zh|en] preflight`
+- **Optional Smart/AI mode**: `./iptv-pilot.sh enable-smart` (switches config only after pull/model download succeed)
+- **Status / Allowlist Diagnostics / Stop**: `./iptv-pilot.sh status | diagnose [--lang zh|en] | stop`
+- **Backup / Upgrade / Rollback**: `./iptv-pilot.sh backup | upgrade <ver> [--confirm-downgrade] | rollback [snap]`
 
 Web UI binds to `127.0.0.1` by default; MongoDB is never published to the host.
+Rollback never runs `--drop` or guesses `latest`; it verifies only the snapshot-bound archive inside the `backup` container (`--dryRun`).
 """
 
 QUICKSTART_ZH = """# IPTVPilot 极简安装包 v{version}
@@ -60,13 +61,14 @@ QUICKSTART_ZH = """# IPTVPilot 极简安装包 v{version}
 ## 快速开始
 - **macOS**：双击 `mac.command`（或执行 `./iptv-pilot.sh start --open`）
 - **Linux**：执行 `./iptv-pilot.sh start`
-- **隔离体验版（Demo）**：`./iptv-pilot.sh demo start`（http://127.0.0.1:5191/）
-- **环境预检**：`./iptv-pilot.sh preflight`
-- **按需升级智能版（SenseVoice CPU）**：`./iptv-pilot.sh enable-smart`
-- **状态 / 脱敏诊断 / 保留数据停机**：`./iptv-pilot.sh status | diagnose | stop`
-- **备份 / 升级 / 回退**：`./iptv-pilot.sh backup | upgrade <版本> | rollback`
+- **隔离体验版（Demo）**：`./iptv-pilot.sh demo start`（http://127.0.0.1:5191/，`compact` 模式含 `background` 调度）
+- **环境预检**：`./iptv-pilot.sh [--lang zh|en] preflight`
+- **按需升级智能版（SenseVoice CPU）**：`./iptv-pilot.sh enable-smart`（拉取与模型下载成功后再切换正式配置）
+- **状态 / 白名单脱敏诊断 / 保留数据停机**：`./iptv-pilot.sh status | diagnose [--lang zh|en] | stop`
+- **备份 / 升级 / 回退**：`./iptv-pilot.sh backup | upgrade <版本> [--confirm-downgrade] | rollback [快照名]`
 
 管理台默认仅监听 `127.0.0.1`，数据库不对外暴露端口。
+回退绝不执行 `--drop` 或猜测 `latest` 归档，仅核对快照绑定归档（在 `backup` 容器内 `--dryRun`）。
 """
 
 
