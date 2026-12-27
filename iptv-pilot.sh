@@ -229,9 +229,18 @@ fi
 data_root="${IPTV_DATA_DIR:-$ROOT_DIR/data/portable}"
 
 # Do not inherit unrelated host/NAS overrides into portable runtime.
-unset COMPOSE_PROFILES MONGODB_URI MONGODB_DATABASE IPTV_DB_USER IPTV_DB_PASSWORD
-unset IPTV_PILOT_IMAGE IPTV_PILOT_AI_IMAGE APP_TAG IPTV_PILOT_AI_TAG WEB_PORT
-unset ASR_TAG WEB_TAG BACKGROUND_TAG RECORDER_TAG ENCODER_TAG
+unset COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_FILE
+# Compose gives exported shell variables precedence over --env-file.
+managed_keys="$(awk '
+  { while (match($0, /[$][{][A-Z][A-Z0-9_]*/)) {
+      print substr($0, RSTART+2, RLENGTH-2)
+      $0 = substr($0, RSTART+RLENGTH)
+  } }
+' docker-compose.yml docker-compose.portable.yml docker-compose.demo.yml docker-compose.portable-demo.yml)"
+for key in $managed_keys; do
+  case "$key" in IPTV_DATA_DIR|DOCKER_*) continue ;; esac
+  unset "$key"
+done
 
 history_dir="$ROOT_DIR/.portable-history"
 
@@ -776,16 +785,33 @@ stop_asr_if_present() {
 # Check active/queued/imminent recordings via MongoDB fallback when Web API is unavailable.
 check_recordings_via_mongo() {
   local target_env="$1" mongo_id counts r q im
-  mongo_id="$(compose_with_env "$target_env" ps -q --status running mongodb 2>/dev/null || printf '')"
-  if [ -z "$mongo_id" ]; then
-    return 2
-  fi
-  counts="$(compose_with_env "$target_env" exec -T mongodb sh -c 'mongosh --quiet "$MONGODB_URI" --eval "const n=new Date(),s=new Date(n.getTime()+300000);print(db.recordings.countDocuments({status:\"recording\"})+\" \"+db.recordings.countDocuments({status:\"queued\",capture_mode:{\$ne:\"catchup\"},scheduled_start:{\$lte:n}})+\" \"+db.recordings.countDocuments({status:\"queued\",capture_mode:{\$ne:\"catchup\"},scheduled_start:{\$lte:s},scheduled_end:{\$gte:n}}));"' 2>/dev/null || printf '')"
-  if ! printf '%s' "$counts" | awk 'NF==3 && $1~/^[0-9]+$/ && $2~/^[0-9]+$/ && $3~/^[0-9]+$/ { exit 0 } { exit 1 }'; then
-    return 2
-  fi
+  mongo_id="$(compose_with_env "$target_env" ps -q --status running mongodb 2>/dev/null)" || return 2
+  [ -n "$mongo_id" ] || return 2
+  local database uri
+  uri="$(env_get "$target_env" MONGODB_URI)"
+  case "$uri" in
+    mongodb://*@mongodb:27017/*|mongodb://mongodb:27017/*) ;;
+    *) return 2 ;;
+  esac
+  database="$(env_get "$target_env" MONGODB_DATABASE iptv_pilot)"
+  case "$database" in *[!a-zA-Z0-9_-]*|'') return 2 ;; esac
+  # Query the local replica set directly. The server has no application URI.
+  # Validate the stream before command substitution strips trailing newlines.
+  counts="$(compose_with_env "$target_env" exec -T mongodb mongosh --quiet --norc "$database" --eval '
+    if (!db.hello().isWritablePrimary || !db.getCollectionNames().includes("recordings")) quit(2);
+    const n = new Date(), soon = new Date(n.getTime()+300000);
+    const queued = {status:"queued", capture_mode:{$ne:"catchup"}};
+    print([
+      db.recordings.countDocuments({status:"recording"}),
+      db.recordings.countDocuments({...queued, scheduled_start:{$lte:n}}),
+      db.recordings.countDocuments({...queued, scheduled_start:{$lte:soon}, scheduled_end:{$gte:n}})
+    ].join(" "));
+  ' 2>/dev/null | awk '
+    /^[0-9]+ [0-9]+ [0-9]+$/ { valid++; print }
+    END { if (NR != 1 || valid != 1) exit 1 }
+  ')" || return 2
   read -r r q im <<< "$counts"
-  if [ "$r" -gt 0 ] || [ "$q" -gt 0 ] || [ "$im" -gt 0 ]; then
+  if [ "$counts" != "0 0 0" ]; then
     fail "$(t_msg "检测到在途或即将开始的录制（录制中=$r, 已到点排队=$q, 5分钟内=$im），已阻止升级/回退。请等待录制结束后重试。" "Active or imminent recordings detected (running=$r, queued=$q, imminent=$im); upgrade/rollback blocked. Wait until recordings finish and retry.")"
   fi
   return 0
@@ -811,17 +837,18 @@ guard_no_active_recordings() {
     local_port="$(env_get "$target_env" WEB_PORT "$default_port")"
     web_token="$(env_get "$target_env" WEB_API_TOKEN "")"
     if [ -n "$web_token" ]; then
-      body="$(curl --noproxy '*' --fail --silent --show-error -H "Authorization: Bearer $web_token" "http://127.0.0.1:${local_port}/api/system/status" 2>/dev/null || printf '')"
+      body="$(printf 'Authorization: Bearer %s\n' "$web_token" | curl --noproxy '*' --fail --silent --show-error -H @- "http://127.0.0.1:${local_port}/api/system/status" 2>/dev/null)" || body=""
     else
-      body="$(curl --noproxy '*' --fail --silent --show-error "http://127.0.0.1:${local_port}/api/system/status" 2>/dev/null || printf '')"
+      body="$(curl --noproxy '*' --fail --silent --show-error "http://127.0.0.1:${local_port}/api/system/status" 2>/dev/null)" || body=""
     fi
     if [ -n "$body" ]; then
       parsed="$(printf '%s' "$body" | awk '
         function get_num(text, key,    pat, s) {
-          pat = "\"" key "\"[ \t]*:[ \t]*[0-9]+"
+          pat = "\"" key "\"[ \t]*:[ \t]*[0-9]+[ \t]*[,}]"
           if (match(text, pat)) {
             s = substr(text, RSTART, RLENGTH)
             sub(/^[^:]*:[ \t]*/, "", s)
+            sub(/[ \t]*[,}]$/, "", s)
             return s
           }
           return ""
@@ -831,16 +858,14 @@ guard_no_active_recordings() {
           r = get_num(buf, "recordings_running")
           q = get_num(buf, "recordings_queued")
           im = get_num(buf, "recordings_imminent")
-          if (r != "") {
-            if (q == "") q = "0"
-            if (im == "") im = "0"
+          if (r != "" && q != "" && im != "") {
             print r " " q " " im
           }
         }
       ')"
       if [ -n "$parsed" ]; then
         read -r r q im <<< "$parsed"
-        if [ "$r" -gt 0 ] || [ "$q" -gt 0 ] || [ "$im" -gt 0 ]; then
+        if [ "$parsed" != "0 0 0" ]; then
           fail "$(t_msg "检测到在途或即将开始的录制（录制中=$r, 已到点排队=$q, 5分钟内=$im），已阻止升级/回退。请等待录制结束后重试。" "Active or imminent recordings detected (running=$r, queued=$q, imminent=$im); upgrade/rollback blocked. Wait until recordings finish and retry.")"
         fi
         return 0
@@ -958,9 +983,10 @@ snapshot_state() {
   local stamp
   stamp="$(date -u +%Y%m%dT%H%M%SZ)-${tag}"
   local snap_dir="$history_dir/$stamp"
-  mkdir -p "$snap_dir"
+  mkdir -p "$history_dir"
+  mkdir "$snap_dir" || return 1
   if [ -f "$envfile" ]; then
-    cp "$envfile" "$snap_dir/env.local"
+    cp "$envfile" "$snap_dir/env.local" || return 1
     chmod 600 "$snap_dir/env.local" 2>/dev/null || true
     cat > "$snap_dir/snapshot.meta" <<EOF
 APP_TAG=$(env_get "$envfile" APP_TAG "$BUNDLE_APP_TAG")
@@ -1256,6 +1282,63 @@ run_preflight() {
   return 0
 }
 
+# A mode change or rollback must never relocate storage or initialize a mount.
+check_transition_storage() {
+  local envfile="$1"
+  awk -v root="$data_root" '
+    BEGIN {
+      paths["IPTV_DATA_DIR"]=root
+      paths["M3U_DATA_PATH"]=root "/m3u"
+      paths["RECORDINGS_PATH"]=root "/recordings"
+      paths["LIVE_AUDIO_PATH"]=root "/live-audio"
+      paths["MEDIA_CACHE_PATH"]=root "/media-cache"
+      paths["MODELS_PATH"]=root "/models"
+      paths["BACKUP_PATH"]=root "/backup"
+      paths["STORAGE_INIT"]="1"
+    }
+    {
+      key=substr($0,1,index($0,"=")-1)
+      if (key in paths) {
+        if ($0 != key "=" paths[key]) invalid=1
+        seen[key]++
+      }
+    }
+    END { for (key in paths) if (invalid || seen[key]!=1) exit 1 }
+  ' "$envfile" && [ -n "$(env_get "$envfile" STORAGE_MARKER_ID)" ] &&
+    validate_storage_path || fail "$(t_msg "存储路径或挂载标记无效。" "Invalid storage paths or mount marker.")"
+}
+
+activate_staged_env() {
+  local previous port
+  check_transition_storage "$envfile"
+  check_transition_storage "$staged_env"
+  compose_with_env "$staged_env" config --quiet
+  verify_active_images_platform "$staged_env"
+  guard_no_active_recordings "$envfile"
+  if [ -n "${1:-}" ]; then
+    snap="$(snapshot_state "$1")"
+  fi
+  previous="$history_dir/$snap/env.local"
+  if ! has_profile "$(env_get "$staged_env" COMPOSE_PROFILES)" ai; then
+    stop_asr_if_present
+  fi
+  mv "$staged_env" "$envfile"
+  trap - EXIT
+  port="$(env_get "$envfile" WEB_PORT "$default_port")"
+  if ! compose up -d --no-build --wait --wait-timeout 180 || ! health_check "$port"; then
+    cp "$previous" "$staged_env"
+    mv "$staged_env" "$envfile"
+    check_transition_storage "$envfile"
+    if ! has_profile "$(env_get "$previous" COMPOSE_PROFILES)" ai; then
+      stop_asr_if_present
+    fi
+    if ! compose up -d --no-build --wait --wait-timeout 180; then
+      fail "$(t_msg "已恢复配置，服务恢复失败，请检查快照 $snap。" "Config restored but service recovery failed. Inspect snapshot $snap.")"
+    fi
+    fail "$(t_msg "启动或健康检查失败，已恢复配置 $snap。" "Startup or health check failed. Previous config restored from $snap.")"
+  fi
+}
+
 ensure_data_dirs() {
   [ "$mode" = "demo" ] && return 0
   validate_storage_path 0 || fail "$(t_msg "存储路径校验失败，已中止创建目录。" "Storage path validation failed; aborting directory setup.")"
@@ -1462,13 +1545,17 @@ case "$action" in
   enable-smart)
     [ "$mode" != "demo" ] || fail "$(t_msg "隔离 Demo 环境不支持启用 smart 模式。" "Cannot enable smart mode on isolated demo environment.")"
     mode="smart"
+    if [ "$(env_get "$envfile" STORAGE_INIT)" = 1 ]; then
+      check_transition_storage "$envfile"
+    fi
+    guard_no_active_recordings "$envfile"
     if [ "$skip_preflight" != "true" ]; then
       run_preflight
     fi
     init_env_if_missing
     ensure_data_dirs
+    check_transition_storage "$envfile"
     snap="$(snapshot_state before-smart)"
-    snap_env="$history_dir/$snap/env.local"
     staged_env="${envfile}.staging.$$"
     cp "$envfile" "$staged_env"
     chmod 600 "$staged_env" 2>/dev/null || true
@@ -1498,30 +1585,21 @@ case "$action" in
       fail "$(t_msg "SenseVoice 模型下载失败，正式配置仍保持 lite 未被修改。请检查网络/代理后重试。" "SenseVoice model download failed; live config remains unchanged in lite mode. Check network/proxy and retry.")"
     fi
 
-    mv "$staged_env" "$envfile"
-    chmod 600 "$envfile" 2>/dev/null || true
-    trap - EXIT
-
-    local_port="$(env_get "$envfile" WEB_PORT "$default_port")"
-    if ! compose up -d --no-build --wait --wait-timeout 180 || ! health_check "$local_port"; then
-      cp "$snap_env" "$envfile"
-      chmod 600 "$envfile" 2>/dev/null || true
-      (stop_asr_if_present) || printf 'WARN: %s\n' "$(t_msg "回滚期间停止 asr 失败，请手动排查。" "Failed to stop asr during rollback; inspect manually.")" >&2
-      compose up -d --no-build --wait --wait-timeout 180 || true
-      fail "$(t_msg "启动 smart 模式或健康检查失败，已自动恢复快照 $snap 配置。" "Smart mode startup or health check failed; live config restored from snapshot $snap.")"
-    fi
+    activate_staged_env
     info "$(t_msg "已升级为 smart 模式（回退快照: $snap）。" "Upgraded to smart mode (snapshot: $snap).")"
     ;;
 
   disable-smart)
     [ "$mode" != "demo" ] || fail "$(t_msg "隔离 Demo 环境不支持 disable-smart。" "Cannot disable smart mode on isolated demo environment.")"
     [ -f "$envfile" ] || fail "$(t_msg "未找到配置文件: $envfile" "Env file not found: $envfile")"
-    stop_asr_if_present
-    snap="$(snapshot_state before-lite)"
-    env_set "$envfile" COMPOSE_PROFILES "compact"
-    env_set "$envfile" ASR_BACKEND "mock"
-    env_set "$envfile" WATCH_ENABLED "0"
-    compose up -d --no-build --wait --wait-timeout 180
+    check_transition_storage "$envfile"
+    staged_env="${envfile}.staging.$$"
+    trap 'rm -f "$staged_env"' EXIT
+    cp "$envfile" "$staged_env"
+    env_set "$staged_env" COMPOSE_PROFILES "compact"
+    env_set "$staged_env" ASR_BACKEND "mock"
+    env_set "$staged_env" WATCH_ENABLED "0"
+    activate_staged_env before-lite
     info "$(t_msg "已切回 lite 模式且确认 asr 已停止；数据已保留（快照: $snap）。" "Reverted to lite mode with asr confirmed stopped; data preserved (snapshot: $snap).")"
     ;;
 
@@ -1549,7 +1627,6 @@ case "$action" in
     fi
     ensure_data_dirs
     snap="$(snapshot_state "pre-${target_ver}")"
-    snap_env="$history_dir/$snap/env.local"
     if [ "$skip_backup" != "true" ]; then
       run_backup_for_snapshot "$history_dir/$snap"
     else
@@ -1589,19 +1666,7 @@ case "$action" in
       fail "$(t_msg "目标版本 $target_ver 镜像平台校验失败，正式配置未被修改（快照: $snap）。" "Image platform verification failed for $target_ver; live config remains unchanged (snapshot: $snap).")"
     fi
 
-    mv "$staged_env" "$envfile"
-    chmod 600 "$envfile" 2>/dev/null || true
-    trap - EXIT
-
-    local_port="$(env_get "$envfile" WEB_PORT "$default_port")"
-    if ! compose up -d --no-build --wait --wait-timeout 180 || ! health_check "$local_port"; then
-      cp "$snap_env" "$envfile"
-      chmod 600 "$envfile" 2>/dev/null || true
-      if ! compose up -d --no-build --wait --wait-timeout 180; then
-        fail "$(t_msg "升级 $target_ver 健康检查失败，且自动恢复旧版本失败；请检查状态并使用快照 $snap 手动排查。" "Upgrade to $target_ver failed health check and automatic recovery failed; inspect status with snapshot $snap.")"
-      fi
-      fail "$(t_msg "升级 $target_ver 健康检查失败，已恢复旧配置（快照: $snap）。" "Upgrade to $target_ver failed health check; previous config restored (snapshot: $snap).")"
-    fi
+    activate_staged_env
     info "$(t_msg "已升级至版本 $target_ver（回退快照: $snap）。" "Upgraded to version $target_ver (rollback snapshot: $snap).")"
     ;;
 
@@ -1612,33 +1677,21 @@ case "$action" in
       [ -f "$history_dir/latest" ] || fail "$(t_msg "未在 $history_dir 找到任何回退快照。" "No rollback snapshot found in $history_dir.")"
       target_snap="$(tr -d '[:space:]' < "$history_dir/latest")"
     fi
+    case "$target_snap" in ""|*[!a-zA-Z0-9._-]*|.|..) fail "Invalid snapshot ID" ;; esac
     snap_dir="$history_dir/$target_snap"
     snap_env="$snap_dir/env.local"
-    [ -f "$snap_env" ] || fail "$(t_msg "未找到快照: $target_snap" "Snapshot not found: $target_snap")"
+    [ ! -L "$snap_dir" ] && [ ! -L "$snap_env" ] && [ -f "$snap_env" ] || fail "$(t_msg "未找到快照: $target_snap" "Snapshot not found: $target_snap")"
 
-    if [ -f "$envfile" ]; then
-      guard_no_active_recordings "$envfile"
-    fi
+    check_transition_storage "$envfile"
+    check_transition_storage "$snap_env"
     target_app_tag="$(env_get "$snap_env" APP_TAG "$BUNDLE_APP_TAG")"
     target_mongo_tag="$(env_get "$snap_env" MONGODB_SERVER_TAG "$BUNDLE_MONGODB_TAG")"
-    target_profiles="$(env_get "$snap_env" COMPOSE_PROFILES "compact")"
-    if [ -f "$envfile" ]; then
-      guard_downgrade_compatibility "$envfile" "$target_app_tag" "$target_mongo_tag" "$target_snap"
-    fi
-
-    # Stop asr before switching config back to lite, never swallowing failures.
-    if ! has_profile "$target_profiles" "ai"; then
-      if [ -f "$envfile" ]; then
-        stop_asr_if_present
-      fi
-    fi
-
-    cp "$snap_env" "$envfile"
-    chmod 600 "$envfile" 2>/dev/null || true
-    verify_active_images_platform "$envfile"
-    compose up -d --no-build --wait --wait-timeout 180
-    local_port="$(env_get "$envfile" WEB_PORT "$default_port")"
-    health_check "$local_port"
+    guard_downgrade_compatibility "$envfile" "$target_app_tag" "$target_mongo_tag" "$target_snap"
+    staged_env="${envfile}.staging.$$"
+    trap 'rm -f "$staged_env"' EXIT
+    cp "$snap_env" "$staged_env"
+    chmod 600 "$staged_env"
+    activate_staged_env before-rollback
     info "$(t_msg "已回退到快照 $target_snap (APP_TAG=$target_app_tag)。" "Rolled back to snapshot $target_snap (APP_TAG=$target_app_tag).")"
     info "$(t_msg "数据库未被自动修改或清空。" "Database was NOT modified or dropped automatically.")"
 
