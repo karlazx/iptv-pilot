@@ -1,10 +1,10 @@
 "use strict";
 
-function markBadge(text, tone, title) {
+function markBadge(key, params, tone, tipKey, tipParams) {
   const badge = document.createElement("span");
   badge.className = `badge ${tone}`.trim();
-  badge.textContent = text;
-  if (title) badge.title = title;
+  setI18n(badge, key, params);
+  if (tipKey) setI18nAttr(badge, "title", tipKey, tipParams);
   return badge;
 }
 
@@ -25,9 +25,10 @@ async function renderRecordings() {
     const filter = listState("recordings").status;
     const rows = recordings.filter(row => !filter || row.status === filter);
     const running = recordings.filter(row => row.status === "recording").length;
-    $("#recording-count").textContent = `${rows.length} 条`;
+    setI18n($("#recording-count"), "common.countItems", { count: rows.length });
     const liveBadge = $("#recording-live");
-    liveBadge.textContent = running ? `录制中 ${running}` : "";
+    if (running) setI18n(liveBadge, "recordings.liveCount", { count: running });
+    else { liveBadge.removeAttribute("data-i18n"); liveBadge.textContent = ""; }
     liveBadge.style.display = running ? "" : "none";
     const body = $("#recording-body");
     body.replaceChildren();
@@ -37,7 +38,7 @@ async function renderRecordings() {
       cell.colSpan = 5;
       holder.append(cell);
       body.append(holder);
-      showEmpty(cell, "暂无记录", "当前筛选条件下没有录制。");
+      showEmpty(cell, "recordings.emptyTitle", "recordings.emptyDetail", true);
       return;
     }
     for (const row of rows) {
@@ -45,16 +46,20 @@ async function renderRecordings() {
       const playable = Boolean(row.file_path) && !["queued", "recording", "failed"].includes(row.status);
       const node = cloneTemplate(view, "recording-row");
       setCol(node, "title", row.program_title);
-      setCol(node, "meta", `${row.channel_id}${row.capture_mode === "catchup" ? " · 回放极速采集" : ""}${row.manual ? " · 手工" : ""}${row.epg_time_suspect ? " · EPG时间存疑" : ""}`);
-      setCol(node, "time", formatDateTime(row.start_time));
+      const metaEl = $("[data-col='meta']", node);
+      setI18nUpdater(metaEl, () => {
+        metaEl.textContent = `${row.channel_id}${row.capture_mode === "catchup" ? t("recordings.metaCatchup") : ""}${row.manual ? t("recordings.metaManual") : ""}${row.epg_time_suspect ? t("recordings.metaEpgSuspect") : ""}`;
+      });
+      setDateNode($("[data-col='time']", node), row.start_time);
       const status = $("[data-col='status']", node);
       if (row.capture_mode === "catchup") {
         const stats = row.catchup_stats;
         const prog = row.catchup_progress;
-        const tip = stats
-          ? `回放采集完成：${stats.segments_ok}/${stats.segments_total} 片 · ${stats.speed_mbps} MB/s · ${stats.realtime_x}x`
-          : (prog ? `回放下载进度：${prog.downloaded_segments}/${prog.total_segments} 片` : "回放极速采集模式");
-        status.append(markBadge("回放", "info", tip), " ");
+        const tipKey = stats ? "recordings.tipCatchupDone" : (prog ? "recordings.tipCatchupProgress" : "recordings.tipCatchupMode");
+        const tipParams = stats
+          ? { ok: stats.segments_ok, total: stats.segments_total, speed: stats.speed_mbps, ratio: stats.realtime_x }
+          : (prog ? { done: prog.downloaded_segments, total: prog.total_segments } : null);
+        status.append(markBadge("recordings.badgeCatchup", null, "info", tipKey, tipParams), " ");
       }
       if (row.partial) {
         const partsCount = Number(row.parts_count || (Array.isArray(row.recording_parts) ? row.recording_parts.length : 0));
@@ -68,21 +73,35 @@ async function renderRecordings() {
           && covRatio >= 0.95
           && (missSec == null || missSec <= 60)
         );
-        const reasons = [];
-        if (headMiss > 5) reasons.push(`开录晚约 ${headMiss} 秒`);
-        if (partsCount > 1) reasons.push(`中途断流分段（共 ${partsCount} 段）`);
-        else if (row.capture_state === "partial" && !reasons.length) reasons.push("中途断流，仅保留部分片段");
-        if (covRatio != null) reasons.push(`内容覆盖约 ${Math.round(covRatio * 100)}%`);
-        if (missSec != null && missSec > 0) reasons.push(`估算缺口 ${Math.round(missSec)} 秒`);
-        const label = minorSplit ? "有切段" : "不完整";
+        const labelKey = minorSplit ? "recordings.labelSplit" : "recordings.labelPartial";
         const tone = minorSplit ? "warning" : "danger";
-        const tip = reasons.length ? `录制${label}：${reasons.join("；")}，请查看详情` : `录制${label}，请查看详情`;
-        status.append(markBadge(label, tone, tip), " ");
+        const b = markBadge(labelKey, null, tone);
+        setI18nUpdater(b, () => {
+          const reasons = [];
+          if (headMiss > 5) reasons.push(t("recordings.reasonLateHead", { sec: headMiss }));
+          if (partsCount > 1) reasons.push(t("recordings.reasonSplitParts", { count: partsCount }));
+          else if (row.capture_state === "partial" && !reasons.length) reasons.push(t("recordings.reasonPartialGeneric"));
+          if (covRatio != null) reasons.push(t("recordings.reasonCoverage", { pct: Math.round(covRatio * 100) }));
+          if (missSec != null && missSec > 0) reasons.push(t("recordings.reasonGap", { sec: Math.round(missSec) }));
+          const label = t(labelKey);
+          b.title = reasons.length
+            ? t("recordings.tipPartialReasons", { label, reasons: reasons.join("; ") })
+            : t("recordings.tipPartialPlain", { label });
+        });
+        status.append(b, " ");
       }
-      if (row.media_state === "purged") status.append(markBadge("视频已回收", "warning", "本地视频已按保留策略回收，转写与摘要永久保留；7 天内可在线回放"), " ");
-      if (row.encode_status === "done") status.append(markBadge("已压缩", "success", `${formatBytes(row.original_size_bytes)} → ${formatBytes(row.encoded_size_bytes)}`), " ");
-      else if (row.encode_status === "failed") status.append(markBadge("压缩失败", "danger", "转码失败，仍保留原始 TS"), " ");
-      else if (row.encode_status === "encoding") status.append(markBadge("转码中", ""), " ");
+      if (row.media_state === "purged") {
+        status.append(markBadge("recordings.badgePurged", null, "warning", "recordings.tipPurged"), " ");
+      }
+      if (row.encode_status === "done") {
+        const b = markBadge("recordings.badgeEncoded", null, "success");
+        b.title = `${formatBytes(row.original_size_bytes)} → ${formatBytes(row.encoded_size_bytes)}`;
+        status.append(b, " ");
+      } else if (row.encode_status === "failed") {
+        status.append(markBadge("recordings.badgeEncodeFailed", null, "danger", "recordings.tipEncodeFailed"), " ");
+      } else if (row.encode_status === "encoding") {
+        status.append(markBadge("recordings.badgeEncoding", null, ""), " ");
+      }
       status.append(badgeNode(row.status));
       setCol(node, "size", formatBytes(row.size_bytes));
       const watch = $("[data-watch-channel]", node);
@@ -138,14 +157,16 @@ async function renderRecordings() {
   });
   if (deepPlay) {
     const row = recordings.find(item => item._id === deepPlay);
-    openPlayer(deepPlay, row?.program_title || "录像", deepT);
+    openPlayer(deepPlay, row?.program_title || t("recordings.defaultTitle"), deepT);
   }
 }
 
 function badgeNode(status) {
-  const [label, tone] = statusMeta[status] || [status || "未知", ""];
+  const meta = statusMeta[status];
   const node = document.createElement("span");
-  node.className = `badge ${tone}`.trim();
-  node.textContent = label;
+  node.className = `badge ${meta?.[1] || ""}`.trim();
+  if (meta) setI18n(node, meta[0]);
+  else if (status) node.textContent = status;
+  else setI18n(node, "common.unknown");
   return node;
 }

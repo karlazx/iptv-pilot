@@ -34,7 +34,10 @@ class ExtensionHost:
 
     def add_page(self, module: Any, *, page_id: str, title: str, route: str, static_dir: str | Path,
                  eyebrow: str = "扩展", icon: str = "✦", html: str = "page.html",
-                 script: str = "page.js", render: str = "", version: int = 1) -> None:
+                 script: str = "page.js", render: str = "", version: int = 1,
+                 title_key: str = "", eyebrow_key: str = "",
+                 titles: dict[str, str] | None = None,
+                 eyebrows: dict[str, str] | None = None) -> None:
         if not _NAME.match(page_id) or not _NAME.match(route):
             raise ValueError("extension page id and route must be short lowercase names")
         root = Path(module.__file__).resolve().parent
@@ -42,7 +45,7 @@ class ExtensionHost:
         directory.relative_to(root)
         if not directory.is_dir():
             raise ValueError(f"extension static directory does not exist: {directory}")
-        self.pages.append({
+        page_entry: dict[str, Any] = {
             "id": page_id,
             "title": title,
             "route": route,
@@ -53,7 +56,16 @@ class ExtensionHost:
             "render": render,
             "version": version,
             "static_dir": str(directory),
-        })
+        }
+        if title_key:
+            page_entry["title_key"] = title_key
+        if eyebrow_key:
+            page_entry["eyebrow_key"] = eyebrow_key
+        if titles:
+            page_entry["titles"] = dict(titles)
+        if eyebrows:
+            page_entry["eyebrows"] = dict(eyebrows)
+        self.pages.append(page_entry)
 
     def public_pages(self) -> list[dict[str, Any]]:
         hidden = {"static_dir"}

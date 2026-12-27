@@ -168,6 +168,10 @@ function executeScript(source) {
 
 (async () => {
   try {
+    w.localStorage.setItem("iptv_pilot_locale", "zh-CN");
+    for (const rel of ["locales/zh-CN.js", "locales/en.js", "i18n.js"]) {
+      executeScript(fs.readFileSync(`${staticRoot}/${rel}`, "utf8"));
+    }
     for (const name of [
       "watch", "status", "epg", "subscriptions", "recordings",
       "summaries", "bookmarks", "channels", "sources", "system",

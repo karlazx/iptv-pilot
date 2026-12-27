@@ -126,6 +126,63 @@ def test_demo_seed_contains_zero_real_broadcasters_or_private_endpoints():
         assert token.lower() not in serialized.lower(), f"Unexpected non-generic token in demo seed: {token}"
 
 
+def test_demo_seed_english_locale_idempotent_and_traceable(tmp_path: Path):
+    db = _MemoryDB()
+    fixed_now = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
+
+    first = demo_seed.seed_demo_database(
+        db,
+        recordings_root=tmp_path / "rec",
+        watch_media_root=tmp_path / "watch",
+        skip_media=True,
+        now=fixed_now,
+        locale="en",
+    )
+    second = demo_seed.seed_demo_database(
+        db,
+        recordings_root=tmp_path / "rec",
+        watch_media_root=tmp_path / "watch",
+        skip_media=True,
+        now=fixed_now,
+        locale="en-US",
+    )
+    assert first == second
+    assert len(db["channels"].rows) == 3
+    assert len(db["summaries"].rows) == 2
+    assert all(row["language"] == "en" for row in db["transcripts"].rows)
+    assert any(
+        row.get("time_rule", {}).get("timezone") == "UTC"
+        for row in db["subscriptions"].rows
+    )
+
+    transcripts_by_rec = {row["recording_id"]: row for row in db["transcripts"].rows}
+    for summary in db["summaries"].rows:
+        assert summary["unlocated_points"] == []
+        assert len(summary["chapters"]) >= 3
+        assert summary["llm_usage"]["calls"] == 1
+        seg_by_id = {seg["id"]: seg for seg in transcripts_by_rec[summary["recording_id"]]["segments"]}
+        assert len(summary["evidence"]) >= 3
+        for ev in summary["evidence"]:
+            assert ev["segment_id"] in seg_by_id
+            assert ev["quote"] in seg_by_id[ev["segment_id"]]["text"]
+
+
+def test_demo_seed_english_zero_real_broadcasters():
+    dataset = demo_seed.build_demo_dataset(locale="en")
+    serialized = json.dumps(dataset, default=str, ensure_ascii=False)
+    forbidden = (
+        "CCTV",
+        "udpxy",
+        "192.168.",
+        "10.0.",
+        "6v1.cn",
+        "iptv-pilot-private",
+        "qdrant",
+    )
+    for token in forbidden:
+        assert token.lower() not in serialized.lower(), f"Unexpected non-generic token in en demo seed: {token}"
+
+
 def test_demo_stream_m3u_and_ffmpeg_command_are_self_contained(tmp_path: Path):
     m3u = demo_stream.render_demo_m3u("http://demo-streams:8099")
     assert m3u.startswith("#EXTM3U\n")

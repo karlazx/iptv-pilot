@@ -1,0 +1,90 @@
+# Standalone English synthetic Demo overlay (isolated project, loopback port 5192, compact scheduler).
+#
+# Usage:
+#   COMPOSE_PROFILES=compact docker compose -p iptv-pilot-demo-en --env-file config/demo-en.env \
+#     -f docker-compose.yml -f docker-compose.demo.yml -f docker-compose.demo.en.yml up -d --build
+# Then open http://127.0.0.1:5192/ (loopback only; switch language anytime in the topbar).
+
+name: iptv-pilot-demo-en
+
+x-demo-en-image: &demo-en-image
+  image: ${DEMO_EN_IMAGE:-iptv-pilot-demo-en}:${DEMO_EN_TAG:-local}
+  build:
+    context: .
+    dockerfile: Dockerfile
+    args:
+      INSTALL_AI_DEPS: 0
+      INSTALL_FFMPEG: 1
+      INSTALL_EMBEDDING_DEPS: 0
+      PYPI_INDEX_URL: ${PYPI_INDEX_URL:-https://pypi.org/simple}
+
+x-demo-en-env: &demo-en-env
+  TZ: ${DEMO_EN_TZ:-UTC}
+  MONGODB_DATABASE: iptv_pilot_demo_en
+  MONGODB_URI: mongodb://iptv_demo:demo-en-local-only@mongodb:27017/iptv_pilot_demo_en?authSource=iptv_pilot_demo_en&replicaSet=rs0
+  LIVE_ASR_ENABLED: "0"
+  LLM_PROVIDER: mock
+  LLM_API_KEY: ""
+  ARK_API_KEY: ""
+  OPENAI_API_KEY: ""
+  PUSH_PROVIDER: none
+  SMTP_HOST: ""
+  SMTP_USERNAME: ""
+  SMTP_PASSWORD: ""
+  COZE_BOT_ID: ""
+  COZE_API_TOKEN: ""
+  WEB_API_TOKEN: ""
+
+services:
+  mongo-init:
+    environment:
+      MONGODB_DATABASE: iptv_pilot_demo_en
+      IPTV_DB_USER: iptv_demo
+      IPTV_DB_PASSWORD: demo-en-local-only
+
+  demo-streams:
+    <<: *demo-en-image
+    environment:
+      TZ: ${DEMO_EN_TZ:-UTC}
+
+  demo-seed:
+    <<: *demo-en-image
+    command: ["python", "-m", "scripts.demo_seed", "--locale", "en"]
+    environment:
+      <<: *demo-en-env
+      DEMO_LOCALE: en
+
+  web:
+    <<: *demo-en-image
+    environment:
+      <<: *demo-en-env
+      WEB_CORS_ORIGINS: http://127.0.0.1:${DEMO_EN_WEB_PORT:-5192}
+    ports: !override
+      - "127.0.0.1:${DEMO_EN_WEB_PORT:-5192}:8080"
+
+  recorder:
+    <<: *demo-en-image
+    environment:
+      <<: *demo-en-env
+      RECORDING_CONCURRENCY: "1"
+      RECORDING_MAX_PER_CHANNEL: "1"
+      RECORDING_ENCODE_ENABLED: "false"
+
+  encoder:
+    <<: *demo-en-image
+    environment:
+      <<: *demo-en-env
+      RECORDING_ENCODE_ENABLED: "false"
+
+  background:
+    <<: *demo-en-image
+    profiles: !reset []
+    environment:
+      <<: *demo-en-env
+      RUNTIME_PROFILES: compact
+      BACKGROUND_JOBS: "scheduler,llm,push,watch,watch-delivery,watch-evidence,watch-enrichment"
+    depends_on:
+      mongo-init:
+        condition: service_completed_successfully
+      demo-seed:
+        condition: service_completed_successfully

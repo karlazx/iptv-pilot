@@ -198,7 +198,7 @@ Optional Compose overlays:
 
 ## Documentation & UI Language Note
 
-> **Language Note**: While this entry README and the project landing page (`https://iptv-pilot.6v1.cn/`) are available in English, the Web UI, API prompts, and detailed operations guides below are currently maintained in **Simplified Chinese**. Community PRs and feedback are welcome.
+> **Language Note**: The Web UI now supports **English and Simplified Chinese** with browser auto-detection, manual switching, and local persistence (see [Web UI i18n & API](docs/web-i18n.md) and the [Standalone English Synthetic Demo](docs/demo-en.md)). Detailed legacy operations guides below are primarily maintained in **Simplified Chinese**. Community PRs and feedback are welcome.
 
 - [Deployment Guide](docs/deploy.md) &middot; [Runtime Optimization & Targeted Upgrades](docs/runtime-optimization.md)
 - [First Live Source Setup](docs/live-sources.md) &middot; [Standalone Clock Schedules (No EPG)](docs/scheduled-recording.md)

@@ -5,40 +5,40 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light">
   <meta name="theme-color" content="#f6f7fb">
-  <title>IPTVPilot</title>
-  <link rel="stylesheet" href="/static/app.css?v=16">
+  <title data-i18n="shell.documentTitle">IPTVPilot</title>
+  <link rel="stylesheet" href="/static/app.css?v=17">
 </head>
 <body>
   <div class="app-shell">
-    <aside class="sidebar" aria-label="主导航">
-      <a class="brand" href="#/epg" aria-label="IPTVPilot首页">
-        <span class="brand-mark" aria-hidden="true">播</span>
-        <span><strong>IPTVPilot</strong><small>家庭节目中枢</small></span>
+    <aside class="sidebar" data-i18n-aria-label="shell.sidebarAria" aria-label="主导航">
+      <a class="brand" href="#/epg" data-i18n-aria-label="shell.brandHomeAria" aria-label="IPTVPilot 首页">
+        <span class="brand-mark" aria-hidden="true" data-i18n="shell.brandMark">播</span>
+        <span><strong>IPTVPilot</strong><small data-i18n="shell.brandSubtitle">家庭节目中枢</small></span>
       </a>
       <nav class="nav-list">
-        <a href="#/epg" data-route="epg"><span aria-hidden="true">▦</span>节目单</a>
-        <a href="#/subscriptions" data-route="subscriptions"><span aria-hidden="true">◎</span>订阅</a>
-        <a href="#/watch" data-route="watch" data-watch-nav><span aria-hidden="true">⊙</span>关注</a>
-        <a href="#/recordings" data-route="recordings"><span aria-hidden="true">●</span>录制</a>
-        <a href="#/summaries" data-route="summaries"><span aria-hidden="true">≡</span>摘要</a>
-        <a href="#/bookmarks" data-route="bookmarks"><span aria-hidden="true">♡</span>收藏</a>
+        <a href="#/epg" data-route="epg"><span aria-hidden="true">▦</span><b class="nav-text" data-i18n="shell.nav.epg">节目单</b></a>
+        <a href="#/subscriptions" data-route="subscriptions"><span aria-hidden="true">◎</span><b class="nav-text" data-i18n="shell.nav.subscriptions">订阅</b></a>
+        <a href="#/watch" data-route="watch" data-watch-nav><span aria-hidden="true">⊙</span><b class="nav-text" data-i18n="shell.nav.watch">关注</b></a>
+        <a href="#/recordings" data-route="recordings"><span aria-hidden="true">●</span><b class="nav-text" data-i18n="shell.nav.recordings">录制</b></a>
+        <a href="#/summaries" data-route="summaries"><span aria-hidden="true">≡</span><b class="nav-text" data-i18n="shell.nav.summaries">摘要</b></a>
+        <a href="#/bookmarks" data-route="bookmarks"><span aria-hidden="true">♡</span><b class="nav-text" data-i18n="shell.nav.bookmarks">收藏</b></a>
         <div class="nav-group" id="nav-group-settings">
           <button class="nav-group-toggle" type="button" aria-expanded="true" aria-controls="nav-group-settings-body">
             <span class="nav-group-icon" aria-hidden="true">⌁</span>
-            <span class="nav-group-label">系统设置</span>
+            <span class="nav-group-label" data-i18n="shell.nav.settingsGroup">系统设置</span>
             <span class="nav-group-chevron" aria-hidden="true">▾</span>
           </button>
           <div class="nav-group-body" id="nav-group-settings-body">
-            <a href="#/status" data-route="status"><span aria-hidden="true">▹</span>运行状态</a>
-            <a href="#/system" data-route="system"><span aria-hidden="true">⚙</span>通用设置</a>
-            <a href="#/channels" data-route="channels"><span aria-hidden="true">▤</span>频道管理</a>
-            <a href="#/sources" data-route="sources"><span aria-hidden="true">◈</span>直播源管理</a>
+            <a href="#/status" data-route="status"><span aria-hidden="true">▹</span><b class="nav-text" data-i18n="shell.nav.status">运行状态</b></a>
+            <a href="#/system" data-route="system"><span aria-hidden="true">⚙</span><b class="nav-text" data-i18n="shell.nav.system">通用设置</b></a>
+            <a href="#/channels" data-route="channels"><span aria-hidden="true">▤</span><b class="nav-text" data-i18n="shell.nav.channels">频道管理</b></a>
+            <a href="#/sources" data-route="sources"><span aria-hidden="true">◈</span><b class="nav-text" data-i18n="shell.nav.sources">直播源管理</b></a>
           </div>
         </div>
       </nav>
       <div class="sidebar-foot">
         <span class="live-dot"></span>
-        <span>NAS 内网运行</span>
+        <span data-i18n="shell.sidebarFoot">NAS 内网运行</span>
       </div>
     </aside>
 
@@ -46,29 +46,33 @@
       <header class="topbar">
         <div>
           <p class="eyebrow" id="page-eyebrow">IPTVPilot</p>
-          <h1 id="page-title">节目单</h1>
+          <h1 id="page-title" data-i18n="route.epg.title">节目单</h1>
         </div>
         <div class="topbar-actions">
-          <span class="health-pill" id="health-pill"><i></i><span>正在连接</span></span>
-          <button class="icon-button" id="refresh-button" type="button" title="刷新当前页面" aria-label="刷新当前页面">↻</button>
+          <div class="lang-switch" id="lang-switcher" role="group" data-i18n-aria-label="shell.langSwitchAria" aria-label="切换界面语言">
+            <button type="button" class="lang-switch-btn" data-set-locale="zh-CN" aria-pressed="true">中文</button>
+            <button type="button" class="lang-switch-btn" data-set-locale="en" aria-pressed="false">EN</button>
+          </div>
+          <span class="health-pill" id="health-pill"><i></i><span data-i18n="shell.healthConnecting">正在连接</span></span>
+          <button class="icon-button" id="refresh-button" type="button" data-i18n-title="shell.refreshTitle" data-i18n-aria-label="shell.refreshTitle" title="刷新当前页面" aria-label="刷新当前页面">↻</button>
         </div>
       </header>
       <main id="view" tabindex="-1">
-        <div class="page-loading"><span class="spinner"></span><p>正在加载管理台…</p></div>
+        <div class="page-loading"><span class="spinner"></span><p data-i18n="shell.loadingConsole">正在加载管理台…</p></div>
       </main>
     </section>
 
-    <nav class="mobile-nav" aria-label="移动端导航">
-      <a href="#/epg" data-route="epg"><span>▦</span>节目单</a>
-      <a href="#/channels" data-route="channels"><span>▤</span>频道</a>
-      <a href="#/sources" data-route="sources"><span>◈</span>直播源</a>
-      <a href="#/subscriptions" data-route="subscriptions"><span>◎</span>订阅</a>
-      <a href="#/watch" data-route="watch" data-watch-nav><span>⊙</span>关注</a>
-      <a href="#/recordings" data-route="recordings"><span>●</span>录制</a>
-      <a href="#/summaries" data-route="summaries"><span>≡</span>摘要</a>
-      <a href="#/bookmarks" data-route="bookmarks"><span>♡</span>收藏</a>
-      <a href="#/status" data-route="status"><span>▹</span>状态</a>
-      <a href="#/system" data-route="system"><span>⚙</span>设置</a>
+    <nav class="mobile-nav" data-i18n-aria-label="shell.mobileNavAria" aria-label="移动端导航">
+      <a href="#/epg" data-route="epg"><span>▦</span><b class="nav-text" data-i18n="shell.mobileNav.epg">节目单</b></a>
+      <a href="#/channels" data-route="channels"><span>▤</span><b class="nav-text" data-i18n="shell.mobileNav.channels">频道</b></a>
+      <a href="#/sources" data-route="sources"><span>◈</span><b class="nav-text" data-i18n="shell.mobileNav.sources">直播源</b></a>
+      <a href="#/subscriptions" data-route="subscriptions"><span>◎</span><b class="nav-text" data-i18n="shell.mobileNav.subscriptions">订阅</b></a>
+      <a href="#/watch" data-route="watch" data-watch-nav><span>⊙</span><b class="nav-text" data-i18n="shell.mobileNav.watch">关注</b></a>
+      <a href="#/recordings" data-route="recordings"><span>●</span><b class="nav-text" data-i18n="shell.mobileNav.recordings">录制</b></a>
+      <a href="#/summaries" data-route="summaries"><span>≡</span><b class="nav-text" data-i18n="shell.mobileNav.summaries">摘要</b></a>
+      <a href="#/bookmarks" data-route="bookmarks"><span>♡</span><b class="nav-text" data-i18n="shell.mobileNav.bookmarks">收藏</b></a>
+      <a href="#/status" data-route="status"><span>▹</span><b class="nav-text" data-i18n="shell.mobileNav.status">状态</b></a>
+      <a href="#/system" data-route="system"><span>⚙</span><b class="nav-text" data-i18n="shell.mobileNav.system">设置</b></a>
     </nav>
   </div>
 
@@ -76,27 +80,36 @@
     <section class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="modal-title">
       <header>
         <div class="modal-header-main">
-          <button class="button small secondary" id="modal-back" type="button" hidden>← 返回</button>
+          <button class="button small secondary" id="modal-back" type="button" hidden data-i18n="shell.modalBack">← 返回</button>
           <h2 id="modal-title"></h2>
         </div>
-        <button class="icon-button" data-close-modal type="button" aria-label="关闭">×</button>
+        <div class="modal-header-actions">
+          <div class="lang-switch lang-switch-compact" role="group" data-i18n-aria-label="shell.langSwitchAria" aria-label="切换界面语言">
+            <button type="button" class="lang-switch-btn" data-set-locale="zh-CN" aria-pressed="true">中文</button>
+            <button type="button" class="lang-switch-btn" data-set-locale="en" aria-pressed="false">EN</button>
+          </div>
+          <button class="icon-button" data-close-modal type="button" data-i18n-aria-label="shell.modalCloseAria" aria-label="关闭">×</button>
+        </div>
       </header>
       <div class="modal-body" id="modal-body"></div>
     </section>
   </div>
   <div class="toast-region" id="toast-region" aria-live="polite"></div>
 
+  <script src="/static/locales/zh-CN.js?v=1" defer></script>
+  <script src="/static/locales/en.js?v=1" defer></script>
+  <script src="/static/i18n.js?v=1" defer></script>
   <script src="/static/hls.min.js?v=1.6.16" defer></script>
-  <script src="/static/pages/watch.js?v=8" defer></script>
-  <script src="/static/pages/status.js?v=5" defer></script>
-  <script src="/static/pages/epg.js?v=3" defer></script>
-  <script src="/static/pages/subscriptions.js?v=3" defer></script>
-  <script src="/static/pages/recordings.js?v=4" defer></script>
-  <script src="/static/pages/summaries.js?v=2" defer></script>
-  <script src="/static/pages/bookmarks.js?v=1" defer></script>
-  <script src="/static/pages/channels.js?v=1" defer></script>
-  <script src="/static/pages/sources.js?v=3" defer></script>
-  <script src="/static/pages/system.js?v=5" defer></script>
-  <script src="/static/app.js?v=35" defer></script>
+  <script src="/static/pages/watch.js?v=9" defer></script>
+  <script src="/static/pages/status.js?v=6" defer></script>
+  <script src="/static/pages/epg.js?v=4" defer></script>
+  <script src="/static/pages/subscriptions.js?v=4" defer></script>
+  <script src="/static/pages/recordings.js?v=5" defer></script>
+  <script src="/static/pages/summaries.js?v=3" defer></script>
+  <script src="/static/pages/bookmarks.js?v=2" defer></script>
+  <script src="/static/pages/channels.js?v=2" defer></script>
+  <script src="/static/pages/sources.js?v=4" defer></script>
+  <script src="/static/pages/system.js?v=6" defer></script>
+  <script src="/static/app.js?v=36" defer></script>
 </body>
 </html>

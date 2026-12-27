@@ -183,11 +183,847 @@ def _generate_synthetic_media(
     return paths
 
 
+def _normalize_demo_locale(raw: str | None) -> str:
+    value = (raw or "zh-CN").strip().lower().replace("_", "-")
+    if value == "en" or value.startswith("en-"):
+        return "en"
+    return "zh-CN"
+
+
+def _build_demo_dataset_en(
+    *,
+    now: datetime,
+    base: str,
+    media: dict[str, str],
+) -> dict[str, list[dict[str, Any]]]:
+    """Build deterministic, 100% synthetic English demo documents matching live schemas."""
+    channels = [
+        {
+            "channel_id": "DEMO-TECH",
+            "name": "Demo Tech Live",
+            "category": "地方与其他",
+            "enabled": True,
+            "m3u_url": f"{base}/demo-tech-live/index.m3u8",
+            "source_policy": "auto",
+            "preferred_source_id": _stable_source_id("tech-primary"),
+            "active_source_id": _stable_source_id("tech-primary"),
+            "catchup": {"enabled": True, "mode": "append", "days": 7, "health": "ok"},
+            "demo": DEMO_TAG,
+            "updated_at": now,
+        },
+        {
+            "channel_id": "DEMO-SCI",
+            "name": "Demo Science Briefing",
+            "category": "地方与其他",
+            "enabled": True,
+            "m3u_url": f"{base}/demo-science-brief/index.m3u8",
+            "source_policy": "locked_primary",
+            "preferred_source_id": _stable_source_id("sci-primary"),
+            "active_source_id": _stable_source_id("sci-primary"),
+            "demo": DEMO_TAG,
+            "updated_at": now,
+        },
+        {
+            "channel_id": "DEMO-CAMPUS",
+            "name": "Demo Campus Lecture",
+            "category": "地方与其他",
+            "enabled": True,
+            "m3u_url": f"{base}/demo-campus-lecture/index.m3u8",
+            "source_policy": "auto",
+            "preferred_source_id": _stable_source_id("campus-primary"),
+            "active_source_id": _stable_source_id("campus-primary"),
+            "demo": DEMO_TAG,
+            "updated_at": now,
+        },
+    ]
+
+    def _src(
+        key: str,
+        channel_id: str,
+        url: str,
+        label: str,
+        *,
+        priority: int,
+        locked: bool,
+        preferred: bool,
+        current: bool,
+        score: int,
+        attempts: int,
+        bitrate_kbps: int = 2400,
+        last_error: str | None = None,
+        cooldown_minutes: int | None = None,
+    ) -> dict[str, Any]:
+        doc = make_source(
+            channel_id=channel_id,
+            url=url,
+            label=label,
+            origin="custom",
+            kind="m3u",
+            provider="demo-synthetic",
+            priority=priority,
+            locked=locked,
+            enabled=True,
+        )
+        doc["source_id"] = _stable_source_id(key)
+        doc["preferred"] = preferred
+        doc["current"] = current
+        doc["last_ok_at"] = now - timedelta(minutes=3) if not last_error else now - timedelta(hours=3)
+        doc["last_error"] = last_error
+        doc["quality"] = {
+            "ok": not bool(last_error),
+            "width": 1280,
+            "height": 720,
+            "fps": 25.0,
+            "codec": "h264",
+            "bitrate_kbps": bitrate_kbps,
+            "score": score,
+            "measured_at": now - timedelta(minutes=5),
+        }
+        doc["recording_health"] = {
+            "score": score,
+            "attempts": attempts,
+            "successes": max(0, round(attempts * score / 100.0)),
+            "updated_at": now - timedelta(minutes=12),
+        }
+        if cooldown_minutes is not None:
+            doc["early_exit_cooldown_until"] = now + timedelta(minutes=cooldown_minutes)
+            doc["fail_count"] = 2
+            doc["last_fail_at"] = now - timedelta(minutes=18)
+        doc["demo"] = DEMO_TAG
+        return doc
+
+    sources = [
+        _src(
+            "tech-primary",
+            "DEMO-TECH",
+            f"{base}/demo-tech-live/index.m3u8",
+            "Primary · Local synthetic HLS (720p)",
+            priority=0,
+            locked=False,
+            preferred=True,
+            current=True,
+            score=98,
+            attempts=24,
+            bitrate_kbps=2600,
+        ),
+        _src(
+            "tech-backup",
+            "DEMO-TECH",
+            f"{base}/demo-tech-live/index.m3u8?line=backup",
+            "Backup · Simulated failover line",
+            priority=1,
+            locked=False,
+            preferred=False,
+            current=False,
+            score=62,
+            attempts=8,
+            bitrate_kbps=1800,
+            last_error="stream stalled > 45s (synthetic failover simulation)",
+            cooldown_minutes=95,
+        ),
+        _src(
+            "sci-primary",
+            "DEMO-SCI",
+            f"{base}/demo-science-brief/index.m3u8",
+            "Locked Primary · Synthetic science stream (720p)",
+            priority=0,
+            locked=True,
+            preferred=True,
+            current=True,
+            score=96,
+            attempts=18,
+            bitrate_kbps=2200,
+        ),
+        _src(
+            "sci-backup",
+            "DEMO-SCI",
+            f"{base}/demo-science-brief/index.m3u8?line=backup",
+            "Backup · Synthetic redundant feed",
+            priority=1,
+            locked=False,
+            preferred=False,
+            current=False,
+            score=89,
+            attempts=10,
+            bitrate_kbps=2000,
+        ),
+        _src(
+            "campus-primary",
+            "DEMO-CAMPUS",
+            f"{base}/demo-campus-lecture/index.m3u8",
+            "Primary · Campus open lecture test stream",
+            priority=0,
+            locked=False,
+            preferred=True,
+            current=True,
+            score=94,
+            attempts=14,
+            bitrate_kbps=2100,
+        ),
+        _src(
+            "campus-backup",
+            "DEMO-CAMPUS",
+            f"{base}/demo-campus-lecture/index.m3u8?line=backup",
+            "Backup · Low-bitrate fallback feed",
+            priority=1,
+            locked=False,
+            preferred=False,
+            current=False,
+            score=82,
+            attempts=6,
+            bitrate_kbps=1200,
+        ),
+    ]
+
+    tech_segments = identify([
+        {
+            "start": 2.0,
+            "end": 10.5,
+            "text": "Welcome to the 2026 Open Source NAS Summit, demonstrating local AI recording and speech transcription on a low-power Intel N305.",
+        },
+        {
+            "start": 11.0,
+            "end": 19.5,
+            "text": "With Intel OpenVINO iGPU acceleration enabled, Whisper transcription drops roughly 49% in latency and processes a 118-minute capture inside a 3 GiB RAM cap without OOM.",
+        },
+        {
+            "start": 20.0,
+            "end": 28.0,
+            "text": "For compression, Intel VAAPI hardware encoding achieves 19.3x real-time during the 01:00 to 06:30 overnight window while reclaiming raw TS files safely.",
+        },
+        {
+            "start": 28.5,
+            "end": 35.0,
+            "text": "Finally, four lightweight core extension hooks let developers mount local RAG Q&A or custom notification bots without forking upstream code.",
+        },
+    ])
+
+    tech_evidence = [
+        {
+            "point_index": 0,
+            "segment_id": tech_segments[1]["id"],
+            "quote": "Whisper transcription drops roughly 49% in latency and processes a 118-minute capture inside a 3 GiB RAM cap without OOM.",
+            "start": tech_segments[1]["start"],
+            "end": tech_segments[1]["end"],
+            "part_id": "main",
+            "media_start": tech_segments[1]["start"],
+            "media_end": tech_segments[1]["end"],
+        },
+        {
+            "point_index": 1,
+            "segment_id": tech_segments[2]["id"],
+            "quote": "Intel VAAPI hardware encoding achieves 19.3x real-time during the 01:00 to 06:30 overnight window while reclaiming raw TS files safely.",
+            "start": tech_segments[2]["start"],
+            "end": tech_segments[2]["end"],
+            "part_id": "main",
+            "media_start": tech_segments[2]["start"],
+            "media_end": tech_segments[2]["end"],
+        },
+        {
+            "point_index": 2,
+            "segment_id": tech_segments[3]["id"],
+            "quote": "four lightweight core extension hooks let developers mount local RAG Q&A or custom notification bots without forking upstream code.",
+            "start": tech_segments[3]["start"],
+            "end": tech_segments[3]["end"],
+            "part_id": "main",
+            "media_start": tech_segments[3]["start"],
+            "media_end": tech_segments[3]["end"],
+        },
+    ]
+    tech_key_points = [
+        "CPU-only SenseVoiceSmall INT8 runs at 15x-23x (~520 MiB RAM), or switch to Intel OpenVINO iGPU (-49% latency, 3 GiB cap, zero OOM).",
+        "Intel VAAPI hardware encoding reaches 19.3x real-time inside the 01:00-06:30 window with opt-in knowledge-preserving media purge.",
+        "Four lightweight extension hooks and HTTP contracts support zero-fork local RAG or external assistant microservices.",
+    ]
+    tech_seg_by_id = {seg["id"]: seg for seg in tech_segments}
+    tech_chapters = normalize_chapters(
+        [
+            {
+                "title": "N305 Self-Hosted DVR Base",
+                "summary": "Overview of local AI capture, 0.31s HLS cold start, and 7-day catchup on Intel N305.",
+                "segment_id": tech_segments[0]["id"],
+            },
+            {
+                "title": "OpenVINO & Dual ASR Engines",
+                "summary": "OpenVINO iGPU cuts transcription latency 49% inside a 3 GiB memory budget.",
+                "segment_id": tech_segments[1]["id"],
+            },
+            {
+                "title": "19.3x VAAPI Overnight Window",
+                "summary": "Hardware transcoding compresses captures overnight and safely reclaims raw TS files.",
+                "segment_id": tech_segments[2]["id"],
+            },
+            {
+                "title": "Zero-Fork Extension Hooks",
+                "summary": "Four core hooks mount custom RAG services, bots, and settings panels cleanly.",
+                "segment_id": tech_segments[3]["id"],
+            },
+        ],
+        tech_seg_by_id,
+    )
+    tech_summary = {
+        "_id": SUM_TECH_ID,
+        "recording_id": REC_TECH_ID,
+        "transcript_id": TR_TECH_ID,
+        "program_title": "Open Source Tech Summit 2026: Low-Power NAS AI DVR",
+        "channel_id": "DEMO-TECH",
+        "start_time": now - timedelta(hours=2),
+        "summary_text": "This synthetic demo showcases self-hosted AI recording on a low-power Intel N305 NAS: OpenVINO iGPU cuts transcription time by ~49% within 3 GiB RAM (alongside CPU-only SenseVoiceSmall INT8 at 15x-23x), VAAPI encodes at 19.3x overnight, and four extension hooks enable zero-fork customization.",
+        "key_points": tech_key_points,
+        "entities": ["Intel N305", "SenseVoiceSmall", "OpenVINO", "VAAPI", "IPTVPilot"],
+        "follow_up": "Click any entity chip below to search digests, query the 7-day guide, or add a Live Watch term.",
+        "evidence": tech_evidence,
+        "unlocated_points": [],
+        "chapters": tech_chapters,
+        "transcript_revision": 1,
+        "incomplete": False,
+        "pushed": True,
+        "ready_for_push": True,
+        "push_processed": True,
+        "outdated": False,
+        "llm_provider": "mock",
+        "llm_model": "demo-synthetic-v1",
+        "llm_usage": {
+            "calls": 1,
+            "prompt_tokens": 1840,
+            "cached_prompt_tokens": 0,
+            "completion_tokens": 486,
+            "reasoning_tokens": 0,
+            "total_tokens": 2326,
+        },
+        "created_at": now - timedelta(hours=1, minutes=40),
+        "demo": DEMO_TAG,
+    }
+
+    sci_segments = identify([
+        {
+            "start": 1.5,
+            "end": 10.0,
+            "text": "This science briefing covers real-time keyword watching across multiple live feeds using rolling buffers and local speech recognition without archiving all-day video.",
+        },
+        {
+            "start": 10.5,
+            "end": 19.5,
+            "text": "When transcripts match custom terms such as AI Agent or Whisper, the system captures surrounding evidence clips and keyframe snapshots within a daily alert budget.",
+        },
+        {
+            "start": 20.0,
+            "end": 28.5,
+            "text": "All media and transcripts stay inside your trusted LAN, backed by a 45-second FFmpeg stall watchdog and tiered multi-source cooldowns.",
+        },
+    ])
+    sci_evidence = [
+        {
+            "point_index": 0,
+            "segment_id": sci_segments[0]["id"],
+            "quote": "rolling buffers and local speech recognition without archiving all-day video.",
+            "start": sci_segments[0]["start"],
+            "end": sci_segments[0]["end"],
+            "part_id": "main",
+            "media_start": sci_segments[0]["start"],
+            "media_end": sci_segments[0]["end"],
+        },
+        {
+            "point_index": 1,
+            "segment_id": sci_segments[1]["id"],
+            "quote": "captures surrounding evidence clips and keyframe snapshots within a daily alert budget.",
+            "start": sci_segments[1]["start"],
+            "end": sci_segments[1]["end"],
+            "part_id": "main",
+            "media_start": sci_segments[1]["start"],
+            "media_end": sci_segments[1]["end"],
+        },
+        {
+            "point_index": 2,
+            "segment_id": sci_segments[2]["id"],
+            "quote": "45-second FFmpeg stall watchdog and tiered multi-source cooldowns.",
+            "start": sci_segments[2]["start"],
+            "end": sci_segments[2]["end"],
+            "part_id": "main",
+            "media_start": sci_segments[2]["start"],
+            "media_end": sci_segments[2]["end"],
+        },
+    ]
+    sci_key_points = [
+        "Rolling buffers plus local ASR monitor multiple live streams without storing full-day recordings.",
+        "Custom term matches save before/after evidence clips and snapshots with daily budget controls.",
+        "A 45-second stall watchdog and tiered source cooldowns keep LAN capture reliable unattended.",
+    ]
+    sci_summary = {
+        "_id": SUM_SCI_ID,
+        "recording_id": REC_SCI_ID,
+        "transcript_id": TR_SCI_ID,
+        "program_title": "Science Briefing: Edge Live Speech Monitoring & Failover",
+        "channel_id": "DEMO-SCI",
+        "start_time": now - timedelta(hours=4),
+        "summary_text": "Introduces rolling-buffer keyword watching across live feeds: hits automatically preserve evidence video clips and snapshots while a 45-second stall watchdog and tiered cooldowns maintain reliability inside a trusted private LAN.",
+        "key_points": sci_key_points,
+        "entities": ["AI Agent", "Whisper", "FFmpeg", "Live Watch"],
+        "follow_up": "Open Live Watch to inspect matched evidence clips and keyframe snapshots.",
+        "evidence": sci_evidence,
+        "unlocated_points": [],
+        "chapters": topic_chapters({"key_points": sci_key_points, "evidence": sci_evidence}, sci_segments),
+        "transcript_revision": 1,
+        "incomplete": False,
+        "pushed": True,
+        "ready_for_push": True,
+        "push_processed": True,
+        "outdated": False,
+        "llm_provider": "mock",
+        "llm_model": "demo-synthetic-v1",
+        "llm_usage": {
+            "calls": 1,
+            "prompt_tokens": 1420,
+            "cached_prompt_tokens": 0,
+            "completion_tokens": 360,
+            "reasoning_tokens": 0,
+            "total_tokens": 1780,
+        },
+        "created_at": now - timedelta(hours=3, minutes=40),
+        "demo": DEMO_TAG,
+    }
+
+    recordings = [
+        {
+            "_id": REC_TECH_ID,
+            "channel_id": "DEMO-TECH",
+            "program_title": "Open Source Tech Summit 2026: Low-Power NAS AI DVR",
+            "start_time": now - timedelta(hours=2),
+            "scheduled_start": now - timedelta(hours=2),
+            "scheduled_end": now - timedelta(hours=1, minutes=30),
+            "status": "summarized",
+            "asr_state": "done",
+            "summary_state": "done",
+            "encode_status": "done",
+            "encode_backend": "vaapi_full",
+            "media_state": "available",
+            "file_path": media["rec_tech"],
+            "size_bytes": 518_300_000,
+            "original_size_bytes": 2_710_000_000,
+            "encoded_size_bytes": 518_300_000,
+            "duration_sec": 36.0,
+            "source_id": _stable_source_id("tech-primary"),
+            "completed_at": now - timedelta(hours=1, minutes=50),
+            "asr_completed_at": now - timedelta(hours=1, minutes=45),
+            "summary_completed_at": now - timedelta(hours=1, minutes=40),
+            "encoded_at": now - timedelta(hours=1, minutes=35),
+            "created_at": now - timedelta(hours=2),
+            "demo": DEMO_TAG,
+        },
+        {
+            "_id": REC_SCI_ID,
+            "channel_id": "DEMO-SCI",
+            "program_title": "Science Briefing: Edge Live Speech Monitoring & Failover",
+            "start_time": now - timedelta(hours=4),
+            "scheduled_start": now - timedelta(hours=4),
+            "scheduled_end": now - timedelta(hours=3, minutes=30),
+            "status": "summarized",
+            "asr_state": "done",
+            "summary_state": "done",
+            "encode_status": "pending",
+            "media_state": "available",
+            "file_path": media["rec_sci"],
+            "size_bytes": 842_000_000,
+            "duration_sec": 30.0,
+            "source_id": _stable_source_id("sci-primary"),
+            "completed_at": now - timedelta(hours=3, minutes=50),
+            "asr_completed_at": now - timedelta(hours=3, minutes=45),
+            "summary_completed_at": now - timedelta(hours=3, minutes=40),
+            "created_at": now - timedelta(hours=4),
+            "demo": DEMO_TAG,
+        },
+        {
+            "_id": REC_CAMPUS_ID,
+            "channel_id": "DEMO-CAMPUS",
+            "program_title": "Campus Lecture: Self-Hosted Container Media Pipelines",
+            "start_time": now + timedelta(hours=1),
+            "scheduled_start": now + timedelta(hours=1),
+            "scheduled_end": now + timedelta(hours=2),
+            "status": "queued",
+            "source_id": _stable_source_id("campus-primary"),
+            "created_at": now - timedelta(minutes=20),
+            "demo": DEMO_TAG,
+        },
+    ]
+
+    transcripts = [
+        {
+            "_id": TR_TECH_ID,
+            "recording_id": REC_TECH_ID,
+            "channel_id": "DEMO-TECH",
+            "language": "en",
+            "revision": 1,
+            "segments": tech_segments,
+            "full_text": "\n".join(s["text"] for s in tech_segments),
+            "created_at": now - timedelta(hours=1, minutes=45),
+            "demo": DEMO_TAG,
+        },
+        {
+            "_id": TR_SCI_ID,
+            "recording_id": REC_SCI_ID,
+            "channel_id": "DEMO-SCI",
+            "language": "en",
+            "revision": 1,
+            "segments": sci_segments,
+            "full_text": "\n".join(s["text"] for s in sci_segments),
+            "created_at": now - timedelta(hours=3, minutes=45),
+            "demo": DEMO_TAG,
+        },
+    ]
+
+    watch_terms = [
+        {"_id": WATCH_TERM_OPENVINO_ID, "name": "OpenVINO", "channel_id": None, "aliases": ["Intel OpenVINO"], "demo": DEMO_TAG},
+        {"_id": WATCH_TERM_VAAPI_ID, "name": "VAAPI", "channel_id": None, "aliases": ["Intel VAAPI"], "demo": DEMO_TAG},
+        {"_id": WATCH_TERM_AGENT_ID, "name": "AI Agent", "channel_id": None, "aliases": ["local agent"], "demo": DEMO_TAG},
+    ]
+    watch_rules = [
+        {
+            "_id": WATCH_RULE_TECH_ID,
+            "name": "Open Hardware & iGPU Watch",
+            "channel_id": "DEMO-TECH",
+            "enabled": True,
+            "language": "en",
+            "keywords": ["OpenVINO", "VAAPI", "Kubernetes"],
+            "term_ids": [WATCH_TERM_OPENVINO_ID, WATCH_TERM_VAAPI_ID],
+            "exclude": [],
+            "time_rule": {"kind": "daily", "time": "08:00-23:00", "timezone": "UTC", "weekdays": [0, 1, 2, 3, 4, 5, 6]},
+            "notify": True,
+            "daily_limit": 20,
+            "llm_triage": True,
+            "filter_noise": True,
+            "auto_catchup": "relevant_only",
+            "match_since": now - timedelta(hours=6),
+            "updated_at": now - timedelta(hours=1),
+            "demo": DEMO_TAG,
+        },
+        {
+            "_id": WATCH_RULE_SCI_ID,
+            "name": "Edge AI & Speech Updates",
+            "channel_id": "DEMO-SCI",
+            "enabled": True,
+            "language": "en",
+            "keywords": ["AI Agent", "Whisper"],
+            "term_ids": [WATCH_TERM_AGENT_ID],
+            "exclude": [],
+            "time_rule": {"kind": "daily", "time": "09:00-22:00", "timezone": "UTC", "weekdays": [0, 1, 2, 3, 4, 5, 6]},
+            "notify": True,
+            "daily_limit": 20,
+            "llm_triage": True,
+            "filter_noise": True,
+            "auto_catchup": "relevant_only",
+            "match_since": now - timedelta(hours=6),
+            "updated_at": now - timedelta(hours=1),
+            "demo": DEMO_TAG,
+        },
+    ]
+    watch_runtime = [
+        {
+            "_id": "capture",
+            "state": "independent",
+            "channel_id": "DEMO-TECH",
+            "channels": [
+                {"channel_id": "DEMO-TECH", "state": "independent"},
+                {"channel_id": "DEMO-SCI", "state": "independent"},
+            ],
+            "updated_at": now,
+            "lease_until": now + timedelta(hours=12),
+            "demo": DEMO_TAG,
+        },
+    ]
+    watch_coverage = [
+        {
+            "_id": ObjectId("69d000000000000000000701"),
+            "channel_id": "DEMO-TECH",
+            "state": "independent",
+            "start_at": now - timedelta(hours=4),
+            "through": now,
+            "demo": DEMO_TAG,
+        },
+        {
+            "_id": ObjectId("69d000000000000000000702"),
+            "channel_id": "DEMO-SCI",
+            "state": "independent",
+            "start_at": now - timedelta(hours=3, minutes=30),
+            "through": now,
+            "demo": DEMO_TAG,
+        },
+    ]
+    watch_events = [
+        {
+            "_id": WATCH_EVT_1_ID,
+            "rule_id": WATCH_RULE_TECH_ID,
+            "channel_id": "DEMO-TECH",
+            "term": "OpenVINO",
+            "text": "With Intel OpenVINO iGPU acceleration enabled, Whisper transcription drops roughly 49% in latency and processes a 118-minute capture inside a 3 GiB RAM cap without OOM.",
+            "first_at": now - timedelta(minutes=24),
+            "last_at": now - timedelta(minutes=23, seconds=45),
+            "source": "independent",
+            "review_state": "confirmed",
+            "notification_state": "sent",
+            "notification_reason": None,
+            "epg_program": {
+                "title": "Open Source Tech Summit 2026: Low-Power NAS AI DVR",
+                "start_time": now - timedelta(minutes=36),
+                "end_time": now - timedelta(minutes=6),
+            },
+            "context_text": (
+                "[18:57:58] Today we compare CPU-only SenseVoiceSmall INT8 against Intel iGPU transcription on an N305 NAS.\n"
+                "[18:58:24] With Intel OpenVINO iGPU acceleration enabled, Whisper transcription drops roughly 49% in latency and processes a 118-minute capture inside a 3 GiB RAM cap without OOM.\n"
+                "[18:59:02] Without an iGPU, SenseVoiceSmall runs at 15x-23x real-time using ~520 MiB RAM while leaving hardware encoders free."
+            ),
+            "triage": {
+                "state": "done",
+                "is_relevant": True,
+                "category": "Hardware Benchmark",
+                "headline": "N305 reaches -49% OpenVINO ASR latency with dual SenseVoice 15x-23x CPU option",
+                "brief_points": [
+                    "Intel OpenVINO finishes a 118-minute capture in ~15 min within a 3 GiB cap.",
+                    "SenseVoiceSmall INT8 runs CPU-only at 15x-23x real-time (~520 MiB RAM).",
+                ],
+                "reason": "Direct low-power NAS ASR benchmark match; retained as flash brief.",
+                "at": now - timedelta(minutes=22),
+            },
+            "enrichment": {
+                "state": "done",
+                "ready_at": now - timedelta(minutes=22, seconds=30),
+                "done_at": now - timedelta(minutes=22),
+            },
+            "evidence": {
+                "state": "available",
+                "start_at": now - timedelta(minutes=24, seconds=8),
+                "end_at": now - timedelta(minutes=23, seconds=50),
+                "partial": False,
+                "expires_at": now + timedelta(days=7),
+                "bytes": 1_820_000,
+                "clip": {"relative_path": media["watch_clip_1"]},
+                "screenshots": [
+                    {"id": "shot-1", "offset": 6.0, "relative_path": media["shot_1a"]},
+                    {"id": "shot-2", "offset": 12.0, "relative_path": media["shot_1b"]},
+                ],
+            },
+            "demo": DEMO_TAG,
+        },
+        {
+            "_id": WATCH_EVT_2_ID,
+            "rule_id": WATCH_RULE_TECH_ID,
+            "channel_id": "DEMO-TECH",
+            "term": "VAAPI",
+            "text": "Intel VAAPI hardware encoding achieves 19.3x real-time on N305 with under 1 CPU core used during the 01:00-06:30 overnight window.",
+            "first_at": now - timedelta(minutes=52),
+            "last_at": now - timedelta(minutes=51, seconds=48),
+            "source": "independent",
+            "review_state": "confirmed",
+            "notification_state": "sent",
+            "notification_reason": None,
+            "epg_program": {
+                "title": "Edge Compute & Hardware Encoding Workshop",
+                "start_time": now - timedelta(minutes=65),
+                "end_time": now - timedelta(minutes=35),
+            },
+            "triage": {
+                "state": "done",
+                "is_relevant": True,
+                "category": "Overnight Transcode",
+                "headline": "Intel VAAPI encodes at 19.3x overnight, reclaiming ~151 GiB of raw TS",
+                "brief_points": [
+                    "vaapi_full uses under 1 CPU core with vaapi_full -> vaapi_swdec -> cpu fallback.",
+                    "Opt-in lifecycle purge reclaims large videos while keeping transcripts forever.",
+                ],
+                "reason": "Direct VAAPI throughput and storage lifecycle match; retained.",
+                "at": now - timedelta(minutes=50),
+            },
+            "enrichment": {
+                "state": "done",
+                "ready_at": now - timedelta(minutes=50, seconds=30),
+                "done_at": now - timedelta(minutes=50),
+            },
+            "evidence": {
+                "state": "available",
+                "start_at": now - timedelta(minutes=52, seconds=6),
+                "end_at": now - timedelta(minutes=51, seconds=50),
+                "partial": False,
+                "expires_at": now + timedelta(days=7),
+                "bytes": 1_540_000,
+                "clip": {"relative_path": media["watch_clip_2"]},
+                "screenshots": [
+                    {"id": "shot-1", "offset": 5.0, "relative_path": media["shot_2a"]},
+                ],
+            },
+            "demo": DEMO_TAG,
+        },
+        {
+            "_id": WATCH_EVT_3_ID,
+            "rule_id": WATCH_RULE_SCI_ID,
+            "channel_id": "DEMO-SCI",
+            "term": "AI Agent",
+            "text": "Using four lightweight core extension hooks, a personal NAS can mount a local AI Agent and RAG service without forking upstream.",
+            "first_at": now - timedelta(hours=1, minutes=35),
+            "last_at": now - timedelta(hours=1, minutes=34, seconds=46),
+            "source": "independent",
+            "review_state": "confirmed",
+            "notification_state": "sent",
+            "notification_reason": None,
+            "evidence": {
+                "state": "available",
+                "start_at": now - timedelta(hours=1, minutes=35, seconds=7),
+                "end_at": now - timedelta(hours=1, minutes=34, seconds=51),
+                "partial": False,
+                "expires_at": now + timedelta(days=7),
+                "bytes": 1_480_000,
+                "clip": {"relative_path": media["watch_clip_3"]},
+                "screenshots": [
+                    {"id": "shot-1", "offset": 7.0, "relative_path": media["shot_3a"]},
+                ],
+            },
+            "demo": DEMO_TAG,
+        },
+    ]
+
+    subscriptions = [
+        {
+            "_id": SUB_TECH_ID,
+            "name": "Open Source Tech Summit (auto-record)",
+            "channel_id": "DEMO-TECH",
+            "match_type": "keyword",
+            "keyword": "Tech Summit",
+            "enabled": True,
+            "auto_bookmark": True,
+            "created_at": now - timedelta(days=2),
+            "demo": DEMO_TAG,
+        },
+        {
+            "_id": SUB_SCI_ID,
+            "name": "Evening Science Briefing (no-EPG schedule)",
+            "channel_id": "DEMO-SCI",
+            "match_type": "channel_schedule",
+            "time_rule": {
+                "weekdays": [0, 1, 2, 3, 4],
+                "time": "20:00",
+                "duration_sec": 1800,
+                "timezone": "UTC",
+            },
+            "enabled": True,
+            "created_at": now - timedelta(days=1),
+            "demo": DEMO_TAG,
+        },
+    ]
+    epg_programs = [
+        {
+            "_id": ObjectId("69d000000000000000000801"),
+            "channel_id": "DEMO-TECH",
+            "title": "Open Source Tech Summit 2026: Low-Power NAS AI DVR",
+            "start_time": now - timedelta(hours=2),
+            "end_time": now - timedelta(hours=1, minutes=30),
+            "description": "Royalty-free synthetic demo stream showcasing traceable AI digests.",
+            "demo": DEMO_TAG,
+        },
+        {
+            "_id": ObjectId("69d000000000000000000802"),
+            "channel_id": "DEMO-TECH",
+            "title": "Containerized Edge Media Pipelines Workshop",
+            "start_time": now + timedelta(hours=2),
+            "end_time": now + timedelta(hours=3),
+            "description": "Demonstrates EPG scheduling and multi-source health cooldowns.",
+            "demo": DEMO_TAG,
+        },
+        {
+            "_id": ObjectId("69d000000000000000000803"),
+            "channel_id": "DEMO-CAMPUS",
+            "title": "Campus Lecture: Self-Hosted Container Media Pipelines",
+            "start_time": now + timedelta(hours=1),
+            "end_time": now + timedelta(hours=2),
+            "description": "Synthetic royalty-free lecture feed.",
+            "demo": DEMO_TAG,
+        },
+    ]
+    push_events = [
+        {
+            "_id": ObjectId("69d000000000000000000901"),
+            "summary_id": SUM_TECH_ID,
+            "recording_id": REC_TECH_ID,
+            "provider": "email (demo)",
+            "status": "delivered",
+            "updated_at": now - timedelta(hours=1, minutes=39),
+            "demo": DEMO_TAG,
+        },
+        {
+            "_id": ObjectId("69d000000000000000000902"),
+            "summary_id": SUM_SCI_ID,
+            "recording_id": REC_SCI_ID,
+            "provider": "email (demo)",
+            "status": "delivered",
+            "updated_at": now - timedelta(hours=3, minutes=39),
+            "demo": DEMO_TAG,
+        },
+    ]
+    bookmarks = [
+        {
+            "_id": ObjectId("69d000000000000000000a01"),
+            "user": "default",
+            "item_type": "summary",
+            "item_id": SUM_TECH_ID,
+            "note": "Demo bookmark: click any quote to jump to the exact video second",
+            "created_at": now - timedelta(hours=1, minutes=38),
+            "demo": DEMO_TAG,
+        },
+    ]
+    settings = [
+        {
+            "key": "recording_encode",
+            "value": {
+                "enabled": True,
+                "backend": "auto",
+                "schedule_enabled": True,
+                "schedule_start": "01:00",
+                "schedule_end": "06:30",
+                "cpu_threads": 2,
+                "nice": 15,
+                "skip_if_larger": True,
+                "keep_original": False,
+                "height": 720,
+                "crf": 26,
+                "preset": "veryfast",
+            },
+            "demo": DEMO_TAG,
+            "updated_at": now,
+        },
+        {
+            "key": "watch_storage",
+            "value": {
+                "max_concurrent_channels": 3,
+                "retention_days": 7,
+                "cache_limit_gb": 4.0,
+                "evidence_limit_gb": 2.0,
+            },
+            "demo": DEMO_TAG,
+            "updated_at": now,
+        },
+    ]
+    return {
+        "channels": channels,
+        "sources": sources,
+        "recordings": recordings,
+        "transcripts": transcripts,
+        "summaries": [tech_summary, sci_summary],
+        "watch_terms": watch_terms,
+        "watch_rules": watch_rules,
+        "watch_runtime": watch_runtime,
+        "watch_coverage": watch_coverage,
+        "watch_events": watch_events,
+        "subscriptions": subscriptions,
+        "epg_programs": epg_programs,
+        "push_events": push_events,
+        "bookmarks": bookmarks,
+        "settings": settings,
+    }
+
+
 def build_demo_dataset(
     *,
     now: datetime | None = None,
     stream_base_url: str = "http://demo-streams:8099",
     media_paths: dict[str, str] | None = None,
+    locale: str = "zh-CN",
 ) -> dict[str, list[dict[str, Any]]]:
     """Build deterministic, 100% synthetic demo documents matching live schemas."""
     now = now or datetime.now(UTC)
@@ -203,6 +1039,8 @@ def build_demo_dataset(
         "shot_2a": "evidence/demo-hit-vaapi-1.jpg",
         "shot_3a": "evidence/demo-hit-agent-1.jpg",
     }
+    if _normalize_demo_locale(locale) == "en":
+        return _build_demo_dataset_en(now=now, base=base, media=media)
 
     # 1. Channels (3 neutral virtual channels)
     channels = [
@@ -1049,12 +1887,18 @@ def seed_demo_database(
     reset: bool = False,
     skip_media: bool = False,
     now: datetime | None = None,
+    locale: str = "zh-CN",
 ) -> dict[str, int]:
     """Idempotently populate MongoDB with synthetic demo documents."""
     rec_root = recordings_root or Path(os.environ.get("RECORDINGS_ROOT", "/data/recordings"))
     wm_root = watch_media_root or Path(os.environ.get("WATCH_MEDIA_ROOT", "/data/watch-media"))
     media_paths = _generate_synthetic_media(rec_root, wm_root, skip_media=skip_media)
-    dataset = build_demo_dataset(now=now, stream_base_url=stream_base_url, media_paths=media_paths)
+    dataset = build_demo_dataset(
+        now=now,
+        stream_base_url=stream_base_url,
+        media_paths=media_paths,
+        locale=locale,
+    )
 
     if reset:
         for col_name in dataset:
@@ -1080,6 +1924,7 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     parser = argparse.ArgumentParser(description="Seed synthetic royalty-free demo data into MongoDB.")
     parser.add_argument("--stream-base-url", default=os.environ.get("DEMO_STREAM_BASE_URL", "http://demo-streams:8099"))
+    parser.add_argument("--locale", default=os.environ.get("DEMO_LOCALE", "zh-CN"), help="Seed locale (zh-CN or en).")
     parser.add_argument("--reset", action="store_true", help="Remove previously seeded demo documents before reseeding.")
     parser.add_argument("--skip-media", action="store_true", help="Skip synthetic MP4/JPEG file generation.")
     args = parser.parse_args()
@@ -1090,8 +1935,9 @@ def main() -> int:
         stream_base_url=args.stream_base_url,
         reset=args.reset,
         skip_media=args.skip_media,
+        locale=args.locale,
     )
-    logger.info("demo seed complete: %s", counts)
+    logger.info("demo seed complete (locale=%s): %s", _normalize_demo_locale(args.locale), counts)
     return 0
 
 
