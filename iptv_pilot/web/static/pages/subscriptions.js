@@ -1,14 +1,21 @@
 "use strict";
 
 function subscriptionSummary(subscription) {
-  const policyTag = subscription.capture_policy === "live_only" ? " · 仅实时直播" : " · 优先回放";
+  const policyTag = t(subscription.capture_policy === "live_only" ? "subscriptions.policyLiveOnly" : "subscriptions.policyPreferCatchup");
   if (subscription.match_type === "keyword") {
-    return `${subscription.keyword}${subscription.channel_id ? ` · ${subscription.channel_id}` : " · 全部频道"}${policyTag}`;
+    const scope = subscription.channel_id ? ` · ${subscription.channel_id}` : ` · ${t("common.allChannels")}`;
+    return `${subscription.keyword}${scope}${policyTag}`;
   }
   const rule = subscription.time_rule || {};
   const configuredWeekdays = rule.weekdays || (rule.weekday === undefined || rule.weekday === null ? [] : [rule.weekday]);
-  const weekdays = configuredWeekdays.map(day => "一二三四五六日"[day]).join("、") || "每天";
-  return `${subscription.channel_id} · 周${weekdays} ${rule.time || "任意时间"} · ${rule.timezone || "Asia/Shanghai"}${subscription.match_type === "channel_schedule" ? ` · ${Math.round(rule.duration_sec / 60)} 分钟` : " · 依赖 EPG"}${policyTag}`;
+  const sep = t("common.weekdaySep");
+  const weekdays = configuredWeekdays.length
+    ? t("common.weekdayList", { days: configuredWeekdays.map(day => t(`common.weekday.${day}`)).join(sep) })
+    : t("common.everyDay");
+  const tail = subscription.match_type === "channel_schedule"
+    ? ` · ${t("common.minutes", { n: Math.round(rule.duration_sec / 60) })}`
+    : t("subscriptions.ruleDepEpg");
+  return `${subscription.channel_id} · ${weekdays} ${rule.time || t("subscriptions.ruleAnyTime")} · ${rule.timezone || "Asia/Shanghai"}${tail}${policyTag}`;
 }
 
 async function renderSubscriptions() {
@@ -19,7 +26,7 @@ async function renderSubscriptions() {
   const view = await mountPage("subscriptions");
   if (viewToken !== appState.renderToken) return;
   fillLibraryForm("subscriptions", page);
-  fillText(view, "count", `${subscriptions.length} 条`);
+  setI18n($("[data-field='count']", view), "common.countItems", { count: subscriptions.length });
   const body = $("[data-field='rows']", view);
   if (!subscriptions.length) {
     const row = document.createElement("tr");
@@ -27,19 +34,21 @@ async function renderSubscriptions() {
     cell.colSpan = 5;
     row.append(cell);
     body.append(row);
-    showEmpty(cell, "还没有订阅", "从节目单一键创建，或手动新建关键词/频道时间规则。");
+    showEmpty(cell, "subscriptions.emptyTitle", "subscriptions.emptyDetail", true);
   }
-  const typeLabel = { keyword: "关键词", channel_schedule: "独立时段（无需 EPG）" };
+  const typeLabelKeys = { keyword: "subscriptions.typeKeyword", channel_schedule: "subscriptions.typeSchedule" };
   for (const row of subscriptions) {
     const node = cloneTemplate(view, "subscription-row");
     setCol(node, "name", row.name);
-    setCol(node, "type", typeLabel[row.match_type] || "EPG 时刻匹配");
-    setCol(node, "rule", subscriptionSummary(row));
+    setI18n($("[data-col='type']", node), typeLabelKeys[row.match_type] || "subscriptions.typeEpgTime");
+    const ruleEl = $("[data-col='rule']", node);
+    setI18nUpdater(ruleEl, () => { ruleEl.textContent = subscriptionSummary(row); });
     for (const [name, enabled] of [["asr", row.asr_enabled], ["llm", row.llm_enabled], ["push", row.push_enabled]]) {
       const badge = $(`[data-col="${name}"]`, node);
       if (badge) badge.classList.toggle("success", Boolean(enabled));
     }
-    const state = setCol(node, "enabled", row.enabled ? "启用" : "已停用");
+    const state = $("[data-col='enabled']", node);
+    setI18n(state, row.enabled ? "common.enabled" : "common.paused");
     state.classList.toggle("success", Boolean(row.enabled));
     const watch = $("[data-watch-channel]", node);
     if (row.channel_id) {
@@ -49,7 +58,7 @@ async function renderSubscriptions() {
     $("[data-edit-sub]", node).dataset.editSub = row._id;
     const toggle = $("[data-toggle-sub]", node);
     toggle.dataset.toggleSub = row._id;
-    toggle.textContent = row.enabled ? "停用" : "启用";
+    setI18n(toggle, row.enabled ? "common.disabled" : "common.enable");
     toggle.classList.toggle("danger", Boolean(row.enabled));
     body.append(node);
   }
@@ -65,7 +74,7 @@ async function renderSubscriptions() {
     try {
       if (row.enabled) await api(`/api/subscriptions/${row._id}`, { method: "DELETE" });
       else await api(`/api/subscriptions/${row._id}`, { method: "PATCH", body: { enabled: true } });
-      toast(row.enabled ? "订阅已停用" : "订阅已启用");
+      toast(t(row.enabled ? "subscriptions.toggleOffToast" : "subscriptions.toggleOnToast"));
       renderRoute();
     } catch (error) { toast(error.message, "error"); }
   });

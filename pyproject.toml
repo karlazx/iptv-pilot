@@ -38,7 +38,7 @@ Issues = "https://github.com/karlazx/iptv-pilot/issues"
 include = ["iptv_pilot*"]
 
 [tool.setuptools.package-data]
-"iptv_pilot.web" = ["static/*"]
+"iptv_pilot.web" = ["static/*", "static/pages/*", "static/locales/*"]
 
 [tool.pytest.ini_options]
 addopts = "-ra"

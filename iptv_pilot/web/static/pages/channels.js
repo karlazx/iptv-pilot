@@ -11,7 +11,7 @@ async function renderChannelsAdmin() {
   const renderRows = () => {
     const filter = $("#admin-category-filter").value;
     const rows = channels.filter(row => !filter || row.category === filter);
-    $("#admin-count").textContent = `${rows.length} 个频道`;
+    setI18n($("#admin-count"), "channels.count", { count: rows.length });
     const body = $("#admin-body");
     body.replaceChildren();
     if (!rows.length) {
@@ -20,7 +20,7 @@ async function renderChannelsAdmin() {
       cell.colSpan = 7;
       holder.append(cell);
       body.append(holder);
-      showEmpty(cell, "没有频道", channels.length ? "当前筛选条件下没有频道。" : "首次使用可点击上方“添加频道”；批量导入请查看部署文档。");
+      showEmpty(cell, "channels.emptyTitle", channels.length ? "channels.emptyFiltered" : "channels.emptyFirstUse", true);
       return;
     }
     for (const row of rows) {
@@ -28,19 +28,31 @@ async function renderChannelsAdmin() {
       const node = cloneTemplate(view, "channel-row");
       $("[data-channel-id]", node).dataset.channelId = row.channel_id;
       setCol(node, "name", row.name);
-      setCol(node, "meta", `${row.channel_id}${row.name_override ? " · 已改名" : ""}${row.category_override ? " · 已改分类" : ""}`);
-      setCol(node, "category", row.category);
+      const metaEl = $("[data-col='meta']", node);
+      setI18nUpdater(metaEl, () => {
+        metaEl.textContent = `${row.channel_id}${row.name_override ? t("channels.renamedTag") : ""}${row.category_override ? t("channels.recategorizedTag") : ""}`;
+      });
+      const catEl = $("[data-col='category']", node);
+      setI18nUpdater(catEl, () => { catEl.textContent = window.IPTVI18n.translateCategory(row.category); });
       const streams = setCol(node, "streams", String(row.stream_count || 0));
-      if (row.active_state === "fallback") streams.append(document.createTextNode(" "), Object.assign(document.createElement("span"), { className: "badge warning", textContent: "回退中" }));
-      else if (row.source_locked) streams.append(document.createTextNode(" "), Object.assign(document.createElement("span"), { className: "badge info", textContent: "首选锁定" }));
+      if (row.active_state === "fallback") {
+        const b = setI18n(document.createElement("span"), "channels.fallbackBadge");
+        b.className = "badge warning";
+        streams.append(document.createTextNode(" "), b);
+      } else if (row.source_locked) {
+        const b = setI18n(document.createElement("span"), "channels.lockedBadge");
+        b.className = "badge info";
+        streams.append(document.createTextNode(" "), b);
+      }
       setCol(node, "weight", row.sort_weight ?? "—");
-      const state = setCol(node, "state", disabled ? "已禁用" : "启用");
+      const state = $("[data-col='state']", node);
+      setI18n(state, disabled ? "common.disabledPast" : "common.enabled");
       state.classList.toggle("success", !disabled);
       $("[data-admin-edit]", node).dataset.adminEdit = row.channel_id;
       $("[data-admin-detail]", node).dataset.adminDetail = row.channel_id;
       const toggle = $("[data-admin-toggle]", node);
       toggle.dataset.adminToggle = row.channel_id;
-      toggle.textContent = disabled ? "启用" : "禁用";
+      setI18n(toggle, disabled ? "common.enable" : "common.disable");
       toggle.classList.add(disabled ? "secondary" : "danger");
       if (row.source !== "iptv-api") {
         const remove = $("[data-admin-delete]", node);
@@ -58,10 +70,10 @@ async function renderChannelsAdmin() {
   });
   const batch = async disabled => {
     const ids = $$(".admin-check:checked").map(check => check.dataset.channelId);
-    if (!ids.length) return toast("请先勾选频道", "error");
+    if (!ids.length) return toast(t("channels.selectFirst"), "error");
     try {
       await api("/api/channels/batch", { method: "POST", body: { channel_ids: ids, disabled } });
-      toast(disabled ? "已批量禁用" : "已批量启用");
+      toast(t(disabled ? "channels.batchDisabledToast" : "channels.batchEnabledToast"));
       appState.channels = null;
       renderRoute();
     } catch (error) { toast(error.message, "error"); }
@@ -80,17 +92,19 @@ async function renderChannelsAdmin() {
       const row = channels.find(item => item.channel_id === toggle.dataset.adminToggle);
       try {
         await api(`/api/channels/${encodeURIComponent(row.channel_id)}`, { method: "PATCH", body: { disabled: row.disabled !== true } });
-        toast(row.disabled ? "频道已启用" : "频道已禁用");
+        toast(t(row.disabled ? "channels.enabledToast" : "channels.disabledToast"));
         appState.channels = null;
         renderRoute();
       } catch (error) { toast(error.message, "error"); }
     }
     if (del) {
       const row = channels.find(item => item.channel_id === del.dataset.adminDelete);
-      if (!confirm(`确定删除频道「${row?.name}」（${row?.channel_id}）？此操作不可撤销。`)) return;
+      if (!confirm(t("channels.confirmDelete", { name: row?.name || "", id: row?.channel_id || "" }))) return;
       try {
         await api(`/api/channels/${encodeURIComponent(row.channel_id)}`, { method: "DELETE" });
-        toast("频道已删除"); appState.channels = null; renderRoute();
+        toast(t("channels.deletedToast"));
+        appState.channels = null;
+        renderRoute();
       } catch (error) { toast(error.message, "error"); }
     }
   });

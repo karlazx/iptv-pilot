@@ -1,35 +1,86 @@
 "use strict";
 
-const watchReviewLabels = {
-  pending: "待确认", confirmed: "已确认", unconfirmed: "未确认", unavailable: "暂无可用复核",
+const watchReviewKeys = {
+  pending: "watch.review.pending",
+  confirmed: "watch.review.confirmed",
+  unconfirmed: "watch.review.unconfirmed",
+  unavailable: "watch.review.unavailable",
 };
-const watchNotificationLabels = {
-  pending: "待处理", queued: "待发送", sent: "已发送", skipped: "未发送", failed: "发送失败", unknown: "发送结果未知",
+const watchNotificationKeys = {
+  pending: "watch.notice.pending",
+  queued: "watch.notice.queued",
+  sent: "watch.notice.sent",
+  skipped: "watch.notice.skipped",
+  failed: "watch.notice.failed",
+  unknown: "watch.notice.unknown",
 };
-const watchNotificationReasons = {
-  disabled: "规则未开启提醒", quiet_hours: "静默时段", daily_limit: "已达到规则的每日额度",
-  expired: "提醒已过期", email_unconfigured: "系统邮件未配置",
-  email_rejected: "邮件服务器拒绝", delivery_interrupted: "邮件连接中断",
+const watchNotificationReasonKeys = {
+  disabled: "watch.reason.disabled",
+  quiet_hours: "watch.reason.quiet_hours",
+  daily_limit: "watch.reason.daily_limit",
+  expired: "watch.reason.expired",
+  email_unconfigured: "watch.reason.email_unconfigured",
+  email_rejected: "watch.reason.email_rejected",
+  delivery_interrupted: "watch.reason.delivery_interrupted",
 };
-const watchCaptureLabels = {
-  offline: "采集服务离线", idle: "无启用时段", starting: "正在接入直播",
-  independent: "独立监测中", reuse_recording: "复用预约录制",
-  recording_without_live_asr: "录像没有可用的实时转写",
-  paused_recording_priority: "为录制让出资源", paused_maintenance: "维护暂停",
-  paused_asr: "转写维护暂停", paused_asr_backlog: "转写积压暂停",
-  paused_disk: "磁盘达到录制预留线", paused_cache_limit: "缓存已满",
-  source_retry: "等待重连", source_unavailable: "当前无可用直播源",
-  asr_queue_full: "关注转写队列已满", asr_gap: "关注转写失败或失效",
+const watchCaptureKeys = {
+  offline: "watch.capture.offline",
+  idle: "watch.capture.idle",
+  starting: "watch.capture.starting",
+  independent: "watch.capture.independent",
+  reuse_recording: "watch.capture.reuse_recording",
+  recording_without_live_asr: "watch.capture.recording_without_live_asr",
+  paused_recording_priority: "watch.capture.paused_recording_priority",
+  paused_maintenance: "watch.capture.paused_maintenance",
+  paused_asr: "watch.capture.paused_asr",
+  paused_asr_backlog: "watch.capture.paused_asr_backlog",
+  paused_disk: "watch.capture.paused_disk",
+  paused_cache_limit: "watch.capture.paused_cache_limit",
+  source_retry: "watch.capture.source_retry",
+  source_unavailable: "watch.capture.source_unavailable",
+  asr_queue_full: "watch.capture.asr_queue_full",
+  asr_gap: "watch.capture.asr_gap",
 };
-const watchEvidenceReasons = {
-  evidence_capacity: "证据空间已满", media_unavailable: "没有可用媒体",
-  screenshot_budget: "截图已达此时段额度", render_failed: "证据生成失败",
+const watchEvidenceReasonKeys = {
+  evidence_capacity: "watch.evidence.evidence_capacity",
+  media_unavailable: "watch.evidence.media_unavailable",
+  screenshot_budget: "watch.evidence.screenshot_budget",
+  render_failed: "watch.evidence.render_failed",
 };
-const watchWeekdays = ["一", "二", "三", "四", "五", "六", "日"];
-const watchLanguages = { auto: "自动", zh: "中文", en: "英语", ja: "日语", ko: "韩语" };
+const watchLanguageKeys = {
+  auto: "watch.lang.auto",
+  zh: "watch.lang.zh",
+  en: "watch.lang.en",
+  ja: "watch.lang.ja",
+  ko: "watch.lang.ko",
+};
+const watchTriageKeys = {
+  done: "watch.triage.done",
+  fallback: "watch.triage.fallback",
+  disabled: "watch.triage.disabled",
+  filtered_noise: "watch.triage.filtered_noise",
+};
+const watchCatchupKeys = {
+  scheduled: "watch.catchup.scheduled",
+  unavailable: "watch.catchup.unavailable",
+};
 const watchTextList = value => value.split(/[\n,，]+/).map(item => item.trim()).filter(Boolean);
-
 const watchFilterState = { q: "", channel: "", review: "" };
+
+function watchCaptureLabel(state) {
+  return watchCaptureKeys[state] ? t(watchCaptureKeys[state]) : state;
+}
+
+function watchContentKey(event) {
+  if (event.triage?.is_relevant === false) return "watch.review.filteredNoise";
+  if (event.triage?.state === "done") return "watch.review.verified";
+  return watchReviewKeys[event.review_state] || null;
+}
+
+function watchContentLabel(event) {
+  const key = watchContentKey(event);
+  return key ? t(key) : "";
+}
 
 async function renderWatch() {
   const token = appState.renderToken;
@@ -61,31 +112,38 @@ async function renderWatch() {
   if (token !== appState.renderToken) return;
   const view = await mountPage("watch");
   if (token !== appState.renderToken) return;
-  fillText(view, "intro", effectiveRulesView ? "设定关注频道和时段，进入时段后自动监测。" : "查看命中原文、提醒结果和可回看的证据。");
+  setI18n($("[data-field='intro']", view), effectiveRulesView ? "watch.introRules" : "watch.introEvents");
   $("[data-field='events-link']", view).classList.toggle("secondary", effectiveRulesView);
   $("[data-field='rules-link']", view).classList.toggle("secondary", !effectiveRulesView);
   $("[data-view='rules']", view).hidden = !effectiveRulesView;
   $("[data-view='events']", view).hidden = effectiveRulesView;
   if (effectiveRulesView) {
     const list = $("[data-field='rules']", view);
-    if (!data.length) showEmpty(list, "暂无关注规则", "选择一个频道和时段，配置要查找的词。");
+    if (!data.length) showEmpty(list, "watch.emptyRulesTitle", "watch.emptyRulesDetail", true);
     for (const rule of data) {
       const node = cloneTemplate(view, "watch-rule");
       setCol(node, "name", rule.name);
       setCol(node, "channel", channelName(rule.channel_id));
       setCol(node, "time", `${rule.time_rule.time} · ${rule.time_rule.timezone}`);
-      const state = setCol(node, "state", rule.enabled ? "已启用" : "已停用");
+      const state = $("[data-col='state']", node);
+      setI18n(state, rule.enabled ? "common.enabledBadge" : "common.paused");
       state.classList.toggle("success", Boolean(rule.enabled));
       if (rule.stats) {
         const statsEl = $("[data-col='stats']", node);
-        const parts = [];
-        if (rule.stats.live_state) parts.push(`当前：${watchCaptureLabels[rule.stats.live_state] || rule.stats.live_state}`);
-        const covMin = Math.round((rule.stats.coverage_seconds_24h || 0) / 60);
-        const gapSec = Number(rule.stats.gap_seconds_24h || 0);
-        parts.push(`近 24h 覆盖 ${covMin} 分钟 / 缺口 ${gapSec} 秒`);
-        const hitCount = Number(rule.stats.recent_hits_24h || 0);
-        parts.push(rule.stats.last_hit_at ? `命中 ${hitCount} 条（最近 ${formatDateTime(rule.stats.last_hit_at)}）` : `命中 ${hitCount} 条`);
-        statsEl.textContent = parts.join(" · ");
+        setI18nUpdater(statsEl, () => {
+          const parts = [];
+          if (rule.stats.live_state) parts.push(t("watch.ruleStatsLive", { state: watchCaptureLabel(rule.stats.live_state) }));
+          const covMin = Math.round((rule.stats.coverage_seconds_24h || 0) / 60);
+          const gapSec = Number(rule.stats.gap_seconds_24h || 0);
+          parts.push(t("watch.ruleStatsCoverage", { cov: covMin, gap: gapSec }));
+          const hitCount = Number(rule.stats.recent_hits_24h || 0);
+          parts.push(
+            rule.stats.last_hit_at
+              ? t("watch.ruleStatsHitsLast", { count: hitCount, time: formatDateTime(rule.stats.last_hit_at) })
+              : t("watch.ruleStatsHits", { count: hitCount }),
+          );
+          statsEl.textContent = parts.join(" · ");
+        });
         statsEl.hidden = false;
       }
       $("[data-watch-rule]", node).dataset.watchRule = idOf(rule._id);
@@ -101,7 +159,7 @@ async function renderWatch() {
   const filterForm = $("#watch-event-filter", view);
   if (filterForm) {
     filterForm.elements.q.value = watchFilterState.q;
-    filterForm.elements.channel_id.innerHTML = '<option value="">全部频道</option>'
+    filterForm.elements.channel_id.innerHTML = `<option value="" data-i18n="common.allChannels">${esc(t("common.allChannels"))}</option>`
       + channels.map(c => `<option value="${esc(c.channel_id)}" ${c.channel_id === watchFilterState.channel ? "selected" : ""}>${esc(c.name || c.channel_id)}</option>`).join("");
     filterForm.elements.review_state.value = watchFilterState.review;
     filterForm.onsubmit = event => {
@@ -117,15 +175,21 @@ async function renderWatch() {
     };
   }
   const list = $("[data-field='events']", view);
-  if (!data.items.length) showEmpty(list, "暂无命中", "有符合规则的实时转写时会在这里显示。");
+  if (!data.items.length) showEmpty(list, "watch.emptyEventsTitle", "watch.emptyEventsDetail", true);
   for (const event of data.items) {
     const node = cloneTemplate(view, "watch-event");
     setCol(node, "term", event.term);
     setCol(node, "channel", channelName(event.channel_id));
-    setCol(node, "time", formatDateTime(event.first_at));
-    setCol(node, "review", watchContentLabel(event));
-    setCol(node, "source", event.source === "independent" ? "独立监测" : "复用录制");
-    setCol(node, "notice", watchNotificationLabels[event.notification_state]);
+    setDateNode($("[data-col='time']", node), event.first_at);
+    const reviewKey = watchContentKey(event);
+    const reviewEl = $("[data-col='review']", node);
+    if (reviewKey) setI18n(reviewEl, reviewKey);
+    else reviewEl.textContent = "";
+    setI18n($("[data-col='source']", node), event.source === "independent" ? "watch.sourceIndependent" : "watch.sourceReuse");
+    const noticeKey = watchNotificationKeys[event.notification_state];
+    const noticeEl = $("[data-col='notice']", node);
+    if (noticeKey) setI18n(noticeEl, noticeKey);
+    else noticeEl.textContent = event.notification_state || "";
     setCol(node, "text", shorten(event.triage?.headline || event.text));
     $("[data-watch-event]", node).dataset.watchEvent = idOf(event._id);
     list.append(node);
@@ -136,14 +200,14 @@ async function renderWatch() {
     const back = document.createElement("a");
     back.className = "button small secondary";
     back.href = "#/watch";
-    back.textContent = "返回最新";
+    setI18n(back, "watch.backToLatest");
     pager.append(back);
   }
   if (data.next) {
     const older = document.createElement("a");
     older.className = "button small secondary";
     older.href = `#/watch?before=${encodeURIComponent(idOf(data.next))}`;
-    older.textContent = "更早的命中";
+    setI18n(older, "watch.olderHits");
     pager.append(older);
   }
   if (pager.childElementCount) list.append(pager);
@@ -152,37 +216,37 @@ async function renderWatch() {
   if (deepEvent) showWatchEvent(deepEvent, token, { autoEscalate: deepEscalate }).catch(error => toast(error.message, "error"));
 }
 
-function watchContentLabel(event) {
-  return event.triage?.is_relevant === false ? "内容已过滤（噪声）"
-    : event.triage?.state === "done" ? "内容已核验" : watchReviewLabels[event.review_state];
-}
-const watchTriageLabels = { done: "LLM 已核验", fallback: "语境摘录（LLM 降级）", disabled: "未启用核验", filtered_noise: "已过滤噪声" };
-const watchCatchupLabels = { scheduled: "已预约整档回放追录", unavailable: "追录不可用" };
-
 function watchIntelligenceHtml(event) {
   const program = event.epg_program || {};
   const triage = event.triage || {};
   const parts = [];
   if (program.title) {
     const range = program.start_time ? `（${formatTime(program.start_time)}–${program.end_time ? formatTime(program.end_time) : "…"}）` : "";
-    parts.push(`<p class="meta-row"><span class="badge info">📺 所属节目</span>${esc(program.title)}${esc(range)}</p>`);
+    parts.push(`<p class="meta-row">${i18nSpan("watch.event.programBadge", null, "span", "badge info")}${esc(program.title)}${esc(range)}</p>`);
   }
   if (triage.headline || (triage.brief_points || []).length) {
     const points = (triage.brief_points || []).map(point => `<li>${esc(point)}</li>`).join("");
-    parts.push(`<section class="detail-section"><h3>⚡ 快讯提炼${triage.category ? ` · ${esc(triage.category)}` : ""}</h3>${triage.headline ? `<p><strong>${esc(triage.headline)}</strong></p>` : ""}${points ? `<ol style="margin:8px 0 0;">${points}</ol>` : ""}<p class="meta-row" style="margin-top:8px;"><span class="badge">${esc(watchTriageLabels[triage.state] || triage.state || "")}</span>${triage.is_relevant === false ? '<span class="badge danger">LLM 判定为噪声，已过滤邮件并返还额度</span>' : ""}${triage.reason ? ` <span>${esc(triage.reason)}</span>` : ""}</p></section>`);
+    const stateBadge = watchTriageKeys[triage.state]
+      ? i18nSpan(watchTriageKeys[triage.state], null, "span", "badge")
+      : `<span class="badge">${esc(triage.state || "")}</span>`;
+    parts.push(`<section class="detail-section"><h3><span data-i18n="watch.event.flashHeading">${esc(t("watch.event.flashHeading"))}</span>${triage.category ? ` · ${esc(triage.category)}` : ""}</h3>${triage.headline ? `<p><strong>${esc(triage.headline)}</strong></p>` : ""}${points ? `<ol style="margin:8px 0 0;">${points}</ol>` : ""}<p class="meta-row" style="margin-top:8px;">${stateBadge}${triage.is_relevant === false ? i18nSpan("watch.event.noiseRefund", null, "span", "badge danger") : ""}${triage.reason ? ` <span>${esc(triage.reason)}</span>` : ""}</p></section>`);
   } else if (triage.state) {
-    parts.push(`<p class="meta-row"><span class="badge">${esc(watchTriageLabels[triage.state] || triage.state)}</span>${triage.is_relevant === false ? '<span class="badge danger">已过滤噪声并返还额度</span>' : ""}</p>`);
+    const stateBadge = watchTriageKeys[triage.state]
+      ? i18nSpan(watchTriageKeys[triage.state], null, "span", "badge")
+      : `<span class="badge">${esc(triage.state)}</span>`;
+    parts.push(`<p class="meta-row">${stateBadge}${triage.is_relevant === false ? i18nSpan("watch.event.noiseRefundShort", null, "span", "badge danger") : ""}</p>`);
   }
-  if(event.context_paragraphs?.length) {
-    parts.push('<details class="detail-section"><summary>📖 前后报道语境</summary>' +
-      event.context_paragraphs.map(p=>`<p><small>${esc(formatDateTime(p.start_time))}–${esc(formatTime(p.end_time))}</small><br>${esc(p.text)}</p>`).join("") + '</details>');
+  if (event.context_paragraphs?.length) {
+    parts.push(`<details class="detail-section"><summary data-i18n="watch.event.contextSummary">${esc(t("watch.event.contextSummary"))}</summary>`
+      + event.context_paragraphs.map(p => `<p><small><span data-i18n-dt="${esc(p.start_time || "")}">${esc(formatDateTime(p.start_time))}</span>–<span data-i18n-time="${esc(p.end_time || "")}">${esc(formatTime(p.end_time))}</span></small><br>${esc(p.text)}</p>`).join("") + "</details>");
   } else if (event.context_text && event.context_text !== event.text) {
-    parts.push(`<details class="detail-section"><summary>📖 原始语境（旧时间标记为 UTC）</summary><p style="white-space:pre-wrap;">${esc(event.context_text)}</p></details>`);
+    parts.push(`<details class="detail-section"><summary data-i18n="watch.event.rawContextSummary">${esc(t("watch.event.rawContextSummary"))}</summary><p style="white-space:pre-wrap;">${esc(event.context_text)}</p></details>`);
   }
   if (event.catchup_recording_id) {
-    parts.push(`<p class="meta-row"><span class="badge success">${esc(watchCatchupLabels[event.catchup_state] || "已追录")}</span><a class="button small secondary" href="#/recordings?play=${encodeURIComponent(idOf(event.catchup_recording_id))}">查看追录任务</a></p>`);
+    const labelKey = watchCatchupKeys[event.catchup_state] || "watch.catchup.done";
+    parts.push(`<p class="meta-row">${i18nSpan(labelKey, null, "span", "badge success")}<a class="button small secondary" href="#/recordings?play=${encodeURIComponent(idOf(event.catchup_recording_id))}" data-i18n="watch.event.viewCatchup">${esc(t("watch.event.viewCatchup"))}</a></p>`);
   } else if (event.catchup_state === "unavailable") {
-    parts.push(`<p class="meta-row"><span class="badge warning">${esc(watchCatchupLabels.unavailable)}</span><span>${esc(event.catchup_reason || "")}</span></p>`);
+    parts.push(`<p class="meta-row">${i18nSpan("watch.catchup.unavailable", null, "span", "badge warning")}<span>${esc(event.catchup_reason || "")}</span></p>`);
   }
   return parts.join("");
 }
@@ -191,8 +255,8 @@ async function escalateWatchEvent(id, button) {
   if (button) button.disabled = true;
   try {
     const result = await api(`/api/watch/events/${encodeURIComponent(id)}/escalate-catchup`, { method: "POST" });
-    if (result.unavailable) toast(`追录不可用：${result.reason}`, "error");
-    else toast(result.deduplicated ? "该节目已在追录队列（幂等复用）" : "已预约播完后 30× 极速追录整档节目");
+    if (result.unavailable) toast(t("watch.event.escalateUnavailable", { reason: result.reason }), "error");
+    else toast(t(result.deduplicated ? "watch.event.escalateDedup" : "watch.event.escalateQueued"));
     await showWatchEvent(id, appState.renderToken);
   } catch (error) {
     if (button) button.disabled = false;
@@ -211,26 +275,52 @@ async function showWatchEvent(id, token, options = {}) {
   const evidence = event.evidence || {};
   const screenshots = evidence.screenshots || [];
   const showClip = playback && event.media.url;
-  const reason = event.media.state === "expired" ? "证据已过期"
-    : watchEvidenceReasons[evidence.reason] || (event.media.state === "saving" ? "证据正在生成" : "暂无可用录像");
+  const reasonKey = event.media.state === "expired" ? "watch.evidence.expired"
+    : watchEvidenceReasonKeys[evidence.reason] || (event.media.state === "saving" ? "watch.evidence.saving" : "watch.evidence.noVideo");
   const assistant = appState.extensionPages?.assistant
-    ? `<a class="button secondary" href="#/assistant?watch_event=${encodeURIComponent(idOf(event._id))}">✦ 带着此语境问智能助手</a>` : "";
+    ? `<a class="button secondary" href="#/assistant?watch_event=${encodeURIComponent(idOf(event._id))}" data-i18n="watch.event.askAssistant">${esc(t("watch.event.askAssistant"))}</a>` : "";
+  const reviewKey = watchContentKey(event);
+  const noticeKey = watchNotificationKeys[event.notification_state];
+  const noticeReasonKey = watchNotificationReasonKeys[event.notification_reason];
+  const escalateKey = event.triage?.is_relevant === false ? "watch.event.escalateFilteredBtn" : "watch.event.escalateBtn";
   openModal(event.term, `<div class="detail-stack">
-    <p class="meta-row">${esc(channel)} · ${esc(formatDateTime(event.first_at))} · ${esc(watchContentLabel(event))}</p>
+    <p class="meta-row">${esc(channel)} · <span data-i18n-dt="${esc(event.first_at || "")}">${esc(formatDateTime(event.first_at))}</span> · ${reviewKey ? i18nSpan(reviewKey) : ""}</p>
     <p>${esc(event.text)}</p>
     ${watchIntelligenceHtml(event)}
-    <p class="meta-row">提醒 ${esc(watchNotificationLabels[event.notification_state])}
-      ${esc(watchNotificationReasons[event.notification_reason] || "")}</p>
-    ${evidence.start_at ? `<p class="meta-row">片段 ${esc(formatTime(evidence.start_at))} 至 ${esc(formatTime(evidence.end_at))}
-      ${evidence.partial ? " · 部分时段缺失" : ""}</p>` : ""}
+    <p class="meta-row" id="watch-notice-meta"></p>
+    ${evidence.start_at ? `<p class="meta-row" id="watch-clip-meta"></p>` : ""}
     ${screenshots.length ? `<div class="watch-screenshots">${screenshots.map((shot, index) =>
-      `<button type="button" class="button secondary" data-watch-shot="${index}" title="定位到截图">
-      <img src="${esc(shot.url)}" alt="关键截图 ${index + 1}" loading="lazy"></button>`).join("")}</div>` : ""}
-    ${playback ? '<button class="button" id="watch-play" type="button">从命中位置回看</button>'
-    : `<p class="meta-row">${esc(reason)} · 此处保留命中原文</p>`}
+      `<button type="button" class="button secondary" data-watch-shot="${index}" data-i18n-title="watch.event.shotTitle" title="${esc(t("watch.event.shotTitle"))}">
+      <img src="${esc(shot.url)}" alt="${esc(t("watch.event.shotAlt", { index: index + 1 }))}" loading="lazy"></button>`).join("")}</div>` : ""}
+    ${playback ? `<button class="button" id="watch-play" type="button" data-i18n="watch.event.playFromHit">${esc(t("watch.event.playFromHit"))}</button>`
+    : `<p class="meta-row" id="watch-no-clip-reason"></p>`}
     ${showClip ? '<div class="video-shell" id="watch-video-shell" hidden><video id="watch-video" controls preload="metadata" playsinline></video></div>' : ""}
-    <div class="button-row">${!event.catchup_recording_id && event.catchup_state !== "unavailable" ? `<button class="button" id="watch-escalate" type="button" title="播完后由 Catchup 30× 极速拉回整期节目并转写摘要">${event.triage?.is_relevant===false?"手动追录此已过滤片段所在节目":"⚡ 追录当期完整节目并摘要"}</button>` : ""}${assistant}</div>
+    <div class="button-row">${!event.catchup_recording_id && event.catchup_state !== "unavailable" ? `<button class="button" id="watch-escalate" type="button" data-i18n-title="watch.event.escalateTitle" title="${esc(t("watch.event.escalateTitle"))}" data-i18n="${escalateKey}">${esc(t(escalateKey))}</button>` : ""}${assistant}</div>
     </div>`);
+  const noticeMeta = $("#watch-notice-meta");
+  if (noticeMeta) {
+    setI18nUpdater(noticeMeta, () => {
+      noticeMeta.textContent = t("watch.event.noticeLine", {
+        state: noticeKey ? t(noticeKey) : (event.notification_state || ""),
+        reason: noticeReasonKey ? t(noticeReasonKey) : "",
+      }).trim();
+    });
+  }
+  const clipMeta = $("#watch-clip-meta");
+  if (clipMeta) {
+    setI18nUpdater(clipMeta, () => {
+      clipMeta.textContent = t("watch.event.clipLine", {
+        start: formatTime(evidence.start_at),
+        end: formatTime(evidence.end_at),
+      }) + (evidence.partial ? t("watch.event.clipPartial") : "");
+    });
+  }
+  const noClipEl = $("#watch-no-clip-reason");
+  if (noClipEl) {
+    setI18nUpdater(noClipEl, () => {
+      noClipEl.textContent = t("watch.event.keepOriginalText", { reason: t(reasonKey) });
+    });
+  }
   $("#watch-escalate")?.addEventListener("click", event2 => escalateWatchEvent(idOf(event._id), event2.currentTarget));
   let pendingOffset = 0;
   const play = offset => {
@@ -247,7 +337,7 @@ async function showWatchEvent(id, token, options = {}) {
     };
     $("#watch-video-shell").hidden = false;
     if (!player.getAttribute("src")) {
-      player.addEventListener("loadedmetadata", seek, {once: true});
+      player.addEventListener("loadedmetadata", seek, { once: true });
       player.src = event.media.url;
     } else if (player.readyState) {
       seek();
@@ -258,8 +348,8 @@ async function showWatchEvent(id, token, options = {}) {
     play(screenshots[Number(button.dataset.watchShot)].offset)));
 }
 
-function watchNumberField(label, name, value, min, max) {
-  return `<label class="field"><span>${esc(label)}</span><input class="input" name="${esc(name)}" type="number" min="${min}" max="${max}" required value="${esc(String(value))}"></label>`;
+function watchNumberField(labelKey, name, value, min, max) {
+  return `<label class="field"><span data-i18n="${esc(labelKey)}">${esc(t(labelKey))}</span><input class="input" name="${esc(name)}" type="number" min="${min}" max="${max}" required value="${esc(String(value))}"></label>`;
 }
 
 async function showWatchRule(channels, rule, prefillTerm = "") {
@@ -269,41 +359,46 @@ async function showWatchRule(channels, rule, prefillTerm = "") {
   const initialKeywords = rule?.keywords || (prefillTerm ? [prefillTerm] : []);
   const schedule = rule?.time_rule || {};
   const language = rule?.language || "auto";
-  openModal(rule ? "编辑关注规则" : "新建关注规则", `<form class="form-grid" id="watch-rule-form">
-    <label class="field"><span>名称</span><input class="input" name="name" required maxlength="100" value="${esc(rule?.name || "")}"></label>
-    <label class="field"><span>频道</span><select class="select" name="channel_id" required>${channelOptions(channels, rule?.channel_id, false)}</select></label>
-    <fieldset class="wide"><legend>监测星期</legend><div class="button-row">${watchWeekdays.map((label, i) =>
-      `<label><input name="weekdays" type="checkbox" value="${i}" ${(schedule.weekdays || [0, 1, 2, 3, 4, 5, 6]).includes(i) ? "checked" : ""}> 周${label}</label>`).join("")}</div></fieldset>
-    <label class="field"><span>开始时间</span><input class="input" name="time" type="time" required value="${esc(schedule.time || "19:00")}"></label>
-    ${watchNumberField("持续时长（秒）", "duration_sec", schedule.duration_sec ?? 3600, 60, 86400)}
-    <label class="field"><span>时区</span><input class="input" name="timezone" required value="${esc(schedule.timezone || "Asia/Shanghai")}"></label>
-    <label class="field"><span>独立监测识别语言</span><select class="select" name="language">${Object.entries(watchLanguages).map(([value, text]) =>
-      `<option value="${value}" ${value === language ? "selected" : ""}>${text}</option>`).join("")}</select></label>
-    <label class="field wide"><span>命中词（逗号或换行分隔）</span><textarea class="input" name="keywords">${esc(initialKeywords.join("\n"))}</textarea></label>
-    <label class="field wide"><span>词表词条（可多选）</span><select class="select" name="term_ids" multiple></select></label>
-    <label class="field wide"><span>排除词（逗号或换行分隔）</span><textarea class="input" name="exclude">${esc((rule?.exclude || []).join("\n"))}</textarea></label>
-    <details class="wide"><summary>提醒与证据</summary><div class="form-grid">
-      <label><input name="notify" type="checkbox" ${rule?.notify ? "checked" : ""}> 邮件提醒</label>
-      ${watchNumberField("每日提醒额度", "daily_limit", rule?.daily_limit ?? 3, 1, 100)}
-      <label class="field"><span>静默开始</span><input class="input" name="quiet_start" type="time" value="${esc(rule?.quiet?.start || "")}"></label>
-      <label class="field"><span>静默结束</span><input class="input" name="quiet_end" type="time" value="${esc(rule?.quiet?.end || "")}"></label>
-      ${watchNumberField("合并窗口（分钟）", "cooldown_minutes", rule?.cooldown_minutes ?? 15, 1, 1440)}
-      ${watchNumberField("命中前留存（秒）", "pre_seconds", rule?.pre_seconds ?? 30, 0, 300)}
-      ${watchNumberField("命中后留存（秒）", "post_seconds", rule?.post_seconds ?? 60, 0, 300)}
-      ${watchNumberField("每条命中的截图上限", "screenshots", rule?.screenshots ?? 2, 0, 5)}
-      <label class="check wide"><input name="llm_triage" type="checkbox" ${rule?.llm_triage !== false ? "checked" : ""}> LLM 误报过滤与快讯提炼（异常时自动降级为语境摘录，绝不漏报）</label>
-      <label class="check wide"><input name="filter_noise" type="checkbox" ${rule?.filter_noise !== false ? "checked" : ""}> 判定为广告/同音误报时不发邮件并返还当日额度（事件仍保留可复查）</label>
-      <label class="field wide"><span>整档节目自动追录</span><select class="select" name="auto_catchup">
-        <option value="off" ${(rule?.auto_catchup || "off") === "off" ? "selected" : ""}>关闭</option>
-        <option value="relevant_only" ${rule?.auto_catchup === "relevant_only" ? "selected" : ""}>仅 LLM 成功判定相关时（模型未启或异常时仅手动追录）</option>
-        <option value="always" ${rule?.auto_catchup === "always" ? "selected" : ""}>每次命中都追录当期节目（不受邮件过滤影响）</option>
+  const titleKey = rule ? "watch.rule.editTitle" : "watch.rule.createTitle";
+  openModal(t(titleKey), `<form class="form-grid" id="watch-rule-form">
+    <label class="field"><span data-i18n="watch.rule.name">${esc(t("watch.rule.name"))}</span><input class="input" name="name" required maxlength="100" value="${esc(rule?.name || "")}"></label>
+    <label class="field"><span data-i18n="common.channel">${esc(t("common.channel"))}</span><select class="select" name="channel_id" required>${channelOptions(channels, rule?.channel_id, false)}</select></label>
+    <fieldset class="wide"><legend data-i18n="watch.rule.weekdaysLegend">${esc(t("watch.rule.weekdaysLegend"))}</legend><div class="button-row">${[0,1,2,3,4,5,6].map(i =>
+      `<label><input name="weekdays" type="checkbox" value="${i}" ${(schedule.weekdays || [0, 1, 2, 3, 4, 5, 6]).includes(i) ? "checked" : ""}> <span ${i18nAttrs("common.weekdayPrefixed", { day: t(`common.weekday.${i}`) })} data-wd-idx="${i}">${esc(t("common.weekdayPrefixed", { day: t(`common.weekday.${i}`) }))}</span></label>`).join("")}</div></fieldset>
+    <label class="field"><span data-i18n="watch.rule.startTime">${esc(t("watch.rule.startTime"))}</span><input class="input" name="time" type="time" required value="${esc(schedule.time || "19:00")}"></label>
+    ${watchNumberField("watch.rule.duration", "duration_sec", schedule.duration_sec ?? 3600, 60, 86400)}
+    <label class="field"><span data-i18n="watch.rule.timezone">${esc(t("watch.rule.timezone"))}</span><input class="input" name="timezone" required value="${esc(schedule.timezone || "Asia/Shanghai")}"></label>
+    <label class="field"><span data-i18n="watch.rule.language">${esc(t("watch.rule.language"))}</span><select class="select" name="language">${Object.entries(watchLanguageKeys).map(([value, key]) =>
+      `<option value="${value}" data-i18n="${key}" ${value === language ? "selected" : ""}>${esc(t(key))}</option>`).join("")}</select></label>
+    <label class="field wide"><span data-i18n="watch.rule.keywords">${esc(t("watch.rule.keywords"))}</span><textarea class="input" name="keywords">${esc(initialKeywords.join("\n"))}</textarea></label>
+    <label class="field wide"><span data-i18n="watch.rule.terms">${esc(t("watch.rule.terms"))}</span><select class="select" name="term_ids" multiple></select></label>
+    <label class="field wide"><span data-i18n="watch.rule.exclude">${esc(t("watch.rule.exclude"))}</span><textarea class="input" name="exclude">${esc((rule?.exclude || []).join("\n"))}</textarea></label>
+    <details class="wide"><summary data-i18n="watch.rule.notifySection">${esc(t("watch.rule.notifySection"))}</summary><div class="form-grid">
+      <label><input name="notify" type="checkbox" ${rule?.notify ? "checked" : ""}> <span data-i18n="watch.rule.notifyEmail">${esc(t("watch.rule.notifyEmail"))}</span></label>
+      ${watchNumberField("watch.rule.dailyLimit", "daily_limit", rule?.daily_limit ?? 3, 1, 100)}
+      <label class="field"><span data-i18n="watch.rule.quietStart">${esc(t("watch.rule.quietStart"))}</span><input class="input" name="quiet_start" type="time" value="${esc(rule?.quiet?.start || "")}"></label>
+      <label class="field"><span data-i18n="watch.rule.quietEnd">${esc(t("watch.rule.quietEnd"))}</span><input class="input" name="quiet_end" type="time" value="${esc(rule?.quiet?.end || "")}"></label>
+      ${watchNumberField("watch.rule.cooldown", "cooldown_minutes", rule?.cooldown_minutes ?? 15, 1, 1440)}
+      ${watchNumberField("watch.rule.preSeconds", "pre_seconds", rule?.pre_seconds ?? 30, 0, 300)}
+      ${watchNumberField("watch.rule.postSeconds", "post_seconds", rule?.post_seconds ?? 60, 0, 300)}
+      ${watchNumberField("watch.rule.screenshots", "screenshots", rule?.screenshots ?? 2, 0, 5)}
+      <label class="check wide"><input name="llm_triage" type="checkbox" ${rule?.llm_triage !== false ? "checked" : ""}> <span data-i18n="watch.rule.llmTriage">${esc(t("watch.rule.llmTriage"))}</span></label>
+      <label class="check wide"><input name="filter_noise" type="checkbox" ${rule?.filter_noise !== false ? "checked" : ""}> <span data-i18n="watch.rule.filterNoise">${esc(t("watch.rule.filterNoise"))}</span></label>
+      <label class="field wide"><span data-i18n="watch.rule.autoCatchup">${esc(t("watch.rule.autoCatchup"))}</span><select class="select" name="auto_catchup">
+        <option value="off" data-i18n="watch.rule.autoCatchupOff" ${(rule?.auto_catchup || "off") === "off" ? "selected" : ""}>${esc(t("watch.rule.autoCatchupOff"))}</option>
+        <option value="relevant_only" data-i18n="watch.rule.autoCatchupRelevant" ${rule?.auto_catchup === "relevant_only" ? "selected" : ""}>${esc(t("watch.rule.autoCatchupRelevant"))}</option>
+        <option value="always" data-i18n="watch.rule.autoCatchupAlways" ${rule?.auto_catchup === "always" ? "selected" : ""}>${esc(t("watch.rule.autoCatchupAlways"))}</option>
       </select></label>
-      <p class="form-hint wide">「仅 LLM 成功判定相关时」须开启 LLM 判定且判定明确相关；「每次命中都追录」独立于邮件过滤。播完约 2 分钟由 Catchup 30× 拉回整期节目，同档仅拉一次，需频道已配置可用回放源。</p>
+      <p class="form-hint wide" data-i18n="watch.rule.autoCatchupHint">${esc(t("watch.rule.autoCatchupHint"))}</p>
     </div></details>
-    <label><input name="enabled" type="checkbox" ${rule?.enabled ? "checked" : ""}> 启用关注</label>
-    <div class="modal-actions wide"><button class="button" type="submit">保存规则</button></div>
-  </form>`, true);
+    <label><input name="enabled" type="checkbox" ${rule?.enabled ? "checked" : ""}> <span data-i18n="watch.rule.enableToggle">${esc(t("watch.rule.enableToggle"))}</span></label>
+    <div class="modal-actions wide"><button class="button" type="submit" data-i18n="watch.rule.saveBtn">${esc(t("watch.rule.saveBtn"))}</button></div>
+  </form>`, true, { titleKey });
   const form = $("#watch-rule-form");
+  $$("[data-wd-idx]", form).forEach(el => {
+    const idx = el.dataset.wdIdx;
+    setI18nUpdater(el, () => { el.textContent = t("common.weekdayPrefixed", { day: t(`common.weekday.${idx}`) }); });
+  });
   const syncTerms = selected => {
     form.elements.term_ids.innerHTML = terms
       .filter(term => !term.channel_id || term.channel_id === form.elements.channel_id.value)
@@ -313,12 +408,12 @@ async function showWatchRule(channels, rule, prefillTerm = "") {
   form.elements.channel_id.addEventListener("change", () => syncTerms([...form.elements.term_ids.selectedOptions].map(option => option.value)));
   bindWatchForm(form, rule ? `/api/watch/rules/${idOf(rule._id)}` : "/api/watch/rules", rule, formData => {
     const start = formData.get("quiet_start"), end = formData.get("quiet_end");
-    if (Boolean(start) !== Boolean(end)) throw new Error("请填写完整静默时段");
+    if (Boolean(start) !== Boolean(end)) throw new Error(t("watch.rule.errQuietIncomplete"));
     const weekdays = formData.getAll("weekdays").map(Number);
     const keywords = watchTextList(formData.get("keywords"));
     const termIds = formData.getAll("term_ids");
-    if (!weekdays.length) throw new Error("请至少选择一个监测星期");
-    if (!keywords.length && !termIds.length) throw new Error("请填写命中词或选择词条");
+    if (!weekdays.length) throw new Error(t("watch.rule.errWeekdaysRequired"));
+    if (!keywords.length && !termIds.length) throw new Error(t("watch.rule.errKeywordsRequired"));
     return {
       name: formData.get("name"), channel_id: formData.get("channel_id"),
       time_rule: {
@@ -347,25 +442,41 @@ async function renderWatchStorage() {
   const capture = status.capture || {};
   const gaps = status.coverage_gaps || [];
   const activeChannels = Array.isArray(capture.channels) && capture.channels.length ? capture.channels : [];
-  const captureText = activeChannels.length
-    ? activeChannels.map(item => `${watchCaptureLabels[item.state] || item.state} ${item.channel_id || ""}`.trim()).join(" · ")
-    : `${watchCaptureLabels[capture.state] || capture.state} ${capture.channel_id || ""}`.trim();
-  const limitText = status.max_concurrent_channels ? `（上限 ${status.max_concurrent_channels} 路）` : "";
-  fillText(view, "capture", `${captureText}${limitText}`);
-  fillText(view, "usage", `缓存 ${formatBytes(status.cache_bytes)} · 证据 ${formatBytes(status.evidence_bytes)} · 转写积压 ${status.queue_lag_seconds} 秒`);
+  const captureEl = $("[data-field='capture']", view);
+  setI18nUpdater(captureEl, () => {
+    const captureText = activeChannels.length
+      ? activeChannels.map(item => `${watchCaptureLabel(item.state)} ${item.channel_id || ""}`.trim()).join(" · ")
+      : `${watchCaptureLabel(capture.state)} ${capture.channel_id || ""}`.trim();
+    const limitText = status.max_concurrent_channels ? t("watchStorage.limitSuffix", { max: status.max_concurrent_channels }) : "";
+    captureEl.textContent = `${captureText}${limitText}`;
+  });
+  setI18n($("[data-field='usage']", view), "watchStorage.usageLine", {
+    cache: formatBytes(status.cache_bytes),
+    evidence: formatBytes(status.evidence_bytes),
+    lag: status.queue_lag_seconds,
+  });
   if (status.runtime) {
     const runtime = $("[data-field='runtime']", view);
     runtime.hidden = false;
-    runtime.textContent = `转写 ${status.runtime.engine} · ${status.runtime.device} · ${status.runtime.language || ""}`;
+    setI18n(runtime, "watchStorage.runtimeLine", {
+      engine: status.runtime.engine,
+      device: status.runtime.device,
+      language: status.runtime.language || "",
+    });
   }
   if (gaps.length) {
     const box = $("[data-field='gaps']", view);
-    const heading = document.createElement("h3");
-    heading.textContent = "最近覆盖缺口";
+    const heading = setI18n(document.createElement("h3"), "watchStorage.gapsHeading");
     const list = document.createElement("ul");
     for (const gap of gaps) {
       const item = document.createElement("li");
-      item.textContent = `${formatDateTime(gap.start_at)} 至 ${formatDateTime(gap.through)} · ${watchCaptureLabels[gap.state] || gap.state}`;
+      setI18nUpdater(item, () => {
+        item.textContent = t("watchStorage.gapLine", {
+          start: formatDateTime(gap.start_at),
+          end: formatDateTime(gap.through),
+          state: watchCaptureLabel(gap.state),
+        });
+      });
       list.append(item);
     }
     box.append(heading, list);
@@ -392,12 +503,14 @@ async function renderWatchTerms() {
   const view = await mountPage("watch-terms");
   if (token !== appState.renderToken) return;
   const list = $("[data-field='terms']", view);
-  if (!terms.length) showEmpty(list, "暂无词条", "添加名称和常用别名，再到关注规则选择词条。");
+  if (!terms.length) showEmpty(list, "watchTerms.emptyTitle", "watchTerms.emptyDetail", true);
   for (const term of terms) {
     const node = cloneTemplate(view, "watch-term");
     setCol(node, "name", term.name);
-    setCol(node, "channel", term.channel_id ? channelName(term.channel_id) : "全局");
-    setCol(node, "aliases", term.aliases.join("、"));
+    const chEl = $("[data-col='channel']", node);
+    if (term.channel_id) chEl.textContent = channelName(term.channel_id);
+    else setI18n(chEl, "watchTerms.global");
+    setCol(node, "aliases", term.aliases.join(" / "));
     $("[data-watch-term]", node).dataset.watchTerm = idOf(term._id);
     list.append(node);
   }
@@ -407,15 +520,19 @@ async function renderWatchTerms() {
 }
 
 function showWatchTerm(channels, term) {
-  openModal(term ? "编辑词条" : "新增词条", `<form id="watch-term-form" class="form-grid">
-    <label class="field"><span>规范词</span><input name="name" class="input" required maxlength="100" value="${esc(term?.name || "")}"></label>
-    <label class="field"><span>适用频道</span><select name="channel_id" class="select" ${term ? "disabled" : ""}>
-      <option value="">全局</option>${channelOptions(channels, term?.channel_id, false)}</select></label>
-    <label class="field wide"><span>别名（逗号或换行分隔）</span><textarea name="aliases" class="input">${esc((term?.aliases || []).join("\n"))}</textarea></label>
-    <div class="modal-actions wide"><button class="button" type="submit">保存词条</button></div></form>`);
+  const titleKey = term ? "watchTerms.editTitle" : "watchTerms.createTitle";
+  openModal(t(titleKey), `<form id="watch-term-form" class="form-grid">
+    <label class="field"><span data-i18n="watchTerms.canonicalName">${esc(t("watchTerms.canonicalName"))}</span><input name="name" class="input" required maxlength="100" value="${esc(term?.name || "")}"></label>
+    <label class="field"><span data-i18n="watchTerms.scopeChannel">${esc(t("watchTerms.scopeChannel"))}</span><select name="channel_id" class="select" ${term ? "disabled" : ""}>
+      <option value="" data-i18n="watchTerms.global">${esc(t("watchTerms.global"))}</option>${channelOptions(channels, term?.channel_id, false)}</select></label>
+    <label class="field wide"><span data-i18n="watchTerms.aliases">${esc(t("watchTerms.aliases"))}</span><textarea name="aliases" class="input">${esc((term?.aliases || []).join("\n"))}</textarea></label>
+    <div class="modal-actions wide"><button class="button" type="submit" data-i18n="watchTerms.saveBtn">${esc(t("watchTerms.saveBtn"))}</button></div></form>`, false, { titleKey });
   bindWatchForm($("#watch-term-form"), term ? `/api/watch/terms/${idOf(term._id)}` : "/api/watch/terms", term,
-    data => ({name: data.get("name"), channel_id: (term ? term.channel_id : data.get("channel_id")) || null,
-      aliases: watchTextList(data.get("aliases"))}));
+    data => ({
+      name: data.get("name"),
+      channel_id: (term ? term.channel_id : data.get("channel_id")) || null,
+      aliases: watchTextList(data.get("aliases")),
+    }));
 }
 
 function bindWatchForm(form, path, existing, makeBody) {
@@ -424,9 +541,9 @@ function bindWatchForm(form, path, existing, makeBody) {
     const submit = $("button[type=submit]", form);
     submit.disabled = true;
     try {
-      await api(path, {method: existing ? "PUT" : "POST", body: makeBody(new FormData(form))});
+      await api(path, { method: existing ? "PUT" : "POST", body: makeBody(new FormData(form)) });
       closeModal();
-      toast("已保存");
+      toast(t("common.saved"));
       await renderRoute();
     } catch (error) {
       toast(error.message, "error");

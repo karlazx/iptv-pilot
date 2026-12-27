@@ -1,5 +1,70 @@
 "use strict";
 
+const I18N = window.IPTVI18n;
+const t = (key, params = null, options = {}) => I18N.t(key, params, options);
+const i18nAttrs = (key, params = null) => I18N.i18nAttrs(key, params);
+const i18nSpan = (key, params = null, tag = "span", extraClass = "") => I18N.i18nSpan(key, params, tag, extraClass);
+
+function setI18n(el, key, params = null) {
+  if (!el) return el;
+  el.removeAttribute("data-i18n-dynamic");
+  delete el.__iptvI18nUpdate;
+  el.setAttribute("data-i18n", key);
+  if (params && typeof params === "object") el.setAttribute("data-i18n-params", JSON.stringify(params));
+  else el.removeAttribute("data-i18n-params");
+  el.textContent = t(key, params);
+  return el;
+}
+
+function setI18nAttr(el, attr, key, params = null) {
+  if (!el) return el;
+  el.setAttribute(`data-i18n-${attr}`, key);
+  if (params && typeof params === "object") el.setAttribute(`data-i18n-${attr}-params`, JSON.stringify(params));
+  else el.removeAttribute(`data-i18n-${attr}-params`);
+  el.setAttribute(attr, t(key, params));
+  return el;
+}
+
+function setI18nUpdater(el, fn) {
+  if (!el) return el;
+  el.removeAttribute("data-i18n");
+  el.removeAttribute("data-i18n-params");
+  el.setAttribute("data-i18n-dynamic", "1");
+  el.__iptvI18nUpdate = fn;
+  fn(I18N.getLocale());
+  return el;
+}
+
+function setDateNode(el, value, tz = "") {
+  if (!el) return el;
+  if (!value) {
+    el.removeAttribute("data-i18n-dt");
+    el.removeAttribute("data-i18n-tz");
+    el.textContent = "—";
+    return el;
+  }
+  el.setAttribute("data-i18n-dt", String(value));
+  if (tz) el.setAttribute("data-i18n-tz", tz);
+  else el.removeAttribute("data-i18n-tz");
+  el.textContent = formatDateTime(value, tz ? { timeZone: tz } : {});
+  return el;
+}
+
+function setTimeNode(el, value, tz = "") {
+  if (!el) return el;
+  if (!value) {
+    el.removeAttribute("data-i18n-time");
+    el.removeAttribute("data-i18n-tz");
+    el.textContent = "—";
+    return el;
+  }
+  el.setAttribute("data-i18n-time", String(value));
+  if (tz) el.setAttribute("data-i18n-tz", tz);
+  else el.removeAttribute("data-i18n-tz");
+  el.textContent = formatTime(value, tz ? { timeZone: tz } : {});
+  return el;
+}
+
 const appState = {
   channels: null,
   bookmarks: null,
@@ -15,35 +80,64 @@ const appState = {
   modalStack: [],
   currentModalContext: null,
   inlinePlayer: null,
+  currentRoute: "epg",
+  healthState: "connecting",
+  modalTitleUpdater: null,
+  extensionPages: {},
 };
 
-const routeMeta = {
-  epg: ["节目单", "频道与节目单"],
-  channels: ["频道管理", "管理频道"],
-  sources: ["直播源", "管理直播线路"],
-  subscriptions: ["我的订阅", "订阅规则"],
-  watch: ["关注", "实时内容关注"],
-  "watch-terms": ["专名词表", "系统设置"],
-  "watch-storage": ["关注存储与状态", "系统设置"],
-  recordings: ["录制与处理", "录制任务"],
-  summaries: ["节目摘要", "智能摘要"],
-  bookmarks: ["我的收藏", "收藏内容"],
-  status: ["运行状态", "系统设置"],
-  system: ["通用设置", "系统设置"],
+const routeMetaKeys = {
+  epg: ["route.epg.title", "route.epg.eyebrow"],
+  channels: ["route.channels.title", "route.channels.eyebrow"],
+  sources: ["route.sources.title", "route.sources.eyebrow"],
+  subscriptions: ["route.subscriptions.title", "route.subscriptions.eyebrow"],
+  watch: ["route.watch.title", "route.watch.eyebrow"],
+  "watch-terms": ["route.watch-terms.title", "route.watch-terms.eyebrow"],
+  "watch-storage": ["route.watch-storage.title", "route.watch-storage.eyebrow"],
+  recordings: ["route.recordings.title", "route.recordings.eyebrow"],
+  summaries: ["route.summaries.title", "route.summaries.eyebrow"],
+  bookmarks: ["route.bookmarks.title", "route.bookmarks.eyebrow"],
+  status: ["route.status.title", "route.status.eyebrow"],
+  system: ["route.system.title", "route.system.eyebrow"],
 };
+
+const routeMeta = Object.create(null);
+
+function resolveExtensionText(page, field, locale = I18N.getLocale()) {
+  const key = page?.[`${field}_key`];
+  if (key && I18N.hasKey(key, locale)) return t(key);
+  const localizedMap = page?.[`${field}s`];
+  if (localizedMap && typeof localizedMap === "object") {
+    if (localizedMap[locale]) return localizedMap[locale];
+    const short = locale.split("-")[0];
+    if (localizedMap[short]) return localizedMap[short];
+  }
+  return field === "eyebrow" ? (page?.eyebrow || t("shell.extensionEyebrow")) : (page?.title || "");
+}
+
+function getRouteMeta(route) {
+  if (routeMetaKeys[route]) {
+    const [titleKey, eyebrowKey] = routeMetaKeys[route];
+    return [t(titleKey), t(eyebrowKey)];
+  }
+  const ext = appState.extensionPages?.[route];
+  if (ext) return [resolveExtensionText(ext, "title"), resolveExtensionText(ext, "eyebrow")];
+  if (routeMeta[route]) return routeMeta[route];
+  return null;
+}
 
 const statusMeta = {
-  queued: ["等待录制", "info"],
-  cancelled: ["已取消", ""],
-  recording: ["录制中", "danger"],
-  completed: ["录制完成", "success"],
-  asr_processing: ["转写中", "warning"],
-  asr_done: ["转写完成", "success"],
-  summarizing: ["摘要中", "warning"],
-  summarized: ["处理完成", "success"],
-  failed: ["录制失败", "danger"],
-  asr_failed: ["转写失败", "danger"],
-  summary_failed: ["摘要失败", "danger"],
+  queued: ["status.queued", "info"],
+  cancelled: ["status.cancelled", ""],
+  recording: ["status.recording", "danger"],
+  completed: ["status.completed", "success"],
+  asr_processing: ["status.asr_processing", "warning"],
+  asr_done: ["status.asr_done", "success"],
+  summarizing: ["status.summarizing", "warning"],
+  summarized: ["status.summarized", "success"],
+  failed: ["status.failed", "danger"],
+  asr_failed: ["status.asr_failed", "danger"],
+  summary_failed: ["status.summary_failed", "danger"],
 };
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -61,17 +155,11 @@ function localDateValue(date = new Date()) {
 }
 
 function formatDateTime(value, options = {}) {
-  if (!value) return "—";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "—";
-  return new Intl.DateTimeFormat("zh-CN", {
-    month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
-    hour12: false, ...options,
-  }).format(date);
+  return I18N.formatDateTime(value, options);
 }
 
-function formatTime(value) {
-  return formatDateTime(value, { month: undefined, day: undefined });
+function formatTime(value, options = {}) {
+  return I18N.formatTime(value, options);
 }
 
 function formatBytes(value) {
@@ -92,7 +180,7 @@ function idOf(value) {
   return typeof value === "string" ? value : value?.$oid || "";
 }
 
-// ---全站 Hash 行动深链-------------------------------------------------------
+// --- Hash deep links --------------------------------------------------------
 function hashQuery() {
   return new URLSearchParams(location.hash.split("?")[1] || "");
 }
@@ -112,7 +200,7 @@ function navigateHash(target) {
   else location.hash = target;
 }
 
-// ---多动作实体行动芯片气泡菜单----------------------------------------------
+// --- Multi-action entity menu -----------------------------------------------
 function closeEntityActionMenu() {
   document.getElementById("entity-action-menu")?.remove();
   appState.entityMenuAnchor = null;
@@ -121,22 +209,22 @@ function openEntityActionMenu(anchor, entity) {
   closeEntityActionMenu();
   const q = encodeURIComponent(entity);
   const items = [
-    ["summaries", "🔍 搜已录摘要", `#/summaries?q=${q}`],
-    ["epg", "📺 搜 7 天节目单与回放", `#/epg?q=${q}`],
-    ["watch", "👁 加入实时关注词", `#/watch?tab=rules&prefill_term=${q}`],
+    ["summaries", "shell.entity.searchSummaries", `#/summaries?q=${q}`],
+    ["epg", "shell.entity.searchEpg", `#/epg?q=${q}`],
+    ["watch", "shell.entity.addWatch", `#/watch?tab=rules&prefill_term=${q}`],
   ];
-  if (appState.extensionPages?.qa) items.push(["qa", "💬 去知识库问答查证", `#/qa?q=${q}`]);
+  if (appState.extensionPages?.qa) items.push(["qa", "shell.entity.askQa", `#/qa?q=${q}`]);
   const menu = document.createElement("div");
   menu.id = "entity-action-menu";
   menu.className = "entity-action-menu";
   menu.setAttribute("role", "menu");
   menu.innerHTML = `<div class="entity-action-head">${esc(entity)}</div>`
-    + items.map(([key, label, target]) =>
-      `<button type="button" class="entity-action-item" role="menuitem" data-entity-action="${key}" data-entity-target="${esc(target)}">${label}</button>`).join("");
+    + items.map(([key, labelKey, target]) =>
+      `<button type="button" class="entity-action-item" role="menuitem" data-entity-action="${key}" data-entity-target="${esc(target)}" data-i18n="${labelKey}">${esc(t(labelKey))}</button>`).join("");
   document.body.appendChild(menu);
   const rect = anchor.getBoundingClientRect();
   const mw = menu.offsetWidth, mh = menu.offsetHeight;
-  let left = Math.min(rect.left, window.innerWidth - mw - 8);
+  const left = Math.min(rect.left, window.innerWidth - mw - 8);
   let top = rect.bottom + 6;
   if (top + mh > window.innerHeight - 8) top = Math.max(8, rect.top - mh - 6);
   menu.style.left = `${Math.max(8, left)}px`;
@@ -145,8 +233,10 @@ function openEntityActionMenu(anchor, entity) {
 }
 
 function badge(status) {
-  const [label, tone] = statusMeta[status] || [status || "未知", ""];
-  return `<span class="badge ${tone}">${esc(label)}</span>`;
+  const meta = statusMeta[status];
+  if (meta) return i18nSpan(meta[0], null, "span", `badge ${meta[1]}`.trim());
+  if (status) return `<span class="badge">${esc(status)}</span>`;
+  return i18nSpan("common.unknown", null, "span", "badge");
 }
 
 function channelCategory(channel) {
@@ -166,13 +256,13 @@ function channelMonogram(channel) {
 
 function streamQualityLabel(quality) {
   if (!quality) return "";
-  if (quality.valid === false) return " · 不可用";
+  if (quality.valid === false) return t("quality.unavailable");
   const parts = [];
   const ratio = Number(quality.download_ratio);
   const mbps = Number(quality.required_mbps);
-  if (Number.isFinite(ratio)) parts.push(`占用 ${Math.round(ratio)}%`);
-  if (Number.isFinite(mbps)) parts.push(`${mbps.toFixed(1)}Mbps`);
-  if (quality.sustainable === false) parts.push("偏慢");
+  if (Number.isFinite(ratio)) parts.push(t("quality.ratio", { pct: Math.round(ratio) }));
+  if (Number.isFinite(mbps)) parts.push(t("quality.mbps", { mbps: mbps.toFixed(1) }));
+  if (quality.sustainable === false) parts.push(t("quality.slow"));
   return parts.length ? ` · ${parts.join(" · ")}` : "";
 }
 
@@ -187,6 +277,7 @@ async function loadBufferProfile(force = false) {
 async function api(path, options = {}) {
   const headers = new Headers(options.headers || {});
   headers.set("Accept", "application/json");
+  headers.set("Accept-Language", I18N.getLocale());
   const token = sessionStorage.getItem("iptv_api_token");
   if (token) headers.set("Authorization", `Bearer ${token}`);
   let body = options.body;
@@ -199,9 +290,11 @@ async function api(path, options = {}) {
   const type = response.headers.get("content-type") || "";
   const payload = type.includes("application/json") ? await response.json() : await response.text();
   if (!response.ok) {
-    const message = typeof payload === "object" ? payload.detail : payload;
-    const error = new Error(message || `请求失败 (${response.status})`);
+    const rawMessage = typeof payload === "object" ? payload.detail : payload;
+    const translated = rawMessage ? I18N.translateApiError(rawMessage) : t("shell.requestFailed", { status: response.status });
+    const error = new Error(translated);
     error.status = response.status;
+    error.rawMessage = rawMessage;
     throw error;
   }
   return payload;
@@ -255,6 +348,11 @@ function syncModalBackButton() {
   if (backBtn) backBtn.hidden = !appState.modalStack.length;
 }
 
+function setModalTitleI18n(updater) {
+  appState.modalTitleUpdater = typeof updater === "function" ? updater : null;
+  if (appState.modalTitleUpdater) $("#modal-title").textContent = appState.modalTitleUpdater();
+}
+
 function openModal(title, html, wide = false, options = {}) {
   const modal = $("#modal");
   if (options.preserveParent && !modal.hidden && appState.currentModalContext?.restore) {
@@ -267,7 +365,14 @@ function openModal(title, html, wide = false, options = {}) {
   }
   cleanupModalMedia();
   appState.currentModalContext = options.context || null;
-  $("#modal-title").textContent = title;
+  if (options.titleKey) {
+    setModalTitleI18n(() => t(options.titleKey, options.titleParams || null));
+  } else if (typeof options.titleUpdater === "function") {
+    setModalTitleI18n(options.titleUpdater);
+  } else {
+    appState.modalTitleUpdater = null;
+    $("#modal-title").textContent = title;
+  }
   $("#modal-body").innerHTML = html;
   $(".modal-panel", modal).classList.toggle("wide", wide);
   syncModalBackButton();
@@ -289,6 +394,7 @@ function closeModal(forceAll = false) {
   }
   appState.modalStack = [];
   appState.currentModalContext = null;
+  appState.modalTitleUpdater = null;
   syncModalBackButton();
   $("#modal").hidden = true;
   $("#modal-body").innerHTML = "";
@@ -296,30 +402,31 @@ function closeModal(forceAll = false) {
 }
 
 function loading() {
-  $("#view").innerHTML = '<div class="page-loading"><span class="spinner"></span><p>正在读取 NAS 数据…</p></div>';
+  $("#view").innerHTML = `<div class="page-loading"><span class="spinner"></span><p data-i18n="shell.loadingData">${esc(t("shell.loadingData"))}</p></div>`;
 }
 
 const pageDocuments = new Map();
-const PAGE_VERSION = "7";
+const PAGE_VERSION = "8";
 
 async function mountPage(name) {
   let parsed = pageDocuments.get(name);
   if (!parsed) {
     const response = await fetch(`/static/pages/${name}.html?v=${PAGE_VERSION}`);
-    if (!response.ok) throw new Error(`页面片段加载失败 (${response.status})`);
+    if (!response.ok) throw new Error(t("shell.pageFragmentFailed", { status: response.status }));
     parsed = new DOMParser().parseFromString(await response.text(), "text/html");
     pageDocuments.set(name, parsed);
   }
   const view = $("#view");
   view.replaceChildren(...[...parsed.body.childNodes].map(node => document.importNode(node, true)));
+  I18N.translateTree(view);
   return view;
 }
 
 function renderError(error) {
   const authHint = error.status === 401
-    ? '<p>API 已启用访问令牌。可在“通用设置”页保存本次浏览器会话令牌。</p>'
+    ? `<p data-i18n="shell.authHint">${esc(t("shell.authHint"))}</p>`
     : "";
-  $("#view").innerHTML = `<div class="error-panel"><h2>页面加载失败</h2><p>${esc(error.message)}</p>${authHint}<button class="button secondary" id="retry-page">重试</button></div>`;
+  $("#view").innerHTML = `<div class="error-panel"><h2 data-i18n="shell.errorTitle">${esc(t("shell.errorTitle"))}</h2><p>${esc(error.message)}</p>${authHint}<button class="button secondary" id="retry-page" data-i18n="common.retry">${esc(t("common.retry"))}</button></div>`;
   $("#retry-page")?.addEventListener("click", () => renderRoute());
 }
 
@@ -338,14 +445,20 @@ function bookmarkFor(type, itemId) {
 }
 
 async function toggleBookmark(type, itemId) {
-  const existing=await api(`/api/bookmarks/lookup?item_type=${encodeURIComponent(type)}&item_id=${encodeURIComponent(itemId)}`);
-  appState.bookmarks=(appState.bookmarks||[]).filter(m=>!(m.item_type===type&&idOf(m.item_id)===idOf(itemId)));
-  if(existing){await api(`/api/bookmarks/${existing._id}`,{method:'DELETE'});toast('已取消收藏');}
-  else{const mark=await api('/api/bookmarks',{method:'POST',body:{user:'default',item_type:type,item_id:itemId,note:''}});appState.bookmarks.push(mark);toast('已加入收藏');}
+  const existing = await api(`/api/bookmarks/lookup?item_type=${encodeURIComponent(type)}&item_id=${encodeURIComponent(itemId)}`);
+  appState.bookmarks = (appState.bookmarks || []).filter(m => !(m.item_type === type && idOf(m.item_id) === idOf(itemId)));
+  if (existing) {
+    await api(`/api/bookmarks/${existing._id}`, { method: "DELETE" });
+    toast(t("common.bookmarkRemoved"));
+  } else {
+    const mark = await api("/api/bookmarks", { method: "POST", body: { user: "default", item_type: type, item_id: itemId, note: "" } });
+    appState.bookmarks.push(mark);
+    toast(t("common.bookmarkAdded"));
+  }
 }
 
 function channelOptions(channels, selected = "", allowEmpty = true) {
-  const first = allowEmpty ? '<option value="">全部频道</option>' : "";
+  const first = allowEmpty ? `<option value="" data-i18n="common.allChannels">${esc(t("common.allChannels"))}</option>` : "";
   return first + channels.map(channel => `<option value="${esc(channel.channel_id)}" ${channel.channel_id === selected ? "selected" : ""}>${esc(channel.name || channel.channel_id)}</option>`).join("");
 }
 
@@ -356,38 +469,43 @@ function channelName(channelId) {
 
 function listState(kind) {
   appState.listPages ||= {};
-  return appState.listPages[kind] ||= { q: '', channel: '', status: '', group: '', from: '', to: '', order: 'desc', cursor: '', history: [] };
+  return appState.listPages[kind] ||= { q: "", channel: "", status: "", group: "", from: "", to: "", order: "desc", cursor: "", history: [] };
 }
+
 async function loadLibrary(kind) {
   const state = listState(kind), token = appState.renderToken;
   const params = new URLSearchParams({ limit: 50, order: state.order });
-  for (const key of ['q', 'channel', 'status', 'group', 'cursor']) if (state[key]) params.set(key, state[key]);
-  for (const key of ['from', 'to']) if (state[key]) {
+  for (const key of ["q", "channel", "status", "group", "cursor"]) if (state[key]) params.set(key, state[key]);
+  for (const key of ["from", "to"]) if (state[key]) {
     const date = new Date(`${state[key]}T00:00:00`);
-    if (key === 'to') date.setDate(date.getDate() + 1);
+    if (key === "to") date.setDate(date.getDate() + 1);
     params.set(key, date.toISOString());
   }
   const page = await api(`/api/library/${kind}?${params}`);
-  if (token !== appState.renderToken) throw new Error('列表请求已过期');
+  if (token !== appState.renderToken) throw new Error(t("shell.staleListError"));
   if (page.bookmarks) appState.bookmarks = page.bookmarks;
   return page;
 }
+
 function bindLibrary(kind, page) {
-  const form = $('#library-filter'), state = listState(kind);
+  const form = $("#library-filter"), state = listState(kind);
   form.onsubmit = event => {
-    event.preventDefault(); const data = new FormData(form);
-    for (const key of ['q','channel','status','group','from','to','order']) if (data.has(key)) state[key] = String(data.get(key)).trim();
-    state.cursor=''; state.history=[]; renderRoute();
+    event.preventDefault();
+    const data = new FormData(form);
+    for (const key of ["q", "channel", "status", "group", "from", "to", "order"]) if (data.has(key)) state[key] = String(data.get(key)).trim();
+    state.cursor = ""; state.history = []; renderRoute();
   };
-  $('[data-list-reset]',form).onclick=()=>{ delete appState.listPages[kind]; renderRoute(); };
-  $('[data-list-next]',form).onclick=()=>{ if(page.next_cursor){state.history.push(state.cursor);state.cursor=page.next_cursor;renderRoute();} };
-  $('[data-list-prev]',form).onclick=()=>{ if(state.history.length){state.cursor=state.history.pop();renderRoute();} };
+  $("[data-list-reset]", form).onclick = () => { delete appState.listPages[kind]; renderRoute(); };
+  $("[data-list-next]", form).onclick = () => { if (page.next_cursor) { state.history.push(state.cursor); state.cursor = page.next_cursor; renderRoute(); } };
+  $("[data-list-prev]", form).onclick = () => { if (state.history.length) { state.cursor = state.history.pop(); renderRoute(); } };
 }
 
 function cloneTemplate(root, name) {
   const template = $(`[data-template="${name}"]`, root);
-  if (!template) throw new Error(`缺少页面模板 ${name}`);
-  return template.content.cloneNode(true);
+  if (!template) throw new Error(t("shell.templateMissing", { name }));
+  const frag = template.content.cloneNode(true);
+  I18N.translateTree(frag);
+  return frag;
 }
 
 function setCol(node, name, value) {
@@ -396,14 +514,19 @@ function setCol(node, name, value) {
   return element;
 }
 
-function showEmpty(target, title, detail) {
+function showEmpty(target, title, detail, isKey = false) {
   target.replaceChildren();
   const box = document.createElement("div");
   box.className = "empty-state compact";
   const heading = document.createElement("strong");
-  heading.textContent = title;
   const paragraph = document.createElement("p");
-  paragraph.textContent = detail;
+  if (isKey) {
+    setI18n(heading, title);
+    setI18n(paragraph, detail);
+  } else {
+    heading.textContent = title;
+    paragraph.textContent = detail;
+  }
   box.append(heading, paragraph);
   target.append(box);
 }
@@ -416,7 +539,7 @@ function fillLibraryForm(kind, page) {
     if (field) field.value = state[key] || "";
   }
   const info = $("[data-field='page-info']", form);
-  if (info) info.textContent = `本页 ${page.items.length} 项 · 第 ${state.history.length + 1} 页`;
+  if (info) setI18n(info, "common.pageInfo", { count: page.items.length, page: state.history.length + 1 });
   const previous = $("[data-list-prev]", form);
   const next = $("[data-list-next]", form);
   if (previous) previous.disabled = state.history.length === 0;
@@ -425,272 +548,323 @@ function fillLibraryForm(kind, page) {
 
 async function openSubscriptionForm(existing = null, preset = {}) {
   const channels = await loadChannels();
-  const value = { asr_enabled: true, live_asr_enabled: true, asr_model: "small", llm_enabled: true, push_enabled: true, auto_bookmark: false, post_roll_seconds: 180, capture_policy: "prefer_catchup", enabled: true, ...preset, ...(existing || {}) };
+  const value = {
+    asr_enabled: true,
+    live_asr_enabled: true,
+    asr_model: "small",
+    llm_enabled: true,
+    push_enabled: true,
+    auto_bookmark: false,
+    post_roll_seconds: 180,
+    capture_policy: "prefer_catchup",
+    enabled: true,
+    ...preset,
+    ...(existing || {}),
+  };
   const type = value.match_type || "keyword";
   const weekdays = value.time_rule?.weekdays
     || (value.time_rule?.weekday === undefined || value.time_rule?.weekday === null ? [] : [value.time_rule.weekday]);
-  openModal(existing ? "编辑订阅" : "新建订阅", `
+  const titleKey = existing ? "subscriptions.editTitle" : "subscriptions.createTitle";
+  const submitKey = existing ? "subscriptions.form.saveBtn" : "subscriptions.form.createBtn";
+  openModal(t(titleKey), `
     <form id="subscription-form" class="form-grid">
-      <label class="field wide"><span>订阅名称</span><input class="input" name="name" required maxlength="100" value="${esc(value.name || "")}" placeholder="例如：新闻联播"></label>
-      <label class="field"><span>匹配方式</span><select class="select" name="match_type" id="subscription-type"><option value="keyword" ${type === "keyword" ? "selected" : ""}>关键词</option><option value="channel_time" ${type === "channel_time" ? "selected" : ""}>EPG 时刻匹配（依赖节目单）</option><option value="channel_schedule" ${type === "channel_schedule" ? "selected" : ""}>独立时段（无需节目单）</option></select></label>
-      <label class="field"><span>频道</span><select class="select" name="channel_id" id="subscription-channel">${channelOptions(channels, value.channel_id || "", type === "keyword")}</select></label>
-      <label class="field wide keyword-field"><span>节目关键词</span><input class="input" name="keyword" value="${esc(value.keyword || "")}" placeholder="节目标题或简介中的关键词"></label>
+      <label class="field wide"><span data-i18n="subscriptions.form.name">${esc(t("subscriptions.form.name"))}</span><input class="input" name="name" required maxlength="100" value="${esc(value.name || "")}" data-i18n-placeholder="subscriptions.form.namePlaceholder" placeholder="${esc(t("subscriptions.form.namePlaceholder"))}"></label>
+      <label class="field"><span data-i18n="subscriptions.form.matchType">${esc(t("subscriptions.form.matchType"))}</span><select class="select" name="match_type" id="subscription-type"><option value="keyword" data-i18n="subscriptions.typeKeyword" ${type === "keyword" ? "selected" : ""}>${esc(t("subscriptions.typeKeyword"))}</option><option value="channel_time" data-i18n="subscriptions.typeEpgTimeFull" ${type === "channel_time" ? "selected" : ""}>${esc(t("subscriptions.typeEpgTimeFull"))}</option><option value="channel_schedule" data-i18n="subscriptions.typeSchedule" ${type === "channel_schedule" ? "selected" : ""}>${esc(t("subscriptions.typeSchedule"))}</option></select></label>
+      <label class="field"><span data-i18n="common.channel">${esc(t("common.channel"))}</span><select class="select" name="channel_id" id="subscription-channel">${channelOptions(channels, value.channel_id || "", type === "keyword")}</select></label>
+      <label class="field wide keyword-field"><span data-i18n="subscriptions.form.keyword">${esc(t("subscriptions.form.keyword"))}</span><input class="input" name="keyword" value="${esc(value.keyword || "")}" data-i18n-placeholder="subscriptions.form.keywordPlaceholder" placeholder="${esc(t("subscriptions.form.keywordPlaceholder"))}"></label>
       <div class="wide time-fields">
         <div class="form-grid">
-          <label class="field"><span>播出时间</span><input class="input" type="time" name="rule_time" value="${esc(value.time_rule?.time || "20:00")}"></label>
-          <label class="field" data-epg-only><span>容差（分钟）</span><input class="input" type="number" name="tolerance_min" min="0" max="180" value="${esc(value.time_rule?.tolerance_min ?? 5)}"></label>
-          <label class="field"><span>规则时区（IANA）</span><input class="input" name="rule_timezone" value="${esc(value.time_rule?.timezone || 'Asia/Shanghai')}" placeholder="例如 Europe/London"></label>
-          <label class="field" data-schedule-only><span>录制时长（分钟，含节目本身）</span><input class="input" type="number" name="duration_min" min="1" max="720" value="${Number(value.time_rule?.duration_sec || 3600)/60}"></label>
-          <div class="field wide"><span>星期</span><div class="checks">${["一","二","三","四","五","六","日"].map((label, day) => `<label class="check"><input type="checkbox" name="weekday" value="${day}" ${weekdays.includes(day) ? "checked" : ""}>周${label}</label>`).join("")}</div></div>
+          <label class="field"><span data-i18n="subscriptions.form.airTime">${esc(t("subscriptions.form.airTime"))}</span><input class="input" type="time" name="rule_time" value="${esc(value.time_rule?.time || "20:00")}"></label>
+          <label class="field" data-epg-only><span data-i18n="subscriptions.form.tolerance">${esc(t("subscriptions.form.tolerance"))}</span><input class="input" type="number" name="tolerance_min" min="0" max="180" value="${esc(value.time_rule?.tolerance_min ?? 5)}"></label>
+          <label class="field"><span data-i18n="subscriptions.form.timezone">${esc(t("subscriptions.form.timezone"))}</span><input class="input" name="rule_timezone" value="${esc(value.time_rule?.timezone || "Asia/Shanghai")}" data-i18n-placeholder="subscriptions.form.timezonePlaceholder" placeholder="${esc(t("subscriptions.form.timezonePlaceholder"))}"></label>
+          <label class="field" data-schedule-only><span data-i18n="subscriptions.form.duration">${esc(t("subscriptions.form.duration"))}</span><input class="input" type="number" name="duration_min" min="1" max="720" value="${Number(value.time_rule?.duration_sec || 3600) / 60}"></label>
+          <div class="field wide"><span data-i18n="subscriptions.form.weekdays">${esc(t("subscriptions.form.weekdays"))}</span><div class="checks">${[0, 1, 2, 3, 4, 5, 6].map(day => `<label class="check"><input type="checkbox" name="weekday" value="${day}" ${weekdays.includes(day) ? "checked" : ""}><span data-sub-wd="${day}">${esc(t("common.weekdayPrefixed", { day: t(`common.weekday.${day}`) }))}</span></label>`).join("")}</div></div>
         </div>
       </div>
-      <label class="field"><span>ASR 模型</span><select class="select" name="asr_model">${["tiny","base","small","medium"].map(model => `<option ${value.asr_model === model ? "selected" : ""}>${model}</option>`).join("")}</select></label>
-      <label class="field"><span>录制缓冲（片尾）</span><select class="select" name="post_roll_seconds">${[["60","1 分钟"],["180","3 分钟（默认）"],["300","5 分钟"],["600","10 分钟"]].map(([sec, label]) => `<option value="${sec}" ${Number(value.post_roll_seconds || 180) === Number(sec) ? "selected" : ""}>${label}</option>`).join("")}</select></label>
-      <label class="field"><span>采集策略</span><select class="select" name="capture_policy"><option value="prefer_catchup" ${(value.capture_policy || "prefer_catchup") === "prefer_catchup" ? "selected" : ""}>优先回放极速采集（默认）</option><option value="live_only" ${value.capture_policy === "live_only" ? "selected" : ""}>仅实时直播录制</option></select></label>
-      <div class="field"><span>自动处理</span><div class="checks"><label class="check"><input type="checkbox" name="asr_enabled" ${value.asr_enabled ? "checked" : ""}>转写</label><label class="check"><input type="checkbox" name="live_asr_enabled" ${value.live_asr_enabled ? "checked" : ""}>录制时转写</label><label class="check"><input type="checkbox" name="llm_enabled" ${value.llm_enabled ? "checked" : ""}>摘要</label><label class="check"><input type="checkbox" name="push_enabled" ${value.push_enabled ? "checked" : ""}>邮件</label><label class="check"><input type="checkbox" name="auto_bookmark" ${value.auto_bookmark ? "checked" : ""}>自动收藏摘要</label></div></div>
-      <div class="wide" id="subscription-preview"></div><div class="modal-actions wide"><button class="button secondary" type="button" id="preview-subscription">预览未来 7 天</button><button class="button secondary" data-close-modal type="button">取消</button><button class="button" type="submit">${existing ? "保存修改" : "创建订阅"}</button></div>
-    </form>`);
+      <label class="field"><span data-i18n="subscriptions.form.asrModel">${esc(t("subscriptions.form.asrModel"))}</span><select class="select" name="asr_model">${["tiny", "base", "small", "medium"].map(model => `<option ${value.asr_model === model ? "selected" : ""}>${model}</option>`).join("")}</select></label>
+      <label class="field"><span data-i18n="subscriptions.form.postRoll">${esc(t("subscriptions.form.postRoll"))}</span><select class="select" name="post_roll_seconds">${[["60", "common.minutes", 1], ["180", "common.minutesDefault", 3], ["300", "common.minutes", 5], ["600", "common.minutes", 10]].map(([sec, key, n]) => `<option value="${sec}" ${i18nAttrs(key, { n })} ${Number(value.post_roll_seconds || 180) === Number(sec) ? "selected" : ""}>${esc(t(key, { n }))}</option>`).join("")}</select></label>
+      <label class="field"><span data-i18n="subscriptions.form.capturePolicy">${esc(t("subscriptions.form.capturePolicy"))}</span><select class="select" name="capture_policy"><option value="prefer_catchup" data-i18n="subscriptions.form.policyCatchupOption" ${(value.capture_policy || "prefer_catchup") === "prefer_catchup" ? "selected" : ""}>${esc(t("subscriptions.form.policyCatchupOption"))}</option><option value="live_only" data-i18n="subscriptions.form.policyLiveOption" ${value.capture_policy === "live_only" ? "selected" : ""}>${esc(t("subscriptions.form.policyLiveOption"))}</option></select></label>
+      <div class="field"><span data-i18n="subscriptions.form.autoProcess">${esc(t("subscriptions.form.autoProcess"))}</span><div class="checks"><label class="check"><input type="checkbox" name="asr_enabled" ${value.asr_enabled ? "checked" : ""}><span data-i18n="subscriptions.form.procAsr">${esc(t("subscriptions.form.procAsr"))}</span></label><label class="check"><input type="checkbox" name="live_asr_enabled" ${value.live_asr_enabled ? "checked" : ""}><span data-i18n="subscriptions.form.procLiveAsr">${esc(t("subscriptions.form.procLiveAsr"))}</span></label><label class="check"><input type="checkbox" name="llm_enabled" ${value.llm_enabled ? "checked" : ""}><span data-i18n="subscriptions.form.procLlm">${esc(t("subscriptions.form.procLlm"))}</span></label><label class="check"><input type="checkbox" name="push_enabled" ${value.push_enabled ? "checked" : ""}><span data-i18n="subscriptions.form.procPush">${esc(t("subscriptions.form.procPush"))}</span></label><label class="check"><input type="checkbox" name="auto_bookmark" ${value.auto_bookmark ? "checked" : ""}><span data-i18n="subscriptions.form.procBookmark">${esc(t("subscriptions.form.procBookmark"))}</span></label></div></div>
+      <div class="wide" id="subscription-preview"></div><div class="modal-actions wide"><button class="button secondary" type="button" id="preview-subscription" data-i18n="subscriptions.form.previewBtn">${esc(t("subscriptions.form.previewBtn"))}</button><button class="button secondary" data-close-modal type="button" data-i18n="common.cancel">${esc(t("common.cancel"))}</button><button class="button" type="submit" data-i18n="${submitKey}">${esc(t(submitKey))}</button></div>
+    </form>`, false, { titleKey });
   const form = $("#subscription-form");
+  $$("[data-sub-wd]", form).forEach(el => {
+    const day = el.dataset.subWd;
+    setI18nUpdater(el, () => { el.textContent = t("common.weekdayPrefixed", { day: t(`common.weekday.${day}`) }); });
+  });
   const syncFields = () => {
     const keyword = $("#subscription-type").value === "keyword";
     $$(".keyword-field", form).forEach(node => node.hidden = !keyword);
     $$(".time-fields", form).forEach(node => node.hidden = keyword);
-    $('#subscription-channel').required = !keyword;
-    $('[name=rule_time]',form).required = !keyword;
-    $('[data-epg-only]',form).hidden = $('#subscription-type').value !== 'channel_time';
-    $('[data-schedule-only]',form).hidden = $('#subscription-type').value !== 'channel_schedule';
-    $('[name=duration_min]',form).disabled = $('#subscription-type').value !== 'channel_schedule';
+    $("#subscription-channel").required = !keyword;
+    $("[name=rule_time]", form).required = !keyword;
+    $("[data-epg-only]", form).hidden = $("#subscription-type").value !== "channel_time";
+    $("[data-schedule-only]", form).hidden = $("#subscription-type").value !== "channel_schedule";
+    $("[name=duration_min]", form).disabled = $("#subscription-type").value !== "channel_schedule";
   };
   $("#subscription-type").addEventListener("change", syncFields);
   syncFields();
   const buildBody = () => {
     const data = new FormData(form);
     const matchType = data.get("match_type");
-    const body = {
-      name: data.get("name").trim(), match_type: matchType,
+    return {
+      name: data.get("name").trim(),
+      match_type: matchType,
       keyword: matchType === "keyword" ? data.get("keyword").trim() : null,
       channel_id: data.get("channel_id") || null,
       time_rule: matchType !== "keyword" ? {
-        weekdays: data.getAll("weekday").map(Number), time: data.get("rule_time"),
-        tolerance_min: Number(data.get("tolerance_min")), timezone: data.get("rule_timezone").trim(),
-        ...(matchType === "channel_schedule" ? {duration_sec: Math.round(Number(data.get("duration_min"))*60)} : {}),
+        weekdays: data.getAll("weekday").map(Number),
+        time: data.get("rule_time"),
+        tolerance_min: Number(data.get("tolerance_min")),
+        timezone: data.get("rule_timezone").trim(),
+        ...(matchType === "channel_schedule" ? { duration_sec: Math.round(Number(data.get("duration_min")) * 60) } : {}),
       } : null,
-      asr_enabled: data.has("asr_enabled"), live_asr_enabled: data.has("live_asr_enabled"), asr_model: data.get("asr_model"),
-      llm_enabled: data.has("llm_enabled"), push_enabled: data.has("push_enabled"),
-      auto_bookmark: data.has("auto_bookmark"), post_roll_seconds: Number(data.get("post_roll_seconds")),
+      asr_enabled: data.has("asr_enabled"),
+      live_asr_enabled: data.has("live_asr_enabled"),
+      asr_model: data.get("asr_model"),
+      llm_enabled: data.has("llm_enabled"),
+      push_enabled: data.has("push_enabled"),
+      auto_bookmark: data.has("auto_bookmark"),
+      post_roll_seconds: Number(data.get("post_roll_seconds")),
       capture_policy: data.get("capture_policy") || "prefer_catchup",
       enabled: existing ? Boolean(existing.enabled) : true,
     };
-    return body;
   };
-  $('#preview-subscription').onclick = async () => {
+  $("#preview-subscription").onclick = async () => {
     if (!form.reportValidity()) return;
     try {
-      const result=await api('/api/subscriptions/preview',{method:'POST',body:buildBody()});
-      const zone=new Intl.DateTimeFormat('zh-CN',{timeZone:result.timezone,dateStyle:'medium',timeStyle:'short'});
-      $('#subscription-preview').innerHTML=`<p>${esc(result.note)}</p><p>规则时区 ${esc(result.timezone)} · 最多显示 10 次</p>${result.items.map(r=>`<p>${esc(r.title)} · ${esc(zone.format(new Date(r.start_time)))} — ${esc(zone.format(new Date(r.end_time)))}<small>本机时间 ${esc(formatDateTime(r.start_time))}</small></p>`).join('')||'<p>未来 7 天没有匹配；独立时段不需要节目单。</p>'}`;
-    } catch(error){toast(error.message,'error');}
+      const result = await api("/api/subscriptions/preview", { method: "POST", body: buildBody() });
+      const previewEl = $("#subscription-preview");
+      setI18nUpdater(previewEl, () => {
+        const zone = new Intl.DateTimeFormat(I18N.getLocale(), { timeZone: result.timezone, dateStyle: "medium", timeStyle: "short" });
+        const note = I18N.translateApiError(result.note || "");
+        previewEl.innerHTML = `<p>${esc(note)}</p><p>${esc(t("subscriptions.form.previewMeta", { tz: result.timezone }))}</p>${result.items.map(r => `<p>${esc(r.title)} · ${esc(zone.format(new Date(r.start_time)))} — ${esc(zone.format(new Date(r.end_time)))} <small>${esc(t("subscriptions.form.localTime", { time: formatDateTime(r.start_time) }))}</small></p>`).join("") || `<p>${esc(t("subscriptions.form.previewEmpty"))}</p>`}`;
+      });
+    } catch (error) { toast(error.message, "error"); }
   };
-  form.addEventListener('submit', async event => {
+  form.addEventListener("submit", async event => {
     event.preventDefault();
-    const body=buildBody();
-    if(body.match_type !== 'keyword' && !body.time_rule.weekdays.length) return toast('请至少选择一个星期','error');
+    const body = buildBody();
+    if (body.match_type !== "keyword" && !body.time_rule.weekdays.length) return toast(t("subscriptions.form.weekdayRequired"), "error");
     try {
       await api(existing ? `/api/subscriptions/${existing._id}` : "/api/subscriptions", { method: existing ? "PATCH" : "POST", body });
-      toast(existing ? "订阅已更新" : "订阅已创建"); closeModal(); renderRoute();
+      toast(t(existing ? "subscriptions.form.updatedToast" : "subscriptions.form.createdToast"));
+      closeModal();
+      renderRoute();
     } catch (error) { toast(error.message, "error"); }
   });
 }
 
 function openManualRecording(channels) {
-  openModal("手工录制", `<form id="manual-form" class="form-grid">
-    <label class="field wide"><span>节目名称</span><input class="input" name="program_title" required value="手工录制"></label>
-    <label class="field"><span>频道</span><select class="select" name="channel_id" required>${channelOptions(channels, "", false)}</select></label>
-    <label class="field"><span>时长（秒）</span><input class="input" name="duration_sec" type="number" min="10" max="600" value="30" required></label>
-    <label class="field"><span>ASR 模型</span><select class="select" name="asr_model"><option>tiny</option><option selected>base</option><option>small</option><option>medium</option></select></label>
-    <div class="field"><span>后续处理</span><div class="checks"><label class="check"><input type="checkbox" name="asr_enabled" checked>转写</label><label class="check"><input type="checkbox" name="live_asr_enabled" checked>录制时转写</label><label class="check"><input type="checkbox" name="llm_enabled" checked>摘要</label><label class="check"><input type="checkbox" name="push_enabled">邮件</label></div></div>
-    <div class="modal-actions wide"><button class="button secondary" data-close-modal type="button">取消</button><button class="button" type="submit">开始录制</button></div>
-  </form>`);
+  openModal(t("recordings.manual.title"), `<form id="manual-form" class="form-grid">
+    <label class="field wide"><span data-i18n="recordings.manual.programName">${esc(t("recordings.manual.programName"))}</span><input class="input" name="program_title" required value="${esc(t("recordings.manual.defaultName"))}"></label>
+    <label class="field"><span data-i18n="common.channel">${esc(t("common.channel"))}</span><select class="select" name="channel_id" required>${channelOptions(channels, "", false)}</select></label>
+    <label class="field"><span data-i18n="recordings.manual.duration">${esc(t("recordings.manual.duration"))}</span><input class="input" name="duration_sec" type="number" min="10" max="600" value="30" required></label>
+    <label class="field"><span data-i18n="subscriptions.form.asrModel">${esc(t("subscriptions.form.asrModel"))}</span><select class="select" name="asr_model"><option>tiny</option><option selected>base</option><option>small</option><option>medium</option></select></label>
+    <div class="field"><span data-i18n="recordings.manual.postProcess">${esc(t("recordings.manual.postProcess"))}</span><div class="checks"><label class="check"><input type="checkbox" name="asr_enabled" checked><span data-i18n="subscriptions.form.procAsr">${esc(t("subscriptions.form.procAsr"))}</span></label><label class="check"><input type="checkbox" name="live_asr_enabled" checked><span data-i18n="subscriptions.form.procLiveAsr">${esc(t("subscriptions.form.procLiveAsr"))}</span></label><label class="check"><input type="checkbox" name="llm_enabled" checked><span data-i18n="subscriptions.form.procLlm">${esc(t("subscriptions.form.procLlm"))}</span></label><label class="check"><input type="checkbox" name="push_enabled"><span data-i18n="subscriptions.form.procPush">${esc(t("subscriptions.form.procPush"))}</span></label></div></div>
+    <div class="modal-actions wide"><button class="button secondary" data-close-modal type="button" data-i18n="common.cancel">${esc(t("common.cancel"))}</button><button class="button" type="submit" data-i18n="recordings.manual.startBtn">${esc(t("recordings.manual.startBtn"))}</button></div>
+  </form>`, false, { titleKey: "recordings.manual.title" });
   $("#manual-form").addEventListener("submit", async event => {
-    event.preventDefault(); const data = new FormData(event.currentTarget);
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
     try {
       await api("/api/recordings/manual", { method: "POST", body: {
-        channel_id: data.get("channel_id"), duration_sec: Number(data.get("duration_sec")),
-        program_title: data.get("program_title").trim(), asr_enabled: data.has("asr_enabled"), live_asr_enabled: data.has("live_asr_enabled"),
-        asr_model: data.get("asr_model"), llm_enabled: data.has("llm_enabled"), push_enabled: data.has("push_enabled"),
+        channel_id: data.get("channel_id"),
+        duration_sec: Number(data.get("duration_sec")),
+        program_title: data.get("program_title").trim(),
+        asr_enabled: data.has("asr_enabled"),
+        live_asr_enabled: data.has("live_asr_enabled"),
+        asr_model: data.get("asr_model"),
+        llm_enabled: data.has("llm_enabled"),
+        push_enabled: data.has("push_enabled"),
       }});
-      toast("录制任务已创建"); closeModal(); renderRoute();
+      toast(t("recordings.manual.createdToast"));
+      closeModal();
+      renderRoute();
     } catch (error) { toast(error.message, "error"); }
   });
 }
 
 function analysisClock(value) {
   const n = Math.max(0, Math.floor(Number(value) || 0));
-  return [Math.floor(n / 3600), Math.floor(n % 3600 / 60), n % 60].map(v => String(v).padStart(2, '0')).join(':');
+  return [Math.floor(n / 3600), Math.floor((n % 3600) / 60), n % 60].map(v => String(v).padStart(2, "0")).join(":");
 }
 
 function transcriptSegmentText(segment, editable) {
-  const field = `<label class="field"><span>转写文字</span><textarea class="input" name="text" rows="3" maxlength="4000" required ${editable ? '' : 'readonly'}>${esc(editable ? segment.edit_text ?? segment.text : segment.text)}</textarea></label>`;
+  const field = `<label class="field"><span data-i18n="transcript.fieldText">${esc(t("transcript.fieldText"))}</span><textarea class="input" name="text" rows="3" maxlength="4000" required ${editable ? "" : "readonly"}>${esc(editable ? segment.edit_text ?? segment.text : segment.text)}</textarea></label>`;
   if (editable && segment.edit_text !== undefined) {
-    return `<p style="white-space:pre-wrap">${esc(segment.text)}</p><details><summary>校正原文字形</summary>${field}</details>`;
+    return `<p style="white-space:pre-wrap">${esc(segment.text)}</p><details><summary data-i18n="transcript.editScriptDetails">${esc(t("transcript.editScriptDetails"))}</summary>${field}</details>`;
   }
   return field;
 }
 
 async function openTranscriptEditor(recordingId, focus = null, offset = 0, search = "", preserveParent = false) {
-  openModal('转写时间轴与人工校正', '<div class="page-loading">加载原文…</div>', true, {
+  openModal(t("transcript.modalTitle"), `<div class="page-loading" data-i18n="transcript.loading">${esc(t("transcript.loading"))}</div>`, true, {
     preserveParent,
+    titleKey: "transcript.modalTitle",
     context: { restore: () => openTranscriptEditor(recordingId, focus, offset, search, false) },
   });
-  const token = Symbol('transcript-editor');
+  const token = Symbol("transcript-editor");
   appState.liveDetailToken = token;
   try {
     const query = new URLSearchParams({ offset, limit: 50, q: search });
-    if (focus) query.set('focus', focus);
+    if (focus) query.set("focus", focus);
     const page = await api(`/api/recordings/${encodeURIComponent(recordingId)}/transcript?${query}`);
     if (appState.liveDetailToken !== token) return;
-    $('#modal-body').innerHTML = `<div class="detail-stack"><form data-transcript-search class="button-row"><input class="input" name="query" maxlength="200" placeholder="检索转写文字" value="${esc(search)}"><button class="button secondary" type="submit">检索</button></form><p>文本版本 ${page.revision} · 共 ${page.total} 段。校正后将重新生成正式可追溯摘要；录像保持原样。</p>${!page.editable ? '<div class="notice">录制或分析尚未完成，当前可查看文字，完成后可校正。</div>' : ''}${page.segments.map(s => `<section class="detail-section"><h4>${analysisClock(s.start)}–${analysisClock(s.end)} ${s.edited_at ? '· 已人工校正' : ''}</h4><div class="button-row"><button class="button small secondary" data-evidence-play="${esc(recordingId)}" data-part-id="${esc(s.part_id === 'main' ? '' : s.part_id || '')}" data-start="${Number(s.media_start ?? s.start) || 0}" data-preroll="1">▶ 回看此段</button></div><form data-segment-form="${esc(s.id)}">${transcriptSegmentText(s, page.editable)}${s.original_text ? `<details><summary>识别原文</summary><p>${esc(s.original_text)}</p></details>` : ''}${page.editable ? '<label class="check"><input type="checkbox" name="notify">完成后重新推送（默认关闭）</label><button class="button small" type="submit">保存并重新生成受影响摘要</button>' : ''}</form></section>`).join('')}<div class="button-row"><button class="button secondary" data-transcript-prev ${page.offset === 0 ? 'disabled' : ''}>上一页</button><button class="button secondary" data-transcript-next ${page.offset + page.segments.length >= page.total ? 'disabled' : ''}>下一页</button><button class="button secondary" data-transcript-history>修订记录</button></div><div data-edit-history></div></div>`;
-    $('[data-transcript-search]').onsubmit = event => {
+    $("#modal-body").innerHTML = `<div class="detail-stack"><form data-transcript-search class="button-row"><input class="input" name="query" maxlength="200" data-i18n-placeholder="transcript.searchPlaceholder" placeholder="${esc(t("transcript.searchPlaceholder"))}" value="${esc(search)}"><button class="button secondary" type="submit" data-i18n="transcript.searchBtn">${esc(t("transcript.searchBtn"))}</button></form><p ${i18nAttrs("transcript.versionMeta", { rev: page.revision, total: page.total })}>${esc(t("transcript.versionMeta", { rev: page.revision, total: page.total }))}</p>${!page.editable ? `<div class="notice" data-i18n="transcript.notEditableNotice">${esc(t("transcript.notEditableNotice"))}</div>` : ""}${page.segments.map(s => `<section class="detail-section"><h4>${analysisClock(s.start)}–${analysisClock(s.end)} ${s.edited_at ? i18nSpan("transcript.editedMark") : ""}</h4><div class="button-row"><button class="button small secondary" data-evidence-play="${esc(recordingId)}" data-part-id="${esc(s.part_id === "main" ? "" : s.part_id || "")}" data-start="${Number(s.media_start ?? s.start) || 0}" data-preroll="1" data-i18n="transcript.replaySegment">${esc(t("transcript.replaySegment"))}</button></div><form data-segment-form="${esc(s.id)}">${transcriptSegmentText(s, page.editable)}${s.original_text ? `<details><summary data-i18n="transcript.originalText">${esc(t("transcript.originalText"))}</summary><p>${esc(s.original_text)}</p></details>` : ""}${page.editable ? `<label class="check"><input type="checkbox" name="notify"><span data-i18n="transcript.notifyOnRegen">${esc(t("transcript.notifyOnRegen"))}</span></label><button class="button small" type="submit" data-i18n="transcript.saveAndRegen">${esc(t("transcript.saveAndRegen"))}</button>` : ""}</form></section>`).join("")}<div class="button-row"><button class="button secondary" data-transcript-prev ${page.offset === 0 ? "disabled" : ""} data-i18n="common.prevPage">${esc(t("common.prevPage"))}</button><button class="button secondary" data-transcript-next ${page.offset + page.segments.length >= page.total ? "disabled" : ""} data-i18n="common.nextPage">${esc(t("common.nextPage"))}</button><button class="button secondary" data-transcript-history data-i18n="transcript.historyBtn">${esc(t("transcript.historyBtn"))}</button></div><div data-edit-history></div></div>`;
+    $("[data-transcript-search]").onsubmit = event => {
       event.preventDefault();
-      openTranscriptEditor(recordingId, null, 0, new FormData(event.currentTarget).get('query'), false);
+      openTranscriptEditor(recordingId, null, 0, new FormData(event.currentTarget).get("query"), false);
     };
-    $('[data-transcript-prev]').onclick = () => openTranscriptEditor(recordingId, null, Math.max(0, page.offset - 50), search, false);
-    $('[data-transcript-next]').onclick = () => openTranscriptEditor(recordingId, null, page.offset + 50, search, false);
-    $('[data-transcript-history]').onclick = async () => {
+    $("[data-transcript-prev]").onclick = () => openTranscriptEditor(recordingId, null, Math.max(0, page.offset - 50), search, false);
+    $("[data-transcript-next]").onclick = () => openTranscriptEditor(recordingId, null, page.offset + 50, search, false);
+    $("[data-transcript-history]").onclick = async () => {
       try {
         const rows = await api(`/api/recordings/${encodeURIComponent(recordingId)}/transcript/edits`);
         if (appState.liveDetailToken !== token) return;
-        $('[data-edit-history]').innerHTML = rows.map(e => `<p>${esc(formatDateTime(e.created_at))} · ${e.kind === 'regenerate' ? '重新生成摘要' : `文字版本 ${e.from_revision} → ${e.to_revision}`} · ${esc(e.state)}${e.after ? `<br>${esc(e.before)} → ${esc(e.after)}` : ''}</p>`).join('') || '<p>暂无修订记录。</p>';
-      } catch (error) { toast(error.message, 'error'); }
+        const host = $("[data-edit-history]");
+        setI18nUpdater(host, () => {
+          host.innerHTML = rows.map(e => `<p>${esc(formatDateTime(e.created_at))} · ${e.kind === "regenerate" ? esc(t("transcript.historyRegen")) : esc(t("transcript.historyRev", { from: e.from_revision, to: e.to_revision }))} · ${esc(e.state)}${e.after ? `<br>${esc(e.before)} → ${esc(e.after)}` : ""}</p>`).join("") || `<p>${esc(t("transcript.historyEmpty"))}</p>`;
+        });
+      } catch (error) { toast(error.message, "error"); }
     };
-    document.querySelectorAll('[data-segment-form]').forEach(form => form.addEventListener('submit', async event => {
+    document.querySelectorAll("[data-segment-form]").forEach(form => form.addEventListener("submit", async event => {
       event.preventDefault();
-      const data = new FormData(form), button = form.querySelector('button[type=submit]');
+      const data = new FormData(form), button = form.querySelector("button[type=submit]");
       button.disabled = true;
       try {
-        const result = await api(`/api/recordings/${encodeURIComponent(recordingId)}/transcript/segments/${encodeURIComponent(form.dataset.segmentForm)}`, { method: 'PATCH', body: { text: data.get('text'), expected_revision: page.revision, notify: data.has('notify') } });
-        toast(result.changed ? '校正已保存，正在重新生成摘要。' : '文字没有变化。');
+        const result = await api(`/api/recordings/${encodeURIComponent(recordingId)}/transcript/segments/${encodeURIComponent(form.dataset.segmentForm)}`, { method: "PATCH", body: { text: data.get("text"), expected_revision: page.revision, notify: data.has("notify") } });
+        toast(t(result.changed ? "transcript.savedToast" : "transcript.unchangedToast"));
         if (appState.liveDetailToken === token) {
           if (result.changed) openRecordingDetail(recordingId);
           else button.disabled = false;
         }
-      } catch (error) { if (appState.liveDetailToken === token) button.disabled = false; toast(error.message, 'error'); }
+      } catch (error) { if (appState.liveDetailToken === token) button.disabled = false; toast(error.message, "error"); }
     }));
-  } catch (error) { if (appState.liveDetailToken === token) $('#modal-body').innerHTML = `<div class="error-panel">${esc(error.message)}</div>`; }
+  } catch (error) { if (appState.liveDetailToken === token) $("#modal-body").innerHTML = `<div class="error-panel">${esc(error.message)}</div>`; }
 }
 
-document.addEventListener('click', async event => {
-  const actionItem = event.target.closest('[data-entity-action]');
+document.addEventListener("click", async event => {
+  const actionItem = event.target.closest("[data-entity-action]");
   if (actionItem) {
     const target = actionItem.dataset.entityTarget;
     closeEntityActionMenu();
     if (target) navigateHash(target);
     return;
   }
-  const entityBtn = event.target.closest('[data-entity-search]');
+  const entityBtn = event.target.closest("[data-entity-search]");
   if (entityBtn) {
-    const q = (entityBtn.dataset.entitySearch || '').trim();
+    const q = (entityBtn.dataset.entitySearch || "").trim();
     if (q) openEntityActionMenu(entityBtn, q);
     return;
   }
-  if (appState.entityMenuAnchor && !event.target.closest('#entity-action-menu')) closeEntityActionMenu();
-  const toggleInline = event.target.closest('[data-inline-player-toggle]');
+  if (appState.entityMenuAnchor && !event.target.closest("#entity-action-menu")) closeEntityActionMenu();
+  const toggleInline = event.target.closest("[data-inline-player-toggle]");
   if (toggleInline) {
-    const host = $('#inline-player-mount');
+    const host = $("#inline-player-mount");
     if (host && !host.hidden && appState.inlinePlayer) {
       appState.inlinePlayer.destroy?.();
       appState.inlinePlayer = null;
-      host.innerHTML = '';
+      host.innerHTML = "";
       host.hidden = true;
-      toggleInline.textContent = '▶ 展开播放器';
+      setI18n(toggleInline, "player.inlineExpand");
     } else {
       const recId = toggleInline.dataset.inlinePlayerToggle;
-      playInModalOrInline(recId, toggleInline.dataset.title || '节目录像', 0, null, false);
+      playInModalOrInline(recId, toggleInline.dataset.title || t("player.defaultProgramTitle"), 0, null, false);
     }
     return;
   }
-  const play = event.target.closest('[data-evidence-play]');
+  const play = event.target.closest("[data-evidence-play]");
   if (play) {
     const rawStart = Number(play.dataset.start) || 0;
-    const preRoll = play.dataset.preroll === '1' ? 1.5 : 0;
+    const preRoll = play.dataset.preroll === "1" ? 1.5 : 0;
     const targetStart = Math.max(0, rawStart - preRoll);
     const partId = play.dataset.partId || null;
-    return playInModalOrInline(play.dataset.evidencePlay, '原文对应录像', targetStart, partId, true);
+    return playInModalOrInline(play.dataset.evidencePlay, t("player.evidenceTitle"), targetStart, partId, true);
   }
-  const archived = event.target.closest('[data-partial-transcripts]');
+  const archived = event.target.closest("[data-partial-transcripts]");
   if (archived) {
     try {
       const rows = await api(`/api/recordings/${encodeURIComponent(archived.dataset.partialTranscripts)}/partial-transcripts`);
-      openModal('中断前保留的转写草稿', rows.map(r => `<section class="detail-section"><h3>${analysisClock(r.offset)} 起</h3><p style="white-space:pre-wrap">${esc(r.text)}</p></section>`).join('') || '<p>中断前尚无已完成的实时转写；保留片段会在采集结束后统一补转写。</p>', true, { preserveParent: true });
-    } catch (error) { toast(error.message, 'error'); }
+      openModal(t("recordings.detail.partialModalTitle"), rows.map(r => `<section class="detail-section"><h3 ${i18nAttrs("recordings.detail.partialOffset", { offset: analysisClock(r.offset) })}>${esc(t("recordings.detail.partialOffset", { offset: analysisClock(r.offset) }))}</h3><p style="white-space:pre-wrap">${esc(r.text)}</p></section>`).join("") || `<p data-i18n="recordings.detail.partialEmpty">${esc(t("recordings.detail.partialEmpty"))}</p>`, true, { preserveParent: true, titleKey: "recordings.detail.partialModalTitle" });
+    } catch (error) { toast(error.message, "error"); }
     return;
   }
-  const edit = event.target.closest('[data-evidence-edit]');
-  if (edit) return openTranscriptEditor(edit.dataset.evidenceEdit, edit.dataset.segmentId || null, 0, '', true);
-  const regenerate = event.target.closest('[data-analysis-regenerate]');
+  const edit = event.target.closest("[data-evidence-edit]");
+  if (edit) return openTranscriptEditor(edit.dataset.evidenceEdit, edit.dataset.segmentId || null, 0, "", true);
+  const regenerate = event.target.closest("[data-analysis-regenerate]");
   if (regenerate) {
     regenerate.disabled = true;
     try {
-      await api(`/api/recordings/${encodeURIComponent(regenerate.dataset.analysisRegenerate)}/analysis/regenerate`, { method: 'POST' });
-      toast('正在生成可追溯摘要，不会自动重新推送。');
+      await api(`/api/recordings/${encodeURIComponent(regenerate.dataset.analysisRegenerate)}/analysis/regenerate`, { method: "POST" });
+      toast(t("recordings.detail.regenerateToast"));
       openRecordingDetail(regenerate.dataset.analysisRegenerate);
-    } catch (error) { regenerate.disabled = false; toast(error.message, 'error'); }
+    } catch (error) { regenerate.disabled = false; toast(error.message, "error"); }
   }
 });
 
 function formatLlmUsageNote(usage) {
-  if (!usage || !usage.calls) return '';
-  const fmt = n => Number(n || 0).toLocaleString('zh-CN');
-  return `<p class="llm-usage-note">本次摘要：${fmt(usage.calls)} 次调用 · 输入 ${fmt(usage.prompt_tokens)}（缓存 ${fmt(usage.cached_prompt_tokens)}）· 输出 ${fmt(usage.completion_tokens)} · 思考 ${fmt(usage.reasoning_tokens)} · 合计 ${fmt(usage.total_tokens)} tokens</p>`;
+  if (!usage || !usage.calls) return "";
+  const fmt = n => I18N.formatNumber(n || 0);
+  const params = {
+    calls: fmt(usage.calls),
+    prompt: fmt(usage.prompt_tokens),
+    cached: fmt(usage.cached_prompt_tokens),
+    completion: fmt(usage.completion_tokens),
+    reasoning: fmt(usage.reasoning_tokens),
+    total: fmt(usage.total_tokens),
+  };
+  return `<p class="llm-usage-note" ${i18nAttrs("summaries.llmUsage", params)}>${esc(t("summaries.llmUsage", params))}</p>`;
 }
 
 function renderChapterListHtml(chapters, recordingId) {
-  if (!chapters || !chapters.length) return '';
+  if (!chapters || !chapters.length) return "";
   return `<div class="chapter-list" data-chapter-list>${chapters.map((c, idx) => `
-    <button class="chapter-item" type="button" data-chapter-index="${idx}" data-evidence-play="${esc(recordingId)}" data-part-id="${esc(c.part_id === 'main' ? '' : c.part_id || '')}" data-start="${Number(c.media_start ?? c.start) || 0}">
+    <button class="chapter-item" type="button" data-chapter-index="${idx}" data-evidence-play="${esc(recordingId)}" data-part-id="${esc(c.part_id === "main" ? "" : c.part_id || "")}" data-start="${Number(c.media_start ?? c.start) || 0}">
       <span class="chapter-clock">${analysisClock(c.start)}</span>
       <span class="chapter-meta">
         <span class="chapter-title">${esc(c.title)}</span>
-        ${c.summary ? `<span class="chapter-desc">${esc(c.summary)}</span>` : ''}
+        ${c.summary ? `<span class="chapter-desc">${esc(c.summary)}</span>` : ""}
       </span>
-    </button>`).join('')}</div>`;
+    </button>`).join("")}</div>`;
 }
 
 function summarySections(summary, transcript, options = {}) {
-  if (!summary && !transcript) return '<div class="notice">当前还没有转写或摘要。</div>';
-  const recId = summary ? idOf(summary.recording_id) : (options.recordingId || '');
+  if (!summary && !transcript) return `<div class="notice" data-i18n="summaries.emptySections">${esc(t("summaries.emptySections"))}</div>`;
+  const recId = summary ? idOf(summary.recording_id) : (options.recordingId || "");
   const chapters = summary?.chapters || [];
   const playable = Boolean(recId) && options.playable !== false;
-  const followUp = String(summary?.follow_up || '').trim();
+  const followUp = String(summary?.follow_up || "").trim();
   const entities = summary?.entities || [];
+  const playerTitleHtml = chapters.length
+    ? `<h3 ${i18nAttrs("summaries.playerChaptersHeading", { count: chapters.length })}>${esc(t("summaries.playerChaptersHeading", { count: chapters.length }))}</h3>`
+    : `<h3 data-i18n="summaries.playerHeading">${esc(t("summaries.playerHeading"))}</h3>`;
   return `<div class="detail-stack">
-    ${summary ? `<section class="detail-section"><h3>内容摘要</h3><p>${esc(summary.summary_text)}</p></section>
-      <section class="detail-section"><h3>核心要点与原文依据</h3><ol class="key-points">${(summary.key_points || []).map((point, index) => `<li><p>${esc(point)}</p>${(summary.evidence || []).filter(e => e.point_index === index).map(e => `<blockquote><p>${esc(e.quote)}</p><button class="button small secondary" data-evidence-play="${esc(recId)}" data-part-id="${esc(e.part_id === 'main' ? '' : e.part_id || '')}" data-start="${Number(e.media_start ?? e.start) || 0}" data-preroll="1">▶ ${analysisClock(e.start)}–${analysisClock(e.end)}</button> <button class="button small secondary" data-evidence-edit="${esc(recId)}" data-segment-id="${esc(e.segment_id)}">查看 / 校正原文</button></blockquote>`).join("") || '<small>未定位到可核对的原文，不提供推测时间点。</small>'}</li>`).join("") || "<li>暂无</li>"}</ol></section>
-      ${playable || chapters.length ? `<section class="detail-section chapter-player-section" id="chapter-player-section" data-player-recording-id="${esc(recId)}" data-player-title="${esc(summary.program_title || options.title || '')}" data-player-duration="${Number(summary.recording_duration_sec || options.durationSec || 0)}">
+    ${summary ? `<section class="detail-section"><h3 data-i18n="summaries.contentHeading">${esc(t("summaries.contentHeading"))}</h3><p>${esc(summary.summary_text)}</p></section>
+      <section class="detail-section"><h3 data-i18n="summaries.keyPointsHeading">${esc(t("summaries.keyPointsHeading"))}</h3><ol class="key-points">${(summary.key_points || []).map((point, index) => `<li><p>${esc(point)}</p>${(summary.evidence || []).filter(e => e.point_index === index).map(e => `<blockquote><p>${esc(e.quote)}</p><button class="button small secondary" data-evidence-play="${esc(recId)}" data-part-id="${esc(e.part_id === "main" ? "" : e.part_id || "")}" data-start="${Number(e.media_start ?? e.start) || 0}" data-preroll="1">▶ ${analysisClock(e.start)}–${analysisClock(e.end)}</button> <button class="button small secondary" data-evidence-edit="${esc(recId)}" data-segment-id="${esc(e.segment_id)}" data-i18n="summaries.editQuoteBtn">${esc(t("summaries.editQuoteBtn"))}</button></blockquote>`).join("") || `<small data-i18n="summaries.unlocatedQuote">${esc(t("summaries.unlocatedQuote"))}</small>`}</li>`).join("") || `<li data-i18n="summaries.noKeyPoints">${esc(t("summaries.noKeyPoints"))}</li>`}</ol></section>
+      ${playable || chapters.length ? `<section class="detail-section chapter-player-section" id="chapter-player-section" data-player-recording-id="${esc(recId)}" data-player-title="${esc(summary.program_title || options.title || "")}" data-player-duration="${Number(summary.recording_duration_sec || options.durationSec || 0)}">
         <div class="section-head-row">
-          <h3>${chapters.length ? `视频播放器与节目章节（${chapters.length} 章）` : '视频播放器'}</h3>
-          ${playable ? `<button class="button small secondary" type="button" data-inline-player-toggle="${esc(recId)}" data-title="${esc(summary.program_title || options.title || '')}">▶ 展开播放器</button>` : ''}
+          ${playerTitleHtml}
+          ${playable ? `<button class="button small secondary" type="button" data-inline-player-toggle="${esc(recId)}" data-title="${esc(summary.program_title || options.title || "")}" data-i18n="player.inlineExpand">${esc(t("player.inlineExpand"))}</button>` : ""}
         </div>
-        ${playable ? '<div class="inline-player-mount" id="inline-player-mount" hidden></div>' : ''}
-        ${chapters.length ? renderChapterListHtml(chapters, recId) : '<p style="font-size:13px;color:var(--muted)">点击上方“展开播放器”或任意原文依据时间戳，即可在此处原位播放对应片段。</p>'}
-      </section>` : ''}
-      ${entities.length || followUp ? `<section class="detail-section"><h3>${followUp ? '关键实体与后续节点' : '关键实体'}</h3>${entities.length ? `<div class="tag-list">${entities.map(entity => { const label = typeof entity === "string" ? entity : JSON.stringify(entity); return `<button class="tag entity-link" type="button" data-entity-search="${esc(label)}" title="点击展开「${esc(label)}」的多动作行动菜单">${esc(label)}</button>`; }).join("")}</div>` : ''}${followUp ? `<p style="margin-top:${entities.length ? '12px' : '0'}">${esc(followUp)}</p>` : ""}</section>` : ""}
+        ${playable ? '<div class="inline-player-mount" id="inline-player-mount" hidden></div>' : ""}
+        ${chapters.length ? renderChapterListHtml(chapters, recId) : `<p style="font-size:13px;color:var(--muted)" data-i18n="summaries.playerHint">${esc(t("summaries.playerHint"))}</p>`}
+      </section>` : ""}
+      ${entities.length || followUp ? `<section class="detail-section"><h3 data-i18n="${followUp ? "summaries.entitiesFollowupHeading" : "summaries.entitiesHeading"}">${esc(t(followUp ? "summaries.entitiesFollowupHeading" : "summaries.entitiesHeading"))}</h3>${entities.length ? `<div class="tag-list">${entities.map(entity => { const label = typeof entity === "string" ? entity : JSON.stringify(entity); return `<button class="tag entity-link" type="button" data-entity-search="${esc(label)}" title="${esc(t("shell.entity.menuTitle", { entity: label }))}" data-i18n-title="shell.entity.menuTitle" data-i18n-title-params="${esc(JSON.stringify({ entity: label }))}">${esc(label)}</button>`; }).join("")}</div>` : ""}${followUp ? `<p style="margin-top:${entities.length ? "12px" : "0"}">${esc(followUp)}</p>` : ""}</section>` : ""}
       <div class="summary-agent-followup-slot" data-summary-agent-followup="${esc(idOf(summary._id))}" hidden></div>
       ${formatLlmUsageNote(summary.llm_usage)}` : ""}
-    ${transcript ? `<section class="detail-section"><h3>转写全文</h3>${!(transcript.has_parts || transcript.segments?.some(s => s.part_id && s.part_id !== 'main')) ? `<div class="button-row"><a class="button small secondary" href="/api/recordings/${encodeURIComponent(idOf(transcript.recording_id))}/transcript/subtitles?format=srt">导出 SRT 字幕</a><a class="button small secondary" href="/api/recordings/${encodeURIComponent(idOf(transcript.recording_id))}/transcript/subtitles?format=vtt">导出 WebVTT 字幕</a></div>` : '<p>断流录像请在片段列表导出字幕。</p>'}<p>${esc(transcript.full_text || "暂无转写文本")}</p></section>` : ""}
+    ${transcript ? `<section class="detail-section"><h3 data-i18n="summaries.transcriptHeading">${esc(t("summaries.transcriptHeading"))}</h3>${!(transcript.has_parts || transcript.segments?.some(s => s.part_id && s.part_id !== "main")) ? `<div class="button-row"><a class="button small secondary" href="/api/recordings/${encodeURIComponent(idOf(transcript.recording_id))}/transcript/subtitles?format=srt" data-i18n="summaries.exportSrt">${esc(t("summaries.exportSrt"))}</a><a class="button small secondary" href="/api/recordings/${encodeURIComponent(idOf(transcript.recording_id))}/transcript/subtitles?format=vtt" data-i18n="summaries.exportVtt">${esc(t("summaries.exportVtt"))}</a></div>` : `<p data-i18n="summaries.splitSubtitleNote">${esc(t("summaries.splitSubtitleNote"))}</p>`}<p>${esc(transcript.full_text || t("summaries.noTranscript"))}</p></section>` : ""}
   </div>`;
 }
 
 async function playInModalOrInline(recordingId, title, startSeconds = 0, partId = null, scrollIntoView = true) {
-  const section = $('#chapter-player-section');
-  const mount = $('#inline-player-mount');
+  const section = $("#chapter-player-section");
+  const mount = $("#inline-player-mount");
   if (section && mount && section.dataset.playerRecordingId === recordingId) {
-    const toggleBtn = $('[data-inline-player-toggle]', section);
-    if (toggleBtn) toggleBtn.textContent = '▴ 收起播放器';
+    const toggleBtn = $("[data-inline-player-toggle]", section);
+    if (toggleBtn) setI18n(toggleBtn, "player.inlineCollapse");
     mount.hidden = false;
-    if (scrollIntoView) {
-      section.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }
+    if (scrollIntoView) section.scrollIntoView({ behavior: "smooth", block: "nearest" });
     if (appState.inlinePlayer && appState.inlinePlayer.recordingId === recordingId && (appState.inlinePlayer.partId || null) === (partId || null)) {
       appState.inlinePlayer.seekTo(startSeconds, true);
       return;
@@ -706,13 +880,13 @@ async function playInModalOrInline(recordingId, title, startSeconds = 0, partId 
       durationHint,
       showActions: false,
       showChapterList: false,
-      externalChapterList: $('[data-chapter-list]', section),
+      externalChapterList: $("[data-chapter-list]", section),
     });
     if (controller) {
       appState.inlinePlayer = controller;
     } else {
       mount.hidden = true;
-      if (toggleBtn) toggleBtn.textContent = '▶ 展开播放器';
+      if (toggleBtn) setI18n(toggleBtn, "player.inlineExpand");
     }
     return;
   }
@@ -724,52 +898,62 @@ async function openRecordingDetail(recordingId, initialScroll = 0, fromStack = f
     restore: scrollTop => openRecordingDetail(recordingId, scrollTop, true),
     chapters: [],
   };
-  openModal("录制详情", '<div class="page-loading"><span class="spinner"></span></div>', true, {
+  openModal(t("recordings.detail.title"), '<div class="page-loading"><span class="spinner"></span></div>', true, {
     fromStack,
+    titleKey: "recordings.detail.title",
     context: ctx,
   });
   const token = Symbol("recording-detail");
   appState.liveDetailToken = token;
   let firstPaint = true;
   const refresh = async () => {
-  if (appState.liveDetailToken !== token) return;
-  try {
-    const detail = await api(`/api/recordings/${recordingId}`);
     if (appState.liveDetailToken !== token) return;
-    if (appState.inlinePlayer && !firstPaint) {
-      setTimeout(refresh, 5000);
-      return;
-    }
-    const selection = window.getSelection();
-    if (selection?.toString() && $("#modal-body").contains(selection.anchorNode)) {
-      setTimeout(refresh, 5000);
-      return;
-    }
-    const row = detail.recording;
-    const live = detail.live || {};
-    ctx.chapters = detail.summary?.chapters || [];
-    const playable = Boolean(row.file_path || row.recording_parts?.length) && !["queued", "recording"].includes(row.status);
-    const labels = { recording: "录制中", completed: "录制完成", streaming: "持续转写中", done: "已完成", waiting: "等待处理", preview: "预览已更新", finalizing: "生成终版中", fallback: "转为录后处理", failed: "处理失败", disabled: "未启用" };
-    const scroll = firstPaint ? initialScroll : $("#modal-body").scrollTop;
-    firstPaint = false;
-    $("#modal-title").textContent = row.program_title || "录制详情";
-    $("#modal-body").innerHTML = `<div class="detail-stack">
-      ${row.padding_trimmed ? '<div class="notice">已裁剪与相邻订阅重叠的缓冲，保留节目本身的窗口。</div>' : ""}${row.window_conflicts?.length ? `<div class="notice warning">采集窗口冲突：${row.window_conflicts.map(c => `${esc(c.title)} · ${c.reason === 'programme_overlap' ? '节目内容时间重叠' : '前一采集仍在运行'}`).join('；')}。可能排队或缺失。</div>` : ""}${row.schedule_late_seconds ? `<p>相对计划窗口迟开始 ${esc(row.schedule_late_seconds)} 秒；节目头部缺失估算 ${esc(row.missing_head_seconds ?? '未知')} 秒。</p>` : ""}
-      ${row.partial ? `<div class="notice warning">${row.recording_parts?.length ? '本次录制出现中断，已保留可用片段，摘要仅覆盖保留内容。' : `本次录制不完整。节目头部缺失估算 ${esc(row.missing_head_seconds ?? "未知")} 秒；历史计划迟到值不等于实际节目缺失。`}</div>` : ""}
-      ${row.epg_time_suspect ? `<div class="notice warning">EPG 时间可能不准，建议加大录制缓冲。</div>` : ""}
-      <dl class="definition-grid"><div><dt>频道</dt><dd>${esc(row.channel_id)}</dd></div><div><dt>状态</dt><dd>${badge(row.status)}</dd></div><div><dt>开始时间</dt><dd>${esc(formatDateTime(row.start_time))}</dd></div><div><dt>时长 / 大小</dt><dd>${esc(row.duration_sec || "—")} 秒 · ${esc(formatBytes(row.size_bytes))}</dd></div>${row.encode_status === "done" ? `<div><dt>压缩</dt><dd><span class="badge success">已压缩</span> ${esc(formatBytes(row.original_size_bytes))} → ${esc(formatBytes(row.encoded_size_bytes))}${row.encode_settings?.height ? ` · ${esc(row.encode_settings.height)}p` : ""}</dd></div>` : row.encode_status === "pending" || row.encode_status === "encoding" ? `<div><dt>压缩</dt><dd><span class="badge">${row.encode_status === "encoding" ? "转码中" : "等待转码"}</span></dd></div>` : row.encode_status === "failed" ? `<div><dt>压缩</dt><dd><span class="badge danger">转码失败</span>${row.encode_error ? `<small class="danger">${esc(shorten(row.encode_error, 80))}</small>` : ""}</dd></div>` : ""}</dl>
-      <div class="button-row">${row.file_path ? `<button class="button" data-detail-play type="button">▶ 播放</button>${row.media_state === "purged" ? '<span class="badge warning">视频已回收 · 转写与摘要永久保留</span>' : `<a class="button secondary" href="/api/recordings/${encodeURIComponent(recordingId)}/download">下载原文件</a>`}` : ""}</div>
-      ${live.epoch ? `<section class="detail-section"><h3>实时分析</h3><p>录制：${esc(labels[live.capture] || live.capture)} · 转写：${esc(labels[live.asr] || live.asr)} · 摘要：${esc(labels[live.summary] || live.summary)}</p><p>文字已处理至 ${Math.floor((live.through_seconds || 0) / 60)} 分 ${Math.floor((live.through_seconds || 0) % 60)} 秒 · 落后采集约 ${Math.round(live.lag_seconds || 0)} 秒 · 待处理 ${live.pending_chunks || 0} 段${live.estimated_catchup_seconds == null ? "" : ` · 预计处理当前积压约 ${Math.round(live.estimated_catchup_seconds)} 秒`}</p><p>正式文字已处理至 ${Math.floor((live.verified_through_seconds || 0) / 60)} 分 ${Math.floor((live.verified_through_seconds || 0) % 60)} 秒 · 正式通道待处理 ${live.verified_pending_chunks || 0} 段</p><p>运行设备：${esc(live.runtime?.device || "等待识别")}${live.runtime?.fallback_reason ? "（已降级）" : ""}</p>${live.state === "fallback" ? '<div class="notice">实时分析暂不可用，录像继续保存，录后自动补转写。</div>' : ""}${live.preview && !detail.summary ? `<h4>预览摘要 · 非终版</h4><p style="white-space:pre-wrap">${esc(live.preview.summary_text)}</p><small>更新于 ${esc(formatDateTime(live.updated_at))}；预览不推送。</small>` : ""}${live.text && !detail.transcript ? `<h4>实时文字 · 草稿</h4><small>短窗识别可能有错字，正式文字由长窗结果生成。</small><p style="white-space:pre-wrap">${esc(live.text)}</p>` : ""}</section>` : ""}
-      ${detail.summary || detail.transcript || !live.epoch ? summarySections(detail.summary, detail.transcript, { recordingId, title: row.program_title, durationSec: row.duration_sec, playable }) : '<div class="notice">节目分析完成后将显示终版摘要。</div>'}
-      ${detail.transcript ? `<div class="button-row"><button class="button secondary" data-evidence-edit="${esc(recordingId)}">转写时间轴 / 人工校正</button><button class="button secondary" data-analysis-regenerate="${esc(recordingId)}">重新生成可追溯摘要</button></div>` : ""}
-      ${detail.coverage ? `<section class="detail-section"><h3>已保留录制片段</h3><button class="button small secondary" data-partial-transcripts="${esc(recordingId)}">查看中断前已完成的转写</button><p>片段独立保存。换源可能有延迟或重复，回看时按片段选择。</p>${detail.coverage.parts.map((p, i) => `<p>片段 ${i+1} · ${analysisClock(p.offset)} 起 · ${Math.round(p.duration)} 秒 <button class="button small secondary" data-evidence-play="${esc(recordingId)}" data-part-id="${esc(p.id)}" data-start="0">播放</button> ${row.media_state === "purged" ? "" : `<a class="button small secondary" href="/api/recordings/${encodeURIComponent(recordingId)}/parts/${encodeURIComponent(p.id)}/download">下载</a>`} <a class="button small secondary" href="/api/recordings/${encodeURIComponent(recordingId)}/transcript/subtitles?format=srt&part_id=${encodeURIComponent(p.id)}">SRT 字幕</a> <a class="button small secondary" href="/api/recordings/${encodeURIComponent(recordingId)}/transcript/subtitles?format=vtt&part_id=${encodeURIComponent(p.id)}">WebVTT 字幕</a></p>`).join('')}<p>估算缺失时段：${detail.coverage.missing_intervals.map(g => `${analysisClock(g.start)}–${analysisClock(g.end)}`).join('、') || '未检测到明显缺口'}</p></section>` : ""}
-      <section class="detail-section"><h3>推送事件</h3>${detail.push_events?.length ? detail.push_events.map(item => `<p>${esc(item.provider)} · ${esc(item.status)} · ${esc(formatDateTime(item.updated_at))}</p>`).join("") : "<p>暂无推送事件</p>"}</section>
-    </div>`;
-    $("[data-detail-play]")?.addEventListener("click", () => playInModalOrInline(recordingId, row.program_title, 0, null, true));
-    $("#modal-body").scrollTop = scroll;
-    const isTerminal = ["summarized", "failed", "asr_failed", "summary_failed", "cancelled"].includes(row.status) && row.encode_status !== "encoding";
-    if (!isTerminal && appState.liveDetailToken === token) setTimeout(refresh, 5000);
-  } catch (error) { if (appState.liveDetailToken === token) $("#modal-body").innerHTML = `<div class="error-panel">${esc(error.message)}</div>`; }
+    try {
+      const detail = await api(`/api/recordings/${recordingId}`);
+      if (appState.liveDetailToken !== token) return;
+      if (appState.inlinePlayer && !firstPaint) {
+        setTimeout(refresh, 5000);
+        return;
+      }
+      const selection = window.getSelection();
+      if (selection?.toString() && $("#modal-body").contains(selection.anchorNode)) {
+        setTimeout(refresh, 5000);
+        return;
+      }
+      const row = detail.recording;
+      const live = detail.live || {};
+      ctx.chapters = detail.summary?.chapters || [];
+      const playable = Boolean(row.file_path || row.recording_parts?.length) && !["queued", "recording"].includes(row.status);
+      const liveStageLabel = key => (I18N.hasKey(`recordings.liveLabel.${key}`) ? t(`recordings.liveLabel.${key}`) : key);
+      const scroll = firstPaint ? initialScroll : $("#modal-body").scrollTop;
+      firstPaint = false;
+      if (row.program_title) {
+        appState.modalTitleUpdater = null;
+        $("#modal-title").textContent = row.program_title;
+      } else {
+        setModalTitleI18n(() => t("recordings.detail.title"));
+      }
+      const conflictDetails = (row.window_conflicts || [])
+        .map(c => `${esc(c.title)} · ${c.reason === "programme_overlap" ? esc(t("recordings.detail.reasonOverlap")) : esc(t("recordings.detail.reasonRunning"))}`)
+        .join("; ");
+      const missingIntervals = detail.coverage?.missing_intervals?.map(g => `${analysisClock(g.start)}–${analysisClock(g.end)}`).join(", ") || t("recordings.detail.noMissingGaps");
+      $("#modal-body").innerHTML = `<div class="detail-stack">
+        ${row.padding_trimmed ? `<div class="notice" data-i18n="recordings.detail.paddingTrimmed">${esc(t("recordings.detail.paddingTrimmed"))}</div>` : ""}${row.window_conflicts?.length ? `<div class="notice warning">${esc(t("recordings.detail.windowConflict", { details: conflictDetails }))}</div>` : ""}${row.schedule_late_seconds ? `<p ${i18nAttrs("recordings.detail.lateSummary", { late: row.schedule_late_seconds, head: row.missing_head_seconds ?? t("common.unknown") })}>${esc(t("recordings.detail.lateSummary", { late: row.schedule_late_seconds, head: row.missing_head_seconds ?? t("common.unknown") }))}</p>` : ""}
+        ${row.partial ? `<div class="notice warning">${row.recording_parts?.length ? i18nSpan("recordings.detail.partialParts") : i18nSpan("recordings.detail.partialSingle", { head: row.missing_head_seconds ?? t("common.unknown") })}</div>` : ""}
+        ${row.epg_time_suspect ? `<div class="notice warning" data-i18n="recordings.detail.epgSuspect">${esc(t("recordings.detail.epgSuspect"))}</div>` : ""}
+        <dl class="definition-grid"><div><dt data-i18n="common.channel">${esc(t("common.channel"))}</dt><dd>${esc(row.channel_id)}</dd></div><div><dt data-i18n="common.status">${esc(t("common.status"))}</dt><dd>${badge(row.status)}</dd></div><div><dt data-i18n="recordings.detail.startTime">${esc(t("recordings.detail.startTime"))}</dt><dd data-i18n-dt="${esc(row.start_time || "")}">${esc(formatDateTime(row.start_time))}</dd></div><div><dt data-i18n="recordings.detail.durationSize">${esc(t("recordings.detail.durationSize"))}</dt><dd>${esc(t("common.seconds", { n: row.duration_sec || "—" }))} · ${esc(formatBytes(row.size_bytes))}</dd></div>${row.encode_status === "done" ? `<div><dt data-i18n="recordings.detail.encode">${esc(t("recordings.detail.encode"))}</dt><dd>${i18nSpan("recordings.badgeEncoded", null, "span", "badge success")} ${esc(formatBytes(row.original_size_bytes))} → ${esc(formatBytes(row.encoded_size_bytes))}${row.encode_settings?.height ? ` · ${esc(row.encode_settings.height)}p` : ""}</dd></div>` : row.encode_status === "pending" || row.encode_status === "encoding" ? `<div><dt data-i18n="recordings.detail.encode">${esc(t("recordings.detail.encode"))}</dt><dd>${i18nSpan(row.encode_status === "encoding" ? "recordings.badgeEncoding" : "recordings.detail.encodePending", null, "span", "badge")}</dd></div>` : row.encode_status === "failed" ? `<div><dt data-i18n="recordings.detail.encode">${esc(t("recordings.detail.encode"))}</dt><dd>${i18nSpan("recordings.detail.encodeFailed", null, "span", "badge danger")}${row.encode_error ? `<small class="danger">${esc(shorten(row.encode_error, 80))}</small>` : ""}</dd></div>` : ""}</dl>
+        <div class="button-row">${row.file_path ? `<button class="button" data-detail-play type="button" data-i18n="recordings.detail.playBtn">${esc(t("recordings.detail.playBtn"))}</button>${row.media_state === "purged" ? i18nSpan("recordings.detail.purgedPermanent", null, "span", "badge warning") : `<a class="button secondary" href="/api/recordings/${encodeURIComponent(recordingId)}/download" data-i18n="recordings.detail.downloadOriginal">${esc(t("recordings.detail.downloadOriginal"))}</a>`}` : ""}</div>
+        ${live.epoch ? `<section class="detail-section"><h3 data-i18n="recordings.detail.liveAnalysis">${esc(t("recordings.detail.liveAnalysis"))}</h3><p>${esc(t("recordings.detail.liveStages", { capture: liveStageLabel(live.capture), asr: liveStageLabel(live.asr), summary: liveStageLabel(live.summary) }))}</p><p>${esc(t("recordings.detail.liveProgress", { min: Math.floor((live.through_seconds || 0) / 60), sec: Math.floor((live.through_seconds || 0) % 60), lag: Math.round(live.lag_seconds || 0), pending: live.pending_chunks || 0, eta: live.estimated_catchup_seconds == null ? "" : t("recordings.detail.liveEta", { sec: Math.round(live.estimated_catchup_seconds) }) }))}</p><p>${esc(t("recordings.detail.verifiedProgress", { min: Math.floor((live.verified_through_seconds || 0) / 60), sec: Math.floor((live.verified_through_seconds || 0) % 60), pending: live.verified_pending_chunks || 0 }))}</p><p>${esc(t("recordings.detail.runtimeDevice", { device: live.runtime?.device || t("recordings.detail.awaitingDevice"), fallback: live.runtime?.fallback_reason ? t("recordings.detail.fallbackSuffix") : "" }))}</p>${live.state === "fallback" ? `<div class="notice" data-i18n="recordings.detail.liveFallbackNotice">${esc(t("recordings.detail.liveFallbackNotice"))}</div>` : ""}${live.preview && !detail.summary ? `<h4 data-i18n="recordings.detail.previewSummaryHeading">${esc(t("recordings.detail.previewSummaryHeading"))}</h4><p style="white-space:pre-wrap">${esc(live.preview.summary_text)}</p><small>${esc(t("recordings.detail.previewSummaryNote", { time: formatDateTime(live.updated_at) }))}</small>` : ""}${live.text && !detail.transcript ? `<h4 data-i18n="recordings.detail.liveTextHeading">${esc(t("recordings.detail.liveTextHeading"))}</h4><small data-i18n="recordings.detail.liveTextNote">${esc(t("recordings.detail.liveTextNote"))}</small><p style="white-space:pre-wrap">${esc(live.text)}</p>` : ""}</section>` : ""}
+        ${detail.summary || detail.transcript || !live.epoch ? summarySections(detail.summary, detail.transcript, { recordingId, title: row.program_title, durationSec: row.duration_sec, playable }) : `<div class="notice" data-i18n="recordings.detail.pendingFinalSummary">${esc(t("recordings.detail.pendingFinalSummary"))}</div>`}
+        ${detail.transcript ? `<div class="button-row"><button class="button secondary" data-evidence-edit="${esc(recordingId)}" data-i18n="recordings.detail.editTranscriptBtn">${esc(t("recordings.detail.editTranscriptBtn"))}</button><button class="button secondary" data-analysis-regenerate="${esc(recordingId)}" data-i18n="recordings.detail.regenerateBtn">${esc(t("recordings.detail.regenerateBtn"))}</button></div>` : ""}
+        ${detail.coverage ? `<section class="detail-section"><h3 data-i18n="recordings.detail.partsHeading">${esc(t("recordings.detail.partsHeading"))}</h3><button class="button small secondary" data-partial-transcripts="${esc(recordingId)}" data-i18n="recordings.detail.partialTranscriptsBtn">${esc(t("recordings.detail.partialTranscriptsBtn"))}</button><p data-i18n="recordings.detail.partsHint">${esc(t("recordings.detail.partsHint"))}</p>${detail.coverage.parts.map((p, i) => `<p>${i18nSpan("recordings.detail.partLine", { index: i + 1, offset: analysisClock(p.offset), duration: Math.round(p.duration) })} <button class="button small secondary" data-evidence-play="${esc(recordingId)}" data-part-id="${esc(p.id)}" data-start="0" data-i18n="common.play">${esc(t("common.play"))}</button> ${row.media_state === "purged" ? "" : `<a class="button small secondary" href="/api/recordings/${encodeURIComponent(recordingId)}/parts/${encodeURIComponent(p.id)}/download" data-i18n="common.download">${esc(t("common.download"))}</a>`} <a class="button small secondary" href="/api/recordings/${encodeURIComponent(recordingId)}/transcript/subtitles?format=srt&part_id=${encodeURIComponent(p.id)}" data-i18n="summaries.srtShort">${esc(t("summaries.srtShort"))}</a> <a class="button small secondary" href="/api/recordings/${encodeURIComponent(recordingId)}/transcript/subtitles?format=vtt&part_id=${encodeURIComponent(p.id)}" data-i18n="summaries.vttShort">${esc(t("summaries.vttShort"))}</a></p>`).join("")}<p>${esc(t("recordings.detail.missingIntervals", { intervals: missingIntervals }))}</p></section>` : ""}
+        <section class="detail-section"><h3 data-i18n="recordings.detail.pushEventsHeading">${esc(t("recordings.detail.pushEventsHeading"))}</h3>${detail.push_events?.length ? detail.push_events.map(item => `<p>${esc(item.provider)} · ${esc(item.status)} · <span data-i18n-dt="${esc(item.updated_at || "")}">${esc(formatDateTime(item.updated_at))}</span></p>`).join("") : `<p data-i18n="recordings.detail.noPushEvents">${esc(t("recordings.detail.noPushEvents"))}</p>`}</section>
+      </div>`;
+      $("[data-detail-play]")?.addEventListener("click", () => playInModalOrInline(recordingId, row.program_title, 0, null, true));
+      $("#modal-body").scrollTop = scroll;
+      const isTerminal = ["summarized", "failed", "asr_failed", "summary_failed", "cancelled"].includes(row.status) && row.encode_status !== "encoding";
+      if (!isTerminal && appState.liveDetailToken === token) setTimeout(refresh, 5000);
+    } catch (error) { if (appState.liveDetailToken === token) $("#modal-body").innerHTML = `<div class="error-panel">${esc(error.message)}</div>`; }
   };
   await refresh();
 }
@@ -777,7 +961,6 @@ async function openRecordingDetail(recordingId, initialScroll = 0, fromStack = f
 async function mountRecordingPlayer(host, options) {
   const {
     recordingId,
-    title = "录像",
     startSeconds = 0,
     partId = null,
     chapters: initialChapters = [],
@@ -793,7 +976,7 @@ async function mountRecordingPlayer(host, options) {
   try {
     detail = await api(`/api/recordings/${encodeURIComponent(recordingId)}`);
     if (!partId && ["queued", "recording"].includes(detail.recording.status)) {
-      toast("录像仍在录制或收尾，完成后即可播放。");
+      toast(t("player.stillRecording"));
       return null;
     }
     if (partId) {
@@ -811,31 +994,20 @@ async function mountRecordingPlayer(host, options) {
     toast(error.message, "error");
     return null;
   }
-  // Knowledge-preserving purge fallback: local video reclaimed, but the program
-  // is still inside the channel's online catchup window -> play the catchup
-  // stream seamlessly (chapters + seek preserved). Outside the window -> notice.
   let purgedFallback = false;
   let catchupProxyUrl = null;
   const recRow = detail?.recording || {};
   if (recRow.media_state === "purged") {
     const stub = { recordingId, partId, seekTo: () => false, destroy() {} };
-    const purgedNotice = message => { host.innerHTML = `<div class="notice">${message}</div>`; return stub; };
-    if (partId) {
-      // Catchup covers the whole program; part-relative offsets cannot be mapped
-      // safely onto it, so invite the user to play the full program instead.
-      return purgedNotice("该录像片段已按保留策略回收。在线回放以整档节目为单位，请关闭后播放完整节目；转写与摘要仍永久可查。");
-    }
-    if (!recRow.catchup_fallback_available) {
-      return purgedNotice("本地视频文件已按保留策略回收，转写与摘要仍永久可查。该节目已超出频道在线回放窗口，无法再播放视频。");
-    }
+    const purgedNotice = (key, params = null) => { host.innerHTML = `<div class="notice" ${i18nAttrs(key, params)}>${esc(t(key, params))}</div>`; return stub; };
+    if (partId) return purgedNotice("player.purgedPartNotice");
+    if (!recRow.catchup_fallback_available) return purgedNotice("player.purgedExpiredNotice");
     const startIso = recRow.start_time;
     let endIso = recRow.end_time;
     if (!endIso && startIso && Number(recRow.duration_sec) > 0) {
       endIso = new Date(new Date(startIso).getTime() + Number(recRow.duration_sec) * 1000).toISOString();
     }
-    if (!startIso || !endIso) {
-      return purgedNotice("本地录像已瘦身回收，且缺少可回放的时间区间，无法切换在线回放。转写与摘要仍永久可查。");
-    }
+    if (!startIso || !endIso) return purgedNotice("player.purgedNoRangeNotice");
     try {
       const query = new URLSearchParams({ channel_id: recRow.channel_id, start_time: startIso, end_time: endIso });
       const play = await api(`/api/catchup/play?${query}`);
@@ -843,29 +1015,20 @@ async function mountRecordingPlayer(host, options) {
       purgedFallback = true;
       hlsVod = true;
     } catch (error) {
-      return purgedNotice(`本地录像已瘦身回收，在线回放暂时不可用：${esc(error.message)}。转写与摘要仍永久可查。`);
+      return purgedNotice("player.purgedCatchupFailed", { error: error.message });
     }
   }
-  if (appState.recordingHls) {
-    appState.recordingHls.destroy();
-    appState.recordingHls = null;
-  }
-  if (appState.catchupHls) {
-    appState.catchupHls.destroy();
-    appState.catchupHls = null;
-  }
+  if (appState.recordingHls) { appState.recordingHls.destroy(); appState.recordingHls = null; }
+  if (appState.catchupHls) { appState.catchupHls.destroy(); appState.catchupHls = null; }
   const mediaBase = `/api/recordings/${encodeURIComponent(recordingId)}${partId ? `/parts/${encodeURIComponent(partId)}` : ""}`;
-  const preparingHint = purgedFallback
-    ? "本地录像已瘦身回收，正在连接在线回放流（不占用 NAS 磁盘）。"
-    : hlsVod
-      ? "未压缩录像将边切边播，通常 1–3 秒起播（切完后支持全片任意跳转）。"
-      : "首次播放需要准备浏览器视频，通常等待数秒。";
-  const purgedNotice = purgedFallback ? '<div class="notice" style="margin-bottom:10px;">本地录像已瘦身回收，已自动切换至在线回放流；转写、摘要与章节定位永久可用。</div>' : '';
-  const downloadAction = purgedFallback ? '' : `<a class="button secondary" href="${mediaBase}/download">${partId ? "下载此片段" : "下载原始录像"}</a>`;
+  const preparingHintKey = purgedFallback ? "player.hintPurgedCatchup" : hlsVod ? "player.hintHlsVod" : "player.hintMp4";
+  const purgedNotice = purgedFallback ? `<div class="notice" style="margin-bottom:10px;" data-i18n="player.purgedActiveBanner">${esc(t("player.purgedActiveBanner"))}</div>` : "";
+  const downloadKey = partId ? "player.downloadPart" : "player.downloadOriginal";
+  const downloadAction = purgedFallback ? "" : `<a class="button secondary" href="${mediaBase}/download" data-i18n="${downloadKey}">${esc(t(downloadKey))}</a>`;
   host.innerHTML = `${purgedNotice}<div class="video-shell">
     <video data-rec-video controls preload="metadata" playsinline></video>
-    <div class="video-preparing" data-rec-preparing><span class="spinner"></span><strong>正在准备浏览器视频</strong><small>${preparingHint}</small></div>
-  </div>${chapters.length ? '<div class="chapter-scrubber" data-chapter-scrubber></div>' : ''}<div class="playback-toolbar"><button class="button small secondary" data-seek-back type="button">−10 秒</button><label class="speed-control"><span>播放速度</span><select class="select" data-playback-rate><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label><button class="button small secondary" data-seek-forward type="button">+10 秒</button>${chapters.length ? '<span class="chapter-now-badge" data-chapter-now></span>' : ''}<span class="playback-time" data-playback-time>00:00 / --:--</span></div>${showChapterList && chapters.length ? renderChapterListHtml(chapters, recordingId) : ''}${showActions ? `<div class="modal-actions">${downloadAction}<button class="button secondary" data-close-modal type="button">关闭</button></div>` : ''}`;
+    <div class="video-preparing" data-rec-preparing><span class="spinner"></span><strong data-i18n="player.preparing">${esc(t("player.preparing"))}</strong><small data-i18n="${preparingHintKey}">${esc(t(preparingHintKey))}</small></div>
+  </div>${chapters.length ? '<div class="chapter-scrubber" data-chapter-scrubber></div>' : ""}<div class="playback-toolbar"><button class="button small secondary" data-seek-back type="button" data-i18n="player.seekBack">${esc(t("player.seekBack"))}</button><label class="speed-control"><span data-i18n="player.speed">${esc(t("player.speed"))}</span><select class="select" data-playback-rate><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label><button class="button small secondary" data-seek-forward type="button" data-i18n="player.seekForward">${esc(t("player.seekForward"))}</button>${chapters.length ? '<span class="chapter-now-badge" data-chapter-now></span>' : ""}<span class="playback-time" data-playback-time>00:00 / --:--</span></div>${showChapterList && chapters.length ? renderChapterListHtml(chapters, recordingId) : ""}${showActions ? `<div class="modal-actions">${downloadAction}<button class="button secondary" data-close-modal type="button" data-i18n="common.close">${esc(t("common.close"))}</button></div>` : ""}`;
 
   const video = $("[data-rec-video]", host);
   const preparing = $("[data-rec-preparing]", host);
@@ -890,6 +1053,7 @@ async function mountRecordingPlayer(host, options) {
   let programmaticSeek = false;
   let fellBackToMp4 = false;
   let lastBuiltDuration = 0;
+  let activeChapterIdx = -1;
 
   const getTotalDuration = () => {
     if (Number.isFinite(video.duration) && video.duration > 0) return video.duration;
@@ -910,7 +1074,7 @@ async function mountRecordingPlayer(host, options) {
     }));
     scrubberSegments = [];
     if (sorted[0].start > 5) {
-      scrubberSegments.push({ idx: -1, start: 0, end: sorted[0].start, title: "开场", intro: true });
+      scrubberSegments.push({ idx: -1, start: 0, end: sorted[0].start, titleKey: "player.introChapter", intro: true });
     }
     for (let i = 0; i < sorted.length; i += 1) {
       const segStart = sorted[i].start;
@@ -923,11 +1087,19 @@ async function mountRecordingPlayer(host, options) {
     }).join("") + '<div class="chapter-scrubber-tip" data-scrubber-tip hidden></div>';
   };
 
+  if (nowBadge) {
+    setI18nUpdater(nowBadge, () => {
+      nowBadge.textContent = activeChapterIdx >= 0 && chapters[activeChapterIdx]
+        ? t("player.nowPlaying", { title: chapters[activeChapterIdx].title })
+        : "";
+    });
+  }
+
   const syncChapterUi = () => {
     if (!chapters.length) return;
     buildScrubber();
     const cur = Number.isFinite(video.currentTime) ? video.currentTime : 0;
-    let activeChapterIdx = -1;
+    activeChapterIdx = -1;
     for (let i = chapters.length - 1; i >= 0; i -= 1) {
       if (cur + 0.5 >= (Number(chapters[i].media_start ?? chapters[i].start) || 0)) {
         activeChapterIdx = i;
@@ -935,7 +1107,7 @@ async function mountRecordingPlayer(host, options) {
       }
     }
     if (nowBadge) {
-      nowBadge.textContent = activeChapterIdx >= 0 ? `正在播放 · ${chapters[activeChapterIdx].title}` : "";
+      nowBadge.textContent = activeChapterIdx >= 0 ? t("player.nowPlaying", { title: chapters[activeChapterIdx].title }) : "";
     }
     if (chapterListEl) {
       $$("[data-chapter-index]", chapterListEl).forEach(btn => {
@@ -969,7 +1141,7 @@ async function mountRecordingPlayer(host, options) {
     pendingSeek = clean;
     preparing.hidden = false;
     const hint = $("small", preparing);
-    if (hint) hint.textContent = `正在定位至 ${clock(pendingSeek)}…`;
+    if (hint) setI18n(hint, "player.seekingTo", { time: clock(pendingSeek) });
     return false;
   };
 
@@ -985,7 +1157,7 @@ async function mountRecordingPlayer(host, options) {
       const segRect = segEl.getBoundingClientRect();
       const ratio = Math.min(1, Math.max(0, (event.clientX - segRect.left) / Math.max(1, segRect.width)));
       const hoverSec = seg.start + ratio * (seg.end - seg.start);
-      tip.textContent = `${clock(hoverSec)} · ${seg.title}`;
+      tip.textContent = `${clock(hoverSec)} · ${seg.titleKey ? t(seg.titleKey) : seg.title}`;
       tip.hidden = false;
       const x = Math.min(rect.width - 70, Math.max(70, event.clientX - rect.left));
       tip.style.left = `${x}px`;
@@ -1001,8 +1173,7 @@ async function mountRecordingPlayer(host, options) {
       if (!seg) return;
       const segRect = segEl.getBoundingClientRect();
       const ratio = Math.min(1, Math.max(0, (event.clientX - segRect.left) / Math.max(1, segRect.width)));
-      const target = seg.start + ratio * (seg.end - seg.start);
-      seekTo(target, true);
+      seekTo(seg.start + ratio * (seg.end - seg.start), true);
     });
   }
 
@@ -1011,8 +1182,7 @@ async function mountRecordingPlayer(host, options) {
       const btn = event.target.closest("[data-chapter-index]");
       if (!btn) return;
       event.stopPropagation();
-      const idx = Number(btn.dataset.chapterIndex);
-      const ch = chapters[idx];
+      const ch = chapters[Number(btn.dataset.chapterIndex)];
       if (ch) seekTo(Number(ch.media_start ?? ch.start) || 0, true);
     });
   }
@@ -1035,60 +1205,43 @@ async function mountRecordingPlayer(host, options) {
       return true;
     }
     const hint = $("small", preparing);
-    if (hint) hint.textContent = `正在流式切片定位至 ${clock(pendingSeek)}（已就绪 ${clock(video.duration)}）…`;
+    if (hint) setI18n(hint, "player.streamingSeek", { time: clock(pendingSeek), ready: clock(video.duration) });
     return false;
   };
 
   const loadMp4Fallback = () => {
     if (purgedFallback) {
       preparing.hidden = false;
-      preparing.innerHTML = '<strong>在线回放流中断</strong><small>本地录像已回收，请关闭后重新打开以重连在线回放，或稍后再试。</small>';
+      preparing.innerHTML = `<strong data-i18n="player.purgedStreamInterrupted">${esc(t("player.purgedStreamInterrupted"))}</strong><small data-i18n="player.purgedStreamInterruptedDetail">${esc(t("player.purgedStreamInterruptedDetail"))}</small>`;
       return;
     }
     if (fellBackToMp4) return;
     fellBackToMp4 = true;
     vodComplete = true;
-    if (appState.recordingHls) {
-      appState.recordingHls.destroy();
-      appState.recordingHls = null;
-    }
+    if (appState.recordingHls) { appState.recordingHls.destroy(); appState.recordingHls = null; }
     const hint = $("small", preparing);
-    if (hint) hint.textContent = "流式切片不可用，正在切换兼容 MP4 播放…";
+    if (hint) setI18n(hint, "player.mp4FallbackHint");
     video.src = `${mediaBase}/play`;
     video.load();
   };
 
   video.addEventListener("loadedmetadata", () => {
     updateTime();
-    if (pendingSeek > 0) {
-      if (tryPendingSeek()) video.play().catch(() => {});
-    } else {
-      preparing.hidden = true;
-    }
+    if (pendingSeek > 0) { if (tryPendingSeek()) video.play().catch(() => {}); }
+    else preparing.hidden = true;
   });
-  video.addEventListener("canplay", () => {
-    if (pendingSeek <= 0) preparing.hidden = true;
-  });
+  video.addEventListener("canplay", () => { if (pendingSeek <= 0) preparing.hidden = true; });
   video.addEventListener("seeking", () => {
-    if (programmaticSeek) {
-      programmaticSeek = false;
-      return;
-    }
+    if (programmaticSeek) { programmaticSeek = false; return; }
     pendingSeek = 0;
   });
   video.addEventListener("error", () => {
-    if (hlsVod && !fellBackToMp4) {
-      loadMp4Fallback();
-      return;
-    }
+    if (hlsVod && !fellBackToMp4) { loadMp4Fallback(); return; }
     preparing.hidden = false;
-    preparing.innerHTML = '<strong>浏览器无法播放该录像</strong><small>可使用“下载原始录像”在本地播放器中打开。</small>';
+    preparing.innerHTML = `<strong data-i18n="player.cannotPlay">${esc(t("player.cannotPlay"))}</strong><small data-i18n="player.cannotPlayDetail">${esc(t("player.cannotPlayDetail"))}</small>`;
   });
   video.addEventListener("timeupdate", updateTime);
-  video.addEventListener("durationchange", () => {
-    updateTime();
-    if (tryPendingSeek()) video.play().catch(() => {});
-  });
+  video.addEventListener("durationchange", () => { updateTime(); if (tryPendingSeek()) video.play().catch(() => {}); });
   $("[data-seek-back]", host).addEventListener("click", () => { pendingSeek = 0; video.currentTime = Math.max(0, video.currentTime - 10); });
   $("[data-seek-forward]", host).addEventListener("click", () => {
     pendingSeek = 0;
@@ -1106,22 +1259,8 @@ async function mountRecordingPlayer(host, options) {
       maxBufferLength: 30,
       maxMaxBufferLength: 60,
       backBufferLength: 30,
-      manifestLoadPolicy: {
-        default: {
-          maxTimeToFirstByteMs: 20000,
-          maxLoadTimeMs: 30000,
-          timeoutRetry: { maxNumRetry: 2, retryDelayMs: 1000, maxRetryDelayMs: 4000 },
-          errorRetry: { maxNumRetry: 2, retryDelayMs: 1000, maxRetryDelayMs: 4000 },
-        },
-      },
-      playlistLoadPolicy: {
-        default: {
-          maxTimeToFirstByteMs: 15000,
-          maxLoadTimeMs: 25000,
-          timeoutRetry: { maxNumRetry: 4, retryDelayMs: 1000, maxRetryDelayMs: 4000 },
-          errorRetry: { maxNumRetry: 4, retryDelayMs: 1000, maxRetryDelayMs: 4000 },
-        },
-      },
+      manifestLoadPolicy: { default: { maxTimeToFirstByteMs: 20000, maxLoadTimeMs: 30000, timeoutRetry: { maxNumRetry: 2, retryDelayMs: 1000, maxRetryDelayMs: 4000 }, errorRetry: { maxNumRetry: 2, retryDelayMs: 1000, maxRetryDelayMs: 4000 } } },
+      playlistLoadPolicy: { default: { maxTimeToFirstByteMs: 15000, maxLoadTimeMs: 25000, timeoutRetry: { maxNumRetry: 4, retryDelayMs: 1000, maxRetryDelayMs: 4000 }, errorRetry: { maxNumRetry: 4, retryDelayMs: 1000, maxRetryDelayMs: 4000 } } },
       xhrSetup(xhr) {
         const token = sessionStorage.getItem("iptv_api_token");
         if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
@@ -1130,17 +1269,12 @@ async function mountRecordingPlayer(host, options) {
     appState.recordingHls = hls;
     hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
       startedPlayback = true;
-      if (pendingSeek <= 0) {
-        preparing.hidden = true;
-        video.play().catch(() => {});
-      }
+      if (pendingSeek <= 0) { preparing.hidden = true; video.play().catch(() => {}); }
     });
     hls.on(window.Hls.Events.LEVEL_UPDATED, (_event, data) => {
       if (data?.details && !data.details.live) vodComplete = true;
       updateTime();
-      if (tryPendingSeek()) {
-        video.play().catch(() => {});
-      }
+      if (tryPendingSeek()) video.play().catch(() => {});
     });
     hls.on(window.Hls.Events.FRAG_BUFFERED, () => {
       startedPlayback = true;
@@ -1148,17 +1282,10 @@ async function mountRecordingPlayer(host, options) {
     });
     hls.on(window.Hls.Events.ERROR, (_event, data) => {
       if (!data.fatal) return;
-      if (!startedPlayback) {
-        loadMp4Fallback();
-        return;
-      }
-      if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
-        hls.startLoad();
-      } else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
-        hls.recoverMediaError();
-      } else {
-        loadMp4Fallback();
-      }
+      if (!startedPlayback) { loadMp4Fallback(); return; }
+      if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad();
+      else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
+      else loadMp4Fallback();
     });
     hls.loadSource(hlsUrl);
     hls.attachMedia(video);
@@ -1175,10 +1302,7 @@ async function mountRecordingPlayer(host, options) {
     partId,
     seekTo,
     destroy() {
-      if (appState.recordingHls) {
-        appState.recordingHls.destroy();
-        appState.recordingHls = null;
-      }
+      if (appState.recordingHls) { appState.recordingHls.destroy(); appState.recordingHls = null; }
       video.pause();
       video.removeAttribute("src");
       video.load();
@@ -1187,8 +1311,9 @@ async function mountRecordingPlayer(host, options) {
 }
 
 async function openPlayer(recordingId, title, startSeconds = 0, partId = null, options = {}) {
-  openModal(`播放 · ${title || "录像"}`, '<div id="standalone-player-host"><div class="page-loading"><span class="spinner"></span></div></div>', true, {
+  openModal(t("player.modalTitle", { title: title || t("recordings.defaultTitle") }), '<div id="standalone-player-host"><div class="page-loading"><span class="spinner"></span></div></div>', true, {
     preserveParent: Boolean(options.preserveParent),
+    titleUpdater: () => t("player.modalTitle", { title: title || t("recordings.defaultTitle") }),
   });
   const host = $("#standalone-player-host");
   if (!host) return;
@@ -1204,29 +1329,28 @@ async function openPlayer(recordingId, title, startSeconds = 0, partId = null, o
 }
 
 function openLivePlayer(channelId, title) {
-  if (!channelId) return toast("该订阅没有指定频道，无法直接观看直播", "error");
-  openModal(`直播 · ${title || channelId}`, `<div class="video-shell">
+  if (!channelId) return toast(t("player.liveNoChannel"), "error");
+  openModal(t("player.liveModalTitle", { title: title || channelId }), `<div class="video-shell">
     <video id="live-player" controls autoplay playsinline></video>
-    <div class="video-preparing" id="live-preparing"><span class="spinner"></span><strong>正在连接直播</strong><small>首次连接通常需要数秒。</small></div>
+    <div class="video-preparing" id="live-preparing"><span class="spinner"></span><strong data-i18n="player.liveConnecting">${esc(t("player.liveConnecting"))}</strong><small data-i18n="player.liveConnectingHint">${esc(t("player.liveConnectingHint"))}</small></div>
   </div><div class="stream-picker" id="stream-picker" hidden style="display:flex;align-items:flex-end;gap:12px;padding:0 4px 10px;">
-    <label class="field grow"><span>播放线路</span><select class="select" id="stream-select" disabled><option>加载中…</option></select></label>
-    <span class="badge info" id="stream-badge">自动</span>
-  </div><div class="live-note">稳定播放模式使用 NAS 内部预缓冲和浏览器缓冲，整体延迟通常约 30–50 秒；切换线路会立即重新连接。</div><div class="modal-actions"><button class="button secondary" id="reload-live" type="button">重新连接</button><button class="button secondary" data-close-modal type="button">关闭</button></div>`, true);
+    <label class="field grow"><span data-i18n="player.liveLineLabel">${esc(t("player.liveLineLabel"))}</span><select class="select" id="stream-select" disabled><option data-i18n="common.loadingEllipsis">${esc(t("common.loadingEllipsis"))}</option></select></label>
+    <span class="badge info" id="stream-badge" data-i18n="common.auto">${esc(t("common.auto"))}</span>
+  </div><div class="live-note" data-i18n="player.liveNote">${esc(t("player.liveNote"))}</div><div class="modal-actions"><button class="button secondary" id="reload-live" type="button" data-i18n="player.liveReconnect">${esc(t("player.liveReconnect"))}</button><button class="button secondary" data-close-modal type="button" data-i18n="common.close">${esc(t("common.close"))}</button></div>`, true, {
+    titleUpdater: () => t("player.liveModalTitle", { title: title || channelId }),
+  });
   const video = $("#live-player");
   const preparing = $("#live-preparing");
   const source = `/api/channels/${encodeURIComponent(channelId)}/live`;
   let reconnectAttempts = 0;
   const connect = async (automatic = false) => {
     if (!automatic) reconnectAttempts = 0;
-    if (appState.liveConnectTimer) {
-      clearTimeout(appState.liveConnectTimer);
-      appState.liveConnectTimer = null;
-    }
+    if (appState.liveConnectTimer) { clearTimeout(appState.liveConnectTimer); appState.liveConnectTimer = null; }
     if (appState.liveHls) appState.liveHls.destroy();
     video.removeAttribute("src");
     video.load();
     preparing.hidden = false;
-    preparing.innerHTML = '<span class="spinner"></span><strong>正在连接直播</strong><small>首次连接通常需要数秒。</small>';
+    preparing.innerHTML = `<span class="spinner"></span><strong data-i18n="player.liveConnecting">${esc(t("player.liveConnecting"))}</strong><small data-i18n="player.liveConnectingHint">${esc(t("player.liveConnectingHint"))}</small>`;
     const buffer = await loadBufferProfile();
     const maxBufferLength = buffer.buffer_duration;
     const liveSyncDurationCount = buffer.live_sync;
@@ -1246,30 +1370,9 @@ function openLivePlayer(channelId, title) {
         nudgeMaxRetry: 5,
         startLevel: -1,
         capLevelToPlayerSize: true,
-        fragLoadPolicy: {
-          default: {
-            maxTimeToFirstByteMs: 10000,
-            maxLoadTimeMs: 20000,
-            timeoutRetry: { maxNumRetry: 6, retryDelayMs: 1000, maxRetryDelayMs: 8000 },
-            errorRetry: { maxNumRetry: 6, retryDelayMs: 1000, maxRetryDelayMs: 8000 },
-          },
-        },
-        manifestLoadPolicy: {
-          default: {
-            maxTimeToFirstByteMs: 10000,
-            maxLoadTimeMs: 20000,
-            timeoutRetry: { maxNumRetry: 4, retryDelayMs: 1000, maxRetryDelayMs: 8000 },
-            errorRetry: { maxNumRetry: 4, retryDelayMs: 1000, maxRetryDelayMs: 8000 },
-          },
-        },
-        playlistLoadPolicy: {
-          default: {
-            maxTimeToFirstByteMs: 10000,
-            maxLoadTimeMs: 20000,
-            timeoutRetry: { maxNumRetry: 4, retryDelayMs: 1000, maxRetryDelayMs: 8000 },
-            errorRetry: { maxNumRetry: 4, retryDelayMs: 1000, maxRetryDelayMs: 8000 },
-          },
-        },
+        fragLoadPolicy: { default: { maxTimeToFirstByteMs: 10000, maxLoadTimeMs: 20000, timeoutRetry: { maxNumRetry: 6, retryDelayMs: 1000, maxRetryDelayMs: 8000 }, errorRetry: { maxNumRetry: 6, retryDelayMs: 1000, maxRetryDelayMs: 8000 } } },
+        manifestLoadPolicy: { default: { maxTimeToFirstByteMs: 10000, maxLoadTimeMs: 20000, timeoutRetry: { maxNumRetry: 4, retryDelayMs: 1000, maxRetryDelayMs: 8000 }, errorRetry: { maxNumRetry: 4, retryDelayMs: 1000, maxRetryDelayMs: 8000 } } },
+        playlistLoadPolicy: { default: { maxTimeToFirstByteMs: 10000, maxLoadTimeMs: 20000, timeoutRetry: { maxNumRetry: 4, retryDelayMs: 1000, maxRetryDelayMs: 8000 }, errorRetry: { maxNumRetry: 4, retryDelayMs: 1000, maxRetryDelayMs: 8000 } } },
         xhrSetup(xhr) {
           const token = sessionStorage.getItem("iptv_api_token");
           if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
@@ -1284,17 +1387,11 @@ function openLivePlayer(channelId, title) {
       });
       hls.on(window.Hls.Events.ERROR, (_event, data) => {
         if (!data.fatal) return;
-        if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
-          hls.startLoad();
-          return;
-        }
-        if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
-          hls.recoverMediaError();
-          return;
-        }
+        if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) { hls.startLoad(); return; }
+        if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) { hls.recoverMediaError(); return; }
         if (video.videoWidth && !video.paused) return;
         preparing.hidden = false;
-        preparing.innerHTML = `<strong>直播连接失败</strong><small>${esc(data.reason || data.details || "请稍后重试")}</small>`;
+        preparing.innerHTML = `<strong data-i18n="player.liveFailed">${esc(t("player.liveFailed"))}</strong><small>${esc(data.reason || data.details || t("player.liveRetryHint"))}</small>`;
       });
       hls.loadSource(source);
       hls.attachMedia(video);
@@ -1303,18 +1400,18 @@ function openLivePlayer(channelId, title) {
         if (reconnectAttempts < 1) {
           reconnectAttempts += 1;
           preparing.hidden = false;
-          preparing.innerHTML = '<span class="spinner"></span><strong>直播缓冲异常，正在自动重连</strong><small>正在避开不可播放的旧分片。</small>';
+          preparing.innerHTML = `<span class="spinner"></span><strong data-i18n="player.liveAutoReconnect">${esc(t("player.liveAutoReconnect"))}</strong><small data-i18n="player.liveAutoReconnectHint">${esc(t("player.liveAutoReconnectHint"))}</small>`;
           connect(true);
           return;
         }
         preparing.hidden = false;
-        preparing.innerHTML = '<strong>直播暂时无法形成可播放缓冲</strong><small>线路时间轴异常，请稍后点击“重新连接”。</small>';
+        preparing.innerHTML = `<strong data-i18n="player.liveNoBuffer">${esc(t("player.liveNoBuffer"))}</strong><small data-i18n="player.liveNoBufferHint">${esc(t("player.liveNoBufferHint"))}</small>`;
       }, 15000);
     } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
       video.src = source;
       video.play().catch(() => {});
     } else {
-      preparing.innerHTML = '<strong>当前浏览器不支持 HLS 直播</strong><small>请使用最新版 Chrome、Edge 或 Safari。</small>';
+      preparing.innerHTML = `<strong data-i18n="player.liveUnsupported">${esc(t("player.liveUnsupported"))}</strong><small data-i18n="player.liveUnsupportedHint">${esc(t("player.liveUnsupportedHint"))}</small>`;
     }
   };
   appState.liveVisibilityHandler = () => {
@@ -1338,60 +1435,56 @@ function openLivePlayer(channelId, title) {
   };
   video.addEventListener("playing", markPlayable);
   video.addEventListener("canplay", markPlayable);
-  video.addEventListener("timeupdate", () => {
-    if (video.videoWidth && video.currentTime > 0) preparing.hidden = true;
-  });
+  video.addEventListener("timeupdate", () => { if (video.videoWidth && video.currentTime > 0) preparing.hidden = true; });
   video.addEventListener("error", () => {
     preparing.hidden = false;
-    preparing.innerHTML = '<strong>直播播放失败</strong><small>可能是线路临时不可用，请重新连接。</small>';
+    preparing.innerHTML = `<strong data-i18n="player.livePlayFailed">${esc(t("player.livePlayFailed"))}</strong><small data-i18n="player.livePlayFailedHint">${esc(t("player.livePlayFailedHint"))}</small>`;
   });
   $("#reload-live").addEventListener("click", () => connect(false));
   const loadStreams = async () => {
     const picker = $("#stream-picker");
     const select = $("#stream-select");
-    const badge = $("#stream-badge");
+    const badgeEl = $("#stream-badge");
     try {
       const data = await api(`/api/channels/${encodeURIComponent(channelId)}/streams`);
       const sources = data.sources || [];
       if (!sources.length) {
-        badge.textContent = "单线路";
-        select.innerHTML = '<option value="" selected>仅有一条线路</option>';
+        setI18n(badgeEl, "player.singleStream");
+        select.innerHTML = `<option value="" selected data-i18n="player.singleStreamOption">${esc(t("player.singleStreamOption"))}</option>`;
         picker.hidden = false;
         return;
       }
       const activeId = data.active_source_id;
-      const kindLabel = item => SOURCE_KIND_LABELS[item.kind] || "线路";
-      select.innerHTML = sources.map(item => {
-        const marks = [];
-        if (item.preferred) marks.push("首选");
-        if (item.locked) marks.push("已锁定");
-        const suffix = marks.length ? ` · ${marks.join(" / ")}` : "";
-        return `<option value="${esc(item.source_id)}" ${item.source_id === activeId ? "selected" : ""}>${esc(kindLabel(item))} ${esc(item.label || item.host || "线路")}${suffix}${streamQualityLabel(item.quality)}</option>`;
-      }).join("");
+      const fillOptions = () => {
+        const selected = select.value || activeId;
+        select.innerHTML = sources.map(item => {
+          const marks = [];
+          if (item.preferred) marks.push(t("sources.rolePreferred"));
+          if (item.locked) marks.push(t("sources.roleLocked"));
+          const suffix = marks.length ? ` · ${marks.join(" / ")}` : "";
+          const kind = t(SOURCE_KIND_KEYS[item.kind] || "sourceKind.fallback");
+          return `<option value="${esc(item.source_id)}" ${item.source_id === selected ? "selected" : ""}>${esc(kind)} ${esc(item.label || item.host || t("sourceKind.fallback"))}${suffix}${streamQualityLabel(item.quality)}</option>`;
+        }).join("");
+      };
+      setI18nUpdater(select, fillOptions);
       select.disabled = false;
       const fallback = data.active_state === "fallback";
-      badge.textContent = data.policy === "manual" ? "手动" : fallback ? "已回退" : "首选";
-      badge.className = fallback ? "badge warning" : "badge info";
+      setI18n(badgeEl, data.policy === "manual" ? "common.manual" : fallback ? "channels.fallbackBadge" : "sources.rolePreferred");
+      badgeEl.className = fallback ? "badge warning" : "badge info";
       picker.hidden = false;
       select.addEventListener("change", async () => {
         const sourceId = select.value;
         if (!sourceId || sourceId === activeId) return;
         select.disabled = true;
         try {
-          await api(`/api/channels/${encodeURIComponent(channelId)}/source`, {
-            method: "POST",
-            body: { source_id: sourceId, mode: "temporary" },
-          });
-          toast("已临时切换线路，正在重连；首选源不会被替换");
+          await api(`/api/channels/${encodeURIComponent(channelId)}/source`, { method: "POST", body: { source_id: sourceId, mode: "temporary" } });
+          toast(t("player.streamSwitched"));
           connect(false);
-        } catch (error) {
-          toast(error.message, "error");
-        } finally {
-          select.disabled = false;
-        }
+        } catch (error) { toast(error.message, "error"); }
+        finally { select.disabled = false; }
       });
-    } catch (error) {
-      badge.textContent = "线路信息不可用";
+    } catch {
+      setI18n(badgeEl, "player.streamInfoUnavailable");
       picker.hidden = false;
     }
   };
@@ -1414,11 +1507,7 @@ async function enqueueCatchupRecording(channelId, startTime, endTime, title, tri
         push_enabled: false,
       },
     });
-    if (res.deduplicated) {
-      toast("该时段已存在录制任务，可直接查看进度");
-    } else {
-      toast("已加入回放极速采集队列，完成后将自动转写与摘要");
-    }
+    toast(t(res.deduplicated ? "player.catchupDedup" : "player.catchupQueued"));
     return res;
   } catch (error) {
     toast(error.message, "error");
@@ -1429,30 +1518,36 @@ async function enqueueCatchupRecording(channelId, startTime, endTime, title, tri
 }
 
 async function openCatchupPlayer(channelId, startTime, endTime, title = "") {
-  if (!channelId || !startTime || !endTime) return toast("缺少回放时间段信息", "error");
-  if (appState.catchupHls) {
-    appState.catchupHls.destroy();
-    appState.catchupHls = null;
-  }
+  if (!channelId || !startTime || !endTime) return toast(t("player.catchupMissingRange"), "error");
+  if (appState.catchupHls) { appState.catchupHls.destroy(); appState.catchupHls = null; }
   const sessionId = (appState.catchupSessionId || 0) + 1;
   appState.catchupSessionId = sessionId;
-  const displayTitle = title || `${channelName(channelId)} 回放`;
-  openModal(`在线回看 · ${displayTitle}`, `<div class="video-shell">
+  const displayTitle = () => title || t("player.catchupDefaultTitle", { channel: channelName(channelId) });
+  openModal(t("player.catchupModalTitle", { title: displayTitle() }), `<div class="video-shell">
     <video id="catchup-player" controls preload="metadata" playsinline></video>
-    <div class="video-preparing" id="catchup-preparing"><span class="spinner"></span><strong>正在连接回放流</strong><small>免落盘在线回看，通过同源签名代理播放。</small></div>
+    <div class="video-preparing" id="catchup-preparing"><span class="spinner"></span><strong data-i18n="player.catchupConnecting">${esc(t("player.catchupConnecting"))}</strong><small data-i18n="player.catchupConnectingHint">${esc(t("player.catchupConnectingHint"))}</small></div>
   </div>
   <div class="playback-toolbar">
-    <button class="button small secondary" id="catchup-seek-back" type="button">−10 秒</button>
-    <label class="speed-control"><span>播放速度</span><select class="select" id="catchup-playback-rate"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label>
-    <button class="button small secondary" id="catchup-seek-forward" type="button">+10 秒</button>
-    <button class="button small secondary" id="catchup-retry" type="button" title="重新连接回放流并从当前进度续播">↻ 重试续播</button>
+    <button class="button small secondary" id="catchup-seek-back" type="button" data-i18n="player.seekBack">${esc(t("player.seekBack"))}</button>
+    <label class="speed-control"><span data-i18n="player.speed">${esc(t("player.speed"))}</span><select class="select" id="catchup-playback-rate"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label>
+    <button class="button small secondary" id="catchup-seek-forward" type="button" data-i18n="player.seekForward">${esc(t("player.seekForward"))}</button>
+    <button class="button small secondary" id="catchup-retry" type="button" data-i18n-title="player.catchupRetryTitle" title="${esc(t("player.catchupRetryTitle"))}" data-i18n="player.catchupRetryBtn">${esc(t("player.catchupRetryBtn"))}</button>
     <span class="playback-time" id="catchup-time">00:00 / --:--</span>
   </div>
-  <div class="live-note">时段：${esc(formatDateTime(startTime))} — ${esc(formatTime(endTime))} · 拖动进度条可直接跳转，不占用 NAS 磁盘。</div>
+  <div class="live-note" id="catchup-range-note"></div>
   <div class="modal-actions">
-    <button class="button" id="catchup-download-summary" type="button">⚡ 秒下转写摘要</button>
-    <button class="button secondary" data-close-modal type="button">关闭</button>
-  </div>`, true);
+    <button class="button" id="catchup-download-summary" type="button" data-i18n="player.catchupDownloadBtn">${esc(t("player.catchupDownloadBtn"))}</button>
+    <button class="button secondary" data-close-modal type="button" data-i18n="common.close">${esc(t("common.close"))}</button>
+  </div>`, true, {
+    titleUpdater: () => t("player.catchupModalTitle", { title: displayTitle() }),
+  });
+
+  const rangeNote = $("#catchup-range-note");
+  if (rangeNote) {
+    setI18nUpdater(rangeNote, () => {
+      rangeNote.textContent = t("player.catchupRangeNote", { start: formatDateTime(startTime), end: formatTime(endTime) });
+    });
+  }
 
   const video = $("#catchup-player");
   const preparing = $("#catchup-preparing");
@@ -1501,9 +1596,9 @@ async function openCatchupPlayer(channelId, startTime, endTime, title = "") {
 
   function showCatchupError(heading, detail) {
     preparing.hidden = false;
-    const resumeLabel = lastGoodTime > 1 ? `（从 ${clock(lastGoodTime)} 续播）` : "";
+    const resumeLabel = lastGoodTime > 1 ? t("player.catchupResumeSuffix", { time: clock(lastGoodTime) }) : "";
     preparing.innerHTML = `<strong>${esc(heading)}</strong><small>${esc(detail)}</small>
-      <div style="margin-top:10px;"><button class="button small" id="catchup-overlay-retry" type="button">↻ 重试续播${esc(resumeLabel)}</button></div>`;
+      <div style="margin-top:10px;"><button class="button small" id="catchup-overlay-retry" type="button">${esc(t("player.catchupRetryBtn"))}${esc(resumeLabel)}</button></div>`;
     $("#catchup-overlay-retry")?.addEventListener("click", () => {
       autoRecoverAttempts = 0;
       connectCatchupStream(lastGoodTime, { isManual: true });
@@ -1516,11 +1611,8 @@ async function openCatchupPlayer(channelId, startTime, endTime, title = "") {
     const targetRate = Number(rateSelect.value || 1) || 1;
     const safeResume = Number.isFinite(resumeSeconds) && resumeSeconds > 0.5 ? resumeSeconds : 0;
     preparing.hidden = false;
-    preparing.innerHTML = `<span class="spinner"></span><strong>${esc(statusText || (safeResume > 0 ? `正在重连并恢复至 ${clock(safeResume)}` : "正在连接回放流"))}</strong><small>免落盘在线回看，通过同源签名代理播放。</small>`;
-    if (appState.catchupHls) {
-      appState.catchupHls.destroy();
-      appState.catchupHls = null;
-    }
+    preparing.innerHTML = `<span class="spinner"></span><strong>${esc(statusText || (safeResume > 0 ? t("player.catchupReconnecting", { time: clock(safeResume) }) : t("player.catchupConnecting")))}</strong><small data-i18n="player.catchupConnectingHint">${esc(t("player.catchupConnectingHint"))}</small>`;
+    if (appState.catchupHls) { appState.catchupHls.destroy(); appState.catchupHls = null; }
     let localReloadUsed = false;
     try {
       const query = new URLSearchParams({ channel_id: channelId, start_time: startTime, end_time: endTime });
@@ -1553,30 +1645,22 @@ async function openCatchupPlayer(channelId, startTime, endTime, title = "") {
         });
         hls.on(window.Hls.Events.ERROR, (_event, info) => {
           if (!isAlive() || !info.fatal) return;
-          if (info.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
-            hls.recoverMediaError();
-            return;
-          }
+          if (info.type === window.Hls.ErrorTypes.MEDIA_ERROR) { hls.recoverMediaError(); return; }
           if (info.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
             const statusCode = info.response?.code || 0;
             const nowMs = Date.now();
-            // Transient non-403 hiccup: try in-place reload once before re-signing.
-            if (statusCode !== 403 && !localReloadUsed) {
-              localReloadUsed = true;
-              hls.startLoad();
-              return;
-            }
+            if (statusCode !== 403 && !localReloadUsed) { localReloadUsed = true; hls.startLoad(); return; }
             if (autoRecoverAttempts < MAX_AUTO_RECOVER && (nowMs - lastRecoverAt) >= 4000) {
               autoRecoverAttempts += 1;
               lastRecoverAt = nowMs;
-              const reason = statusCode === 403 ? "令牌已刷新，正在自动续播" : `网络波动，正在自动重连 (${autoRecoverAttempts}/${MAX_AUTO_RECOVER})`;
+              const reason = statusCode === 403
+                ? t("player.catchupTokenRefreshed")
+                : t("player.catchupAutoReconnect", { attempt: autoRecoverAttempts, max: MAX_AUTO_RECOVER });
               connectCatchupStream(lastGoodTime, { statusText: reason });
               return;
             }
-            const detail = statusCode === 403
-              ? "回放访问令牌已过期或上游鉴权失效，可点击重试续播，若持续失败请刷新直播源回放签名。"
-              : "回放流加载中断（可能是网络抖动或上游分片不可用），可点击重试从当前位置续播。";
-            showCatchupError("回放流加载失败", detail);
+            const detail = t(statusCode === 403 ? "player.catchupAuthExpired" : "player.catchupStreamBroken");
+            showCatchupError(t("player.catchupLoadFailed"), detail);
           }
         });
         hls.loadSource(proxyUrl);
@@ -1593,12 +1677,12 @@ async function openCatchupPlayer(channelId, startTime, endTime, title = "") {
         }
       } else {
         preparing.hidden = false;
-        preparing.innerHTML = '<strong>浏览器不支持 HLS 回看</strong><small>可使用“⚡ 秒下转写摘要”落盘后再播。</small>';
+        preparing.innerHTML = `<strong data-i18n="player.catchupUnsupported">${esc(t("player.catchupUnsupported"))}</strong><small data-i18n="player.catchupUnsupportedHint">${esc(t("player.catchupUnsupportedHint"))}</small>`;
       }
-      if (isManual) toast(safeResume > 0 ? `正在从 ${clock(safeResume)} 重新连接回放` : "正在重新连接回放");
+      if (isManual) toast(safeResume > 0 ? t("player.catchupManualResume", { time: clock(safeResume) }) : t("player.catchupManualReload"));
     } catch (error) {
       if (!isAlive()) return;
-      showCatchupError("无法打开在线回看", error.message || "请求失败");
+      showCatchupError(t("player.catchupOpenFailed"), error.message || t("shell.requestFailed", { status: "?" }));
     } finally {
       reconnecting = false;
     }
@@ -1623,24 +1707,23 @@ function openCustomCatchupModal(channels, defaultChannelId = null) {
     ? defaultChannelId
     : (options[0]?.channel_id || "");
 
-  openModal("自定义历史回放 / 提取", `<form id="custom-catchup-form" class="form-grid">
-    ${!catchupChannels.length ? '<div class="notice warning wide">当前尚未有频道绑定回放源，请先到「直播源管理 → 导入 M3U / 回放源」绑定。</div>' : ""}
-    <label class="field wide"><span>频道</span><select class="select" name="channel_id" required>${channelOptions(options, selectedId, false)}</select></label>
-    <label class="field"><span>日期</span><input class="input" type="date" name="date" required value="${localDateValue(startDefault)}"></label>
-    <label class="field"><span>开始时间</span><input class="input" type="time" name="start_hm" required value="${fmtTime(startDefault)}"></label>
-    <label class="field"><span>结束时间</span><input class="input" type="time" name="end_hm" required value="${fmtTime(endDefault)}"></label>
-    <label class="field wide"><span>自定义标题（可选）</span><input class="input" name="program_title" maxlength="200" placeholder="留空自动生成，如：CCTV-1 回放 19:00–19:30"></label>
-    <p class="form-hint wide">无 EPG 或跨节目边界时可直接指定历史时段（单次最长 6 小时，须在频道回放天数窗口内）。</p>
+  openModal(t("player.customCatchupTitle"), `<form id="custom-catchup-form" class="form-grid">
+    ${!catchupChannels.length ? `<div class="notice warning wide" data-i18n="player.customCatchupNoSource">${esc(t("player.customCatchupNoSource"))}</div>` : ""}
+    <label class="field wide"><span data-i18n="common.channel">${esc(t("common.channel"))}</span><select class="select" name="channel_id" required>${channelOptions(options, selectedId, false)}</select></label>
+    <label class="field"><span data-i18n="common.date">${esc(t("common.date"))}</span><input class="input" type="date" name="date" required value="${localDateValue(startDefault)}"></label>
+    <label class="field"><span data-i18n="common.startTime">${esc(t("common.startTime"))}</span><input class="input" type="time" name="start_hm" required value="${fmtTime(startDefault)}"></label>
+    <label class="field"><span data-i18n="common.endTime">${esc(t("common.endTime"))}</span><input class="input" type="time" name="end_hm" required value="${fmtTime(endDefault)}"></label>
+    <label class="field wide"><span data-i18n="player.customCatchupTitleLabel">${esc(t("player.customCatchupTitleLabel"))}</span><input class="input" name="program_title" maxlength="200" data-i18n-placeholder="player.customCatchupTitlePlaceholder" placeholder="${esc(t("player.customCatchupTitlePlaceholder"))}"></label>
+    <p class="form-hint wide" data-i18n="player.customCatchupHint">${esc(t("player.customCatchupHint"))}</p>
     <div class="modal-actions wide">
-      <button class="button secondary" data-close-modal type="button">取消</button>
-      <button class="button secondary" type="button" id="custom-catchup-play">▶ 在线回看</button>
-      <button class="button" type="submit">⚡ 秒下转写摘要</button>
+      <button class="button secondary" data-close-modal type="button" data-i18n="common.cancel">${esc(t("common.cancel"))}</button>
+      <button class="button secondary" type="button" id="custom-catchup-play" data-i18n="epg.catchupPlay">${esc(t("epg.catchupPlay"))}</button>
+      <button class="button" type="submit" data-i18n="player.catchupDownloadBtn">${esc(t("player.catchupDownloadBtn"))}</button>
     </div>
-  </form>`);
+  </form>`, false, { titleKey: "player.customCatchupTitle" });
 
   const resolveRange = () => {
-    const form = $("#custom-catchup-form");
-    const data = new FormData(form);
+    const data = new FormData($("#custom-catchup-form"));
     const chId = data.get("channel_id");
     const day = data.get("date");
     const startHm = data.get("start_hm");
@@ -1655,17 +1738,14 @@ function openCustomCatchupModal(channels, defaultChannelId = null) {
   $("#custom-catchup-play").addEventListener("click", () => {
     const { chId, startIso, endIso, title } = resolveRange();
     closeModal();
-    openCatchupPlayer(chId, startIso, endIso, title || `${channelName(chId)} 自定义回放`);
+    openCatchupPlayer(chId, startIso, endIso, title || t("player.customCatchupDefaultName", { channel: channelName(chId) }));
   });
 
   $("#custom-catchup-form").addEventListener("submit", async event => {
     event.preventDefault();
     const { chId, startIso, endIso, title } = resolveRange();
     const res = await enqueueCatchupRecording(chId, startIso, endIso, title);
-    if (res) {
-      closeModal();
-      renderRoute();
-    }
+    if (res) { closeModal(); renderRoute(); }
   });
 }
 
@@ -1674,8 +1754,9 @@ async function openSummaryDetail(summaryId, initialScroll = 0, fromStack = false
     restore: scrollTop => openSummaryDetail(summaryId, scrollTop, true),
     chapters: [],
   };
-  openModal("摘要详情", '<div class="page-loading"><span class="spinner"></span></div>', true, {
+  openModal(t("summaries.detailTitle"), '<div class="page-loading"><span class="spinner"></span></div>', true, {
     fromStack,
+    titleKey: "summaries.detailTitle",
     context: ctx,
   });
   try {
@@ -1683,33 +1764,46 @@ async function openSummaryDetail(summaryId, initialScroll = 0, fromStack = false
     ctx.chapters = row.chapters || [];
     const recId = idOf(row.recording_id);
     const playable = Boolean(recId) && row.recording_playable !== false;
-    $("#modal-title").textContent = row.program_title || "摘要详情";
-    $("#modal-body").innerHTML = `<div class="detail-stack"><div class="meta-row"><span class="badge info">${esc(row.channel_id)}</span><span>${esc(formatDateTime(row.start_time || row.created_at))}</span></div>${summarySections(row, row.transcript, { recordingId: recId, title: row.program_title, durationSec: row.recording_duration_sec, playable })}<div class="button-row">${recId ? `<button class="button" data-summary-play>▶ 播放关联录像</button><button class="button secondary" data-analysis-regenerate="${esc(recId)}">重新生成摘要</button>` : ""}</div></div>`;
+    if (row.program_title) {
+      appState.modalTitleUpdater = null;
+      $("#modal-title").textContent = row.program_title;
+    } else {
+      setModalTitleI18n(() => t("summaries.detailTitle"));
+    }
+    $("#modal-body").innerHTML = `<div class="detail-stack"><div class="meta-row"><span class="badge info">${esc(row.channel_id)}</span><span data-i18n-dt="${esc(row.start_time || row.created_at || "")}">${esc(formatDateTime(row.start_time || row.created_at))}</span></div>${summarySections(row, row.transcript, { recordingId: recId, title: row.program_title, durationSec: row.recording_duration_sec, playable })}<div class="button-row">${recId ? `<button class="button" data-summary-play data-i18n="summaries.playLinked">${esc(t("summaries.playLinked"))}</button><button class="button secondary" data-analysis-regenerate="${esc(recId)}" data-i18n="recordings.detail.regenerateShortBtn">${esc(t("recordings.detail.regenerateShortBtn"))}</button>` : ""}</div></div>`;
     $("[data-summary-play]")?.addEventListener("click", () => playInModalOrInline(recId, row.program_title, 0, null, true));
     if (initialScroll > 0) $("#modal-body").scrollTop = initialScroll;
   } catch (error) { $("#modal-body").innerHTML = `<div class="error-panel">${esc(error.message)}</div>`; }
 }
 
+const CANONICAL_CATEGORIES = ["央视频道", "卫视频道", "国际频道", "地方与其他"];
+const CATEGORY_KEYS = {
+  "央视频道": "category.national",
+  "卫视频道": "category.satellite",
+  "国际频道": "category.international",
+  "地方与其他": "category.regionalOther",
+};
+
 function openChannelCreateForm() {
   const rowHtml = (index, value = {}) => `
     <div class="source-input-row" data-source-row>
-      <input class="input" name="source_url" required placeholder="http://... 或 https://..." value="${esc(value.url || "")}">
-      <input class="input" name="source_name" maxlength="100" placeholder="线路名称（可选，如：官方组播）" value="${esc(value.name || "")}">
-      <label class="inline-check"><input type="radio" name="primary_index" value="${index}" ${index === 0 ? "checked" : ""}> 首选</label>
-      <button class="button small ghost" type="button" data-remove-source ${index === 0 ? "hidden" : ""}>移除</button>
+      <input class="input" name="source_url" required data-i18n-placeholder="channels.form.sourceUrlPlaceholder" placeholder="${esc(t("channels.form.sourceUrlPlaceholder"))}" value="${esc(value.url || "")}">
+      <input class="input" name="source_name" maxlength="100" data-i18n-placeholder="channels.form.sourceNamePlaceholder" placeholder="${esc(t("channels.form.sourceNamePlaceholder"))}" value="${esc(value.name || "")}">
+      <label class="inline-check"><input type="radio" name="primary_index" value="${index}" ${index === 0 ? "checked" : ""}> <span data-i18n="channels.form.primary">${esc(t("channels.form.primary"))}</span></label>
+      <button class="button small ghost" type="button" data-remove-source ${index === 0 ? "hidden" : ""} data-i18n="common.remove">${esc(t("common.remove"))}</button>
     </div>`;
-  openModal("添加频道", `<form id="channel-create-form" class="form-grid">
-    <label class="field wide"><span>频道 ID</span><input class="input" name="channel_id" required maxlength="100" placeholder="自定义 ID，避免与内置频道冲突（如 MY-TV-1）"></label>
-    <label class="field wide"><span>频道名称</span><input class="input" name="name" required maxlength="100" placeholder="例如：我的频道"></label>
-    <div class="field wide"><span>直播线路</span>
+  openModal(t("channels.createTitle"), `<form id="channel-create-form" class="form-grid">
+    <label class="field wide"><span data-i18n="channels.form.id">${esc(t("channels.form.id"))}</span><input class="input" name="channel_id" required maxlength="100" data-i18n-placeholder="channels.form.idPlaceholder" placeholder="${esc(t("channels.form.idPlaceholder"))}"></label>
+    <label class="field wide"><span data-i18n="channels.form.name">${esc(t("channels.form.name"))}</span><input class="input" name="name" required maxlength="100" data-i18n-placeholder="channels.form.namePlaceholder" placeholder="${esc(t("channels.form.namePlaceholder"))}"></label>
+    <div class="field wide"><span data-i18n="channels.form.sources">${esc(t("channels.form.sources"))}</span>
       <div id="source-inputs" class="source-input-list">${rowHtml(0)}</div>
-      <button class="button small secondary" type="button" id="add-source-row">＋ 添加备用线路</button>
-      <p class="form-hint">第一条选中的线路会锁定为首选源；其他线路作为备用，首选不可用时自动回退。内置频道同步不会修改这里的地址。</p>
+      <button class="button small secondary" type="button" id="add-source-row" data-i18n="channels.form.addSourceRow">${esc(t("channels.form.addSourceRow"))}</button>
+      <p class="form-hint" data-i18n="channels.form.sourceHint">${esc(t("channels.form.sourceHint"))}</p>
     </div>
-    <label class="field"><span>分类</span><select class="select" name="category">${["央视频道","卫视频道","国际频道","地方与其他"].map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join("")}</select></label>
-    <label class="field"><span>状态</span><select class="select" name="enabled"><option value="true" selected>启用</option><option value="false">禁用</option></select></label>
-    <div class="modal-actions wide"><button class="button secondary" data-close-modal type="button">取消</button><button class="button" type="submit">添加</button></div>
-  </form>`);
+    <label class="field"><span data-i18n="channels.form.category">${esc(t("channels.form.category"))}</span><select class="select" name="category">${CANONICAL_CATEGORIES.map(c => `<option value="${esc(c)}" data-i18n="${CATEGORY_KEYS[c]}">${esc(t(CATEGORY_KEYS[c]))}</option>`).join("")}</select></label>
+    <label class="field"><span data-i18n="common.status">${esc(t("common.status"))}</span><select class="select" name="enabled"><option value="true" selected data-i18n="common.enabled">${esc(t("common.enabled"))}</option><option value="false" data-i18n="common.disable">${esc(t("common.disable"))}</option></select></label>
+    <div class="modal-actions wide"><button class="button secondary" data-close-modal type="button" data-i18n="common.cancel">${esc(t("common.cancel"))}</button><button class="button" type="submit" data-i18n="common.add">${esc(t("common.add"))}</button></div>
+  </form>`, false, { titleKey: "channels.createTitle" });
   const container = $("#source-inputs");
   const renumber = () => {
     $$("[data-source-row]", container).forEach((row, index) => {
@@ -1718,7 +1812,7 @@ function openChannelCreateForm() {
     });
   };
   $("#add-source-row").addEventListener("click", () => {
-    if ($$("[data-source-row]", container).length >= 20) return toast("最多添加 20 条线路", "error");
+    if ($$("[data-source-row]", container).length >= 20) return toast(t("channels.form.maxSources"), "error");
     container.insertAdjacentHTML("beforeend", rowHtml($$("[data-source-row]", container).length));
     renumber();
   });
@@ -1737,7 +1831,7 @@ function openChannelCreateForm() {
       if (!url) return;
       sources.push({ url, name: row.querySelector("[name=source_name]").value.trim() });
     });
-    if (!sources.length) return toast("请至少填写一条直播源 URL", "error");
+    if (!sources.length) return toast(t("channels.form.urlRequired"), "error");
     const primaryIndex = Number(data.get("primary_index") || 0);
     if (primaryIndex > 0) {
       const [primary] = sources.splice(primaryIndex, 1);
@@ -1751,63 +1845,74 @@ function openChannelCreateForm() {
         category: data.get("category"),
         enabled: data.get("enabled") === "true",
       }});
-      toast("频道已添加"); closeModal(); appState.channels = null; renderRoute();
+      toast(t("channels.form.createdToast"));
+      closeModal();
+      appState.channels = null;
+      renderRoute();
     } catch (error) { toast(error.message, "error"); }
   });
 }
 
 function openChannelAdminForm(channel) {
-  openModal(`编辑频道 · ${esc(channel.channel_id)}`, `<form id="channel-admin-form" class="form-grid">
-    <label class="field wide"><span>显示名称</span><input class="input" name="name_override" maxlength="100" value="${esc(channel.name_override || "")}" placeholder="${esc(channel.name)}（留空则用原始名称）"></label>
-    <label class="field"><span>分类</span><select class="select" name="category_override"><option value="">（默认：${esc(channel.category)}）</option>${["央视频道","卫视频道","国际频道","地方与其他"].map(c => `<option value="${esc(c)}" ${channel.category_override === c ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></label>
-    <label class="field"><span>排序权重</span><input class="input" name="sort_weight" type="number" value="${channel.sort_weight ?? ""}" placeholder="留空=默认按名称，数字大排前"></label>
-    <div class="field"><span>当前状态</span><p class="meta-row">${channel.disabled === true ? '<span class="badge">已禁用</span>' : '<span class="badge success">启用</span>'}</p></div>
-    <div class="modal-actions wide"><button class="button secondary" data-close-modal type="button">取消</button><button class="button" type="submit">保存</button></div>
-  </form>`);
+  openModal(t("channels.editTitle", { id: channel.channel_id }), `<form id="channel-admin-form" class="form-grid">
+    <label class="field wide"><span data-i18n="channels.form.displayName">${esc(t("channels.form.displayName"))}</span><input class="input" name="name_override" maxlength="100" value="${esc(channel.name_override || "")}" data-i18n-placeholder="channels.form.displayNamePlaceholder" data-i18n-placeholder-params="${esc(JSON.stringify({ name: channel.name }))}" placeholder="${esc(t("channels.form.displayNamePlaceholder", { name: channel.name }))}"></label>
+    <label class="field"><span data-i18n="channels.form.category">${esc(t("channels.form.category"))}</span><select class="select" name="category_override"><option value="" id="default-cat-opt">${esc(t("channels.form.defaultCategory", { category: I18N.translateCategory(channel.category) }))}</option>${CANONICAL_CATEGORIES.map(c => `<option value="${esc(c)}" data-i18n="${CATEGORY_KEYS[c]}" ${channel.category_override === c ? "selected" : ""}>${esc(t(CATEGORY_KEYS[c]))}</option>`).join("")}</select></label>
+    <label class="field"><span data-i18n="channels.col.weight">${esc(t("channels.col.weight"))}</span><input class="input" name="sort_weight" type="number" value="${channel.sort_weight ?? ""}" data-i18n-placeholder="channels.form.weightPlaceholder" placeholder="${esc(t("channels.form.weightPlaceholder"))}"></label>
+    <div class="field"><span data-i18n="channels.form.currentState">${esc(t("channels.form.currentState"))}</span><p class="meta-row">${channel.disabled === true ? i18nSpan("common.disabledPast", null, "span", "badge") : i18nSpan("common.enabled", null, "span", "badge success")}</p></div>
+    <div class="modal-actions wide"><button class="button secondary" data-close-modal type="button" data-i18n="common.cancel">${esc(t("common.cancel"))}</button><button class="button" type="submit" data-i18n="common.save">${esc(t("common.save"))}</button></div>
+  </form>`, false, { titleKey: "channels.editTitle", titleParams: { id: channel.channel_id } });
+  setI18nUpdater($("#default-cat-opt"), () => {
+    $("#default-cat-opt").textContent = t("channels.form.defaultCategory", { category: I18N.translateCategory(channel.category) });
+  });
   $("#channel-admin-form").addEventListener("submit", async event => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    const body = {};
     const nameOverride = data.get("name_override").trim();
     const categoryOverride = data.get("category_override");
     const sortWeight = data.get("sort_weight").trim();
-    body.name_override = nameOverride || null;
-    body.category_override = categoryOverride || null;
-    body.sort_weight = sortWeight === "" ? null : Number(sortWeight);
+    const body = {
+      name_override: nameOverride || null,
+      category_override: categoryOverride || null,
+      sort_weight: sortWeight === "" ? null : Number(sortWeight),
+    };
     try {
       await api(`/api/channels/${encodeURIComponent(channel.channel_id)}`, { method: "PATCH", body });
-      toast("频道已更新"); closeModal(); renderRoute();
+      toast(t("channels.form.updatedToast"));
+      closeModal();
+      renderRoute();
     } catch (error) { toast(error.message, "error"); }
   });
 }
 
 async function openChannelDetail(channelId) {
-  openModal("频道详情", '<div class="page-loading"><span class="spinner"></span></div>', true);
+  openModal(t("channels.detailTitle"), '<div class="page-loading"><span class="spinner"></span></div>', true, { titleKey: "channels.detailTitle" });
   try {
     const detail = await api(`/api/channels/${encodeURIComponent(channelId)}/detail`);
     const row = detail.channel;
+    appState.modalTitleUpdater = null;
     $("#modal-title").textContent = `${row.name} · ${channelId}`;
     const streams = detail.streams?.sources || [];
-    const renderSources = () => streams.map((s, i) => `<tr>
-        <td>${s.preferred ? '<span class="badge success">首选</span>' : ""}${s.locked && !s.preferred ? '<span class="badge info">已锁定</span>' : ""}${s.current && !s.preferred ? '<span class="badge warning">当前</span>' : ""}${!s.enabled ? '<span class="badge">已禁用</span>' : ""}<br><small>${esc(s.label || "")}</small></td>
-        <td><span title="${esc(s.url)}">${esc((() => { try { return new URL(s.url).host; } catch { return s.url; } })())}</span>${s.quality?.valid === false ? `<small class="danger">${esc(shorten(s.quality?.error || "不可用", 40))}</small>` : ""}</td>
-        <td><span class="badge">${esc(SOURCE_KIND_LABELS[s.kind] || "线路")}</span></td>
-        <td><div class="table-actions">${!s.preferred && s.origin !== "seed" ? `<button class="button small secondary" data-detail-preferred="${esc(s.source_id)}">设为首选</button>` : ""}${s.origin !== "seed" ? `<button class="button small danger" data-detail-delete="${esc(s.source_id)}">删除</button>` : ""}</div></td>
+    const renderSources = () => streams.map(s => `<tr>
+        <td>${s.preferred ? i18nSpan("sources.rolePreferred", null, "span", "badge success") : ""}${s.locked && !s.preferred ? i18nSpan("sources.roleLocked", null, "span", "badge info") : ""}${s.current && !s.preferred ? i18nSpan("sources.roleCurrent", null, "span", "badge warning") : ""}${!s.enabled ? i18nSpan("common.disabledPast", null, "span", "badge") : ""}<br><small>${esc(s.label || "")}</small></td>
+        <td><span title="${esc(s.url)}">${esc((() => { try { return new URL(s.url).host; } catch { return s.url; } })())}</span>${s.quality?.valid === false ? `<small class="danger">${esc(shorten(s.quality?.error || t("sources.test.bad"), 40))}</small>` : ""}</td>
+        <td>${i18nSpan(SOURCE_KIND_KEYS[s.kind] || "sourceKind.fallback", null, "span", "badge")}</td>
+        <td><div class="table-actions">${!s.preferred && s.origin !== "seed" ? `<button class="button small secondary" data-detail-preferred="${esc(s.source_id)}" data-i18n="channels.detail.setPreferred">${esc(t("channels.detail.setPreferred"))}</button>` : ""}${s.origin !== "seed" ? `<button class="button small danger" data-detail-delete="${esc(s.source_id)}" data-i18n="common.delete">${esc(t("common.delete"))}</button>` : ""}</div></td>
       </tr>`).join("");
     $("#modal-body").innerHTML = `<div class="detail-stack">
       <dl class="definition-grid">
-        <div><dt>频道</dt><dd>${esc(row.name)}</dd></div>
-        <div><dt>分类</dt><dd>${esc(row.category)}</dd></div>
-        <div><dt>EPG 匹配</dt><dd>${detail.epg?.matched ? `<span class="badge success">已匹配 · ${detail.epg.program_count} 条节目</span>` : '<span class="badge">未匹配</span>'}</dd></div>
-        <div><dt>线路数</dt><dd>${streams.length} 条</dd></div>
-        <div><dt>回放能力</dt><dd>${row.catchup?.enabled ? (row.catchup.health === "auth_expired" ? '<span class="badge danger">鉴权失效</span>' : `<span class="badge success">${esc(row.catchup.days || 7)} 天 (${esc(row.catchup.mode || "default")})</span>`) : '<span class="badge">未配置</span>'}</dd></div>
+        <div><dt data-i18n="channels.detail.channel">${esc(t("channels.detail.channel"))}</dt><dd>${esc(row.name)}</dd></div>
+        <div><dt data-i18n="channels.form.category">${esc(t("channels.form.category"))}</dt><dd id="detail-channel-cat">${esc(I18N.translateCategory(row.category))}</dd></div>
+        <div><dt data-i18n="channels.detail.epgMatch">${esc(t("channels.detail.epgMatch"))}</dt><dd>${detail.epg?.matched ? i18nSpan("channels.detail.epgMatched", { count: detail.epg.program_count }, "span", "badge success") : i18nSpan("channels.detail.epgUnmatched", null, "span", "badge")}</dd></div>
+        <div><dt data-i18n="channels.detail.streamCount">${esc(t("channels.detail.streamCount"))}</dt><dd ${i18nAttrs("common.countStreams", { count: streams.length })}>${esc(t("common.countStreams", { count: streams.length }))}</dd></div>
+        <div><dt data-i18n="channels.detail.catchup">${esc(t("channels.detail.catchup"))}</dt><dd>${row.catchup?.enabled ? (row.catchup.health === "auth_expired" ? i18nSpan("channels.detail.catchupExpired", null, "span", "badge danger") : i18nSpan("channels.detail.catchupDays", { days: row.catchup.days || 7, mode: row.catchup.mode || "default" }, "span", "badge success")) : i18nSpan("channels.detail.catchupUnconfigured", null, "span", "badge")}</dd></div>
       </dl>
-      <section class="detail-section"><h3>直播线路</h3>
-        <div class="button-row" style="margin-bottom:8px"><button class="button small secondary" type="button" data-detail-add-source>＋ 新增线路</button></div>
-        ${streams.length ? `<table class="data-table"><thead><tr><th>线路</th><th>域名</th><th>类型</th><th></th></tr></thead><tbody>${renderSources()}</tbody></table>` : "<p>暂无线路</p>"}
+      <section class="detail-section"><h3 data-i18n="channels.form.sources">${esc(t("channels.form.sources"))}</h3>
+        <div class="button-row" style="margin-bottom:8px"><button class="button small secondary" type="button" data-detail-add-source data-i18n="channels.detail.addSource">${esc(t("channels.detail.addSource"))}</button></div>
+        ${streams.length ? `<table class="data-table"><thead><tr><th data-i18n="channels.detail.colLine">${esc(t("channels.detail.colLine"))}</th><th data-i18n="channels.detail.colHost">${esc(t("channels.detail.colHost"))}</th><th data-i18n="channels.detail.colType">${esc(t("channels.detail.colType"))}</th><th></th></tr></thead><tbody>${renderSources()}</tbody></table>` : `<p data-i18n="channels.detail.noStreams">${esc(t("channels.detail.noStreams"))}</p>`}
       </section>
-      <section class="detail-section"><h3>近 10 条录制</h3>${detail.recent_recordings?.length ? detail.recent_recordings.map(r => `<p class="meta-row"><span class="badge ${r.status === "completed" || r.status === "summarized" ? "success" : ""}">${esc(r.status)}</span><span>${esc(r.program_title || "—")}</span><span>${esc(formatDateTime(r.start_time))}</span></p>`).join("") : "<p>暂无录制</p>"}</section>
+      <section class="detail-section"><h3 data-i18n="channels.detail.recentRecordings">${esc(t("channels.detail.recentRecordings"))}</h3>${detail.recent_recordings?.length ? detail.recent_recordings.map(r => `<p class="meta-row">${badge(r.status)}<span>${esc(r.program_title || "—")}</span><span data-i18n-dt="${esc(r.start_time || "")}">${esc(formatDateTime(r.start_time))}</span></p>`).join("") : `<p data-i18n="channels.detail.noRecordings">${esc(t("channels.detail.noRecordings"))}</p>`}</section>
     </div>`;
+    setI18nUpdater($("#detail-channel-cat"), () => { $("#detail-channel-cat").textContent = I18N.translateCategory(row.category); });
     $("#modal-body").addEventListener("click", async event => {
       const preferred = event.target.closest("[data-detail-preferred]");
       const del = event.target.closest("[data-detail-delete]");
@@ -1815,44 +1920,47 @@ async function openChannelDetail(channelId) {
       if (preferred) {
         try {
           await api(`/api/sources/${encodeURIComponent(preferred.dataset.detailPreferred)}/preferred`, { method: "POST" });
-          toast("已设为首选并锁定"); await openChannelDetail(channelId);
+          toast(t("channels.detail.preferredToast"));
+          await openChannelDetail(channelId);
         } catch (error) { toast(error.message, "error"); }
         return;
       }
       if (del) {
         const source = streams.find(item => item.source_id === del.dataset.detailDelete);
-        if (!confirm(`确定删除线路「${source?.label || source?.url}」？`)) return;
+        if (!confirm(t("channels.detail.confirmDeleteSource", { label: source?.label || source?.url || "" }))) return;
         try {
           await api(`/api/sources/${encodeURIComponent(source.source_id)}`, { method: "DELETE" });
-          toast("线路已删除"); await openChannelDetail(channelId);
+          toast(t("channels.detail.sourceDeletedToast"));
+          await openChannelDetail(channelId);
         } catch (error) { toast(error.message, "error"); }
         return;
       }
       if (add) {
-        const url = prompt("新的直播源 URL（http/https）：");
+        const url = prompt(t("channels.detail.promptSourceUrl"));
         if (!url) return;
         try {
-          await api("/api/sources", { method: "POST", body: { name: `${row.name} 线路`, url: url.trim(), channel_id: channelId } });
-          toast("线路已添加"); await openChannelDetail(channelId);
+          await api("/api/sources", { method: "POST", body: { name: t("channels.detail.defaultSourceName", { name: row.name }), url: url.trim(), channel_id: channelId } });
+          toast(t("channels.detail.sourceAddedToast"));
+          await openChannelDetail(channelId);
         } catch (error) { toast(error.message, "error"); }
       }
     });
   } catch (error) { $("#modal-body").innerHTML = `<div class="error-panel">${esc(error.message)}</div>`; }
 }
 
-const SOURCE_KIND_LABELS = {
-  udpxy: "组播",
-  m3u: "HLS",
-  custom: "自定义",
-  backup_m3u: "备用M3U",
-  legacy: "旧线路",
+const SOURCE_KIND_KEYS = {
+  udpxy: "sourceKind.udpxy",
+  m3u: "sourceKind.m3u",
+  custom: "sourceKind.custom",
+  backup_m3u: "sourceKind.backup_m3u",
+  legacy: "sourceKind.legacy",
 };
 
-const SOURCE_ORIGIN_LABELS = {
-  seed: "IPTV-API 同步",
-  custom: "用户自定义",
-  import: "M3U 导入",
-  migration: "历史迁移",
+const SOURCE_ORIGIN_KEYS = {
+  seed: "sourceOrigin.seed",
+  custom: "sourceOrigin.custom",
+  import: "sourceOrigin.import",
+  migration: "sourceOrigin.migration",
 };
 
 function bindSourceDelegation(rows, channels) {
@@ -1864,7 +1972,7 @@ function bindSourceDelegation(rows, channels) {
     const bind = event.target.closest("[data-bind-source]");
     if (!bind || !bind.value) return;
     api(`/api/sources/${encodeURIComponent(bind.dataset.bindSource)}`, { method: "PATCH", body: { channel_id: bind.value } })
-      .then(() => { toast("线路已绑定到频道"); renderRoute(); })
+      .then(() => { toast(t("sources.boundToast")); renderRoute(); })
       .catch(error => toast(error.message, "error"));
   };
   view.addEventListener("click", view._sourceClick);
@@ -1880,24 +1988,27 @@ async function handleSourceActions(event, rows, channels) {
   const del = event.target.closest("[data-source-delete]");
   if (test) return testSourceUrl(test.dataset.sourceTest, test.dataset.sourceName, test.dataset.sourceId || null);
   if (preferred) {
-    if (!confirm("设为该频道的首选源后，它会锁定并排在第一位。确定继续？")) return;
+    if (!confirm(t("sources.confirmPreferred"))) return;
     try {
       await api(`/api/sources/${encodeURIComponent(preferred.dataset.sourcePreferred)}/preferred`, { method: "POST" });
-      toast("已设为首选并锁定"); renderRoute();
+      toast(t("sources.preferredToast"));
+      renderRoute();
     } catch (error) { toast(error.message, "error"); }
     return;
   }
   if (use) {
     try {
       await api(`/api/sources/${encodeURIComponent(use.dataset.sourceUse)}/activate`, { method: "POST", body: { mode: "temporary" } });
-      toast("已临时切换；首选源保持不变"); renderRoute();
+      toast(t("sources.tempUsedToast"));
+      renderRoute();
     } catch (error) { toast(error.message, "error"); }
     return;
   }
   if (toggle) {
     try {
       await api(`/api/sources/${encodeURIComponent(toggle.dataset.sourceToggle)}`, { method: "PATCH", body: { enabled: toggle.dataset.sourceEnabled === "true" } });
-      toast("线路状态已更新"); renderRoute();
+      toast(t("sources.statusUpdatedToast"));
+      renderRoute();
     } catch (error) { toast(error.message, "error"); }
     return;
   }
@@ -1907,25 +2018,29 @@ async function handleSourceActions(event, rows, channels) {
   }
   if (del) {
     const row = rows.find(item => item.source_id === del.dataset.sourceDelete);
-    if (!confirm(`确定删除线路「${row?.label || row?.url}」？`)) return;
+    if (!confirm(t("sources.confirmDelete", { label: row?.label || row?.url || "" }))) return;
     try {
       await api(`/api/sources/${encodeURIComponent(row.source_id)}`, { method: "DELETE" });
-      toast("线路已删除"); renderRoute();
+      toast(t("sources.deletedToast"));
+      renderRoute();
     } catch (error) { toast(error.message, "error"); }
   }
 }
 
 function openSourceForm(channels, existing = null) {
-  openModal(existing ? "编辑直播线路" : "添加单条直播线路", `<form id="source-form" class="form-grid">
-    <label class="field wide"><span>线路名称</span><input class="input" name="name" required maxlength="100" value="${esc(existing?.label || "")}" placeholder="例如：CCTV-1 备用线路"></label>
-    <label class="field wide"><span>线路 URL</span><input class="input" name="url" required value="${esc(existing?.url || "")}" placeholder="http://... 或 https://..."></label>
-    <label class="field wide"><span>绑定频道（可选）</span><select class="select" name="channel_id"><option value="">暂不绑定</option>${channels.map(c => `<option value="${esc(c.channel_id)}" ${c.channel_id === (existing?.channel_id || "") ? "selected" : ""}>${esc(c.name || c.channel_id)}</option>`).join("")}</select></label>
-    <label class="field wide"><span>备注</span><input class="input" name="note" maxlength="200" value="${esc(existing?.note || "")}" placeholder="可选，例如：主用线路、1080p"></label>
-    <label class="field"><span>状态</span><select class="select" name="enabled"><option value="true" ${existing?.enabled !== false ? "selected" : ""}>启用</option><option value="false" ${existing?.enabled === false ? "selected" : ""}>禁用</option></select></label>
-    ${!existing ? '<label class="field"><span>优先级</span><label class="check" style="margin-top:8px"><input type="checkbox" name="set_preferred"> 同时设为该频道首选源</label></label>' : ""}
-    <p class="form-hint wide">${existing ? "编辑仅修改当前线路，不会影响其他线路。" : "未勾选「设为首选」时将作为备用线路加入；勾选后会立即锁定为该频道首选源。"}</p>
-    <div class="modal-actions wide"><button class="button secondary" data-close-modal type="button">取消</button><button class="button" type="submit">${existing ? "保存" : "添加"}</button></div>
-  </form>`);
+  const titleKey = existing ? "sources.form.editTitle" : "sources.form.createTitle";
+  const hintKey = existing ? "sources.form.editHint" : "sources.form.createHint";
+  const submitKey = existing ? "common.save" : "common.add";
+  openModal(t(titleKey), `<form id="source-form" class="form-grid">
+    <label class="field wide"><span data-i18n="sources.form.name">${esc(t("sources.form.name"))}</span><input class="input" name="name" required maxlength="100" value="${esc(existing?.label || "")}" data-i18n-placeholder="sources.form.namePlaceholder" placeholder="${esc(t("sources.form.namePlaceholder"))}"></label>
+    <label class="field wide"><span data-i18n="sources.form.url">${esc(t("sources.form.url"))}</span><input class="input" name="url" required value="${esc(existing?.url || "")}" placeholder="http://... / https://..."></label>
+    <label class="field wide"><span data-i18n="sources.form.bindChannel">${esc(t("sources.form.bindChannel"))}</span><select class="select" name="channel_id"><option value="" data-i18n="sources.form.unbound">${esc(t("sources.form.unbound"))}</option>${channels.map(c => `<option value="${esc(c.channel_id)}" ${c.channel_id === (existing?.channel_id || "") ? "selected" : ""}>${esc(c.name || c.channel_id)}</option>`).join("")}</select></label>
+    <label class="field wide"><span data-i18n="sources.form.note">${esc(t("sources.form.note"))}</span><input class="input" name="note" maxlength="200" value="${esc(existing?.note || "")}" data-i18n-placeholder="sources.form.notePlaceholder" placeholder="${esc(t("sources.form.notePlaceholder"))}"></label>
+    <label class="field"><span data-i18n="common.status">${esc(t("common.status"))}</span><select class="select" name="enabled"><option value="true" data-i18n="common.enabled" ${existing?.enabled !== false ? "selected" : ""}>${esc(t("common.enabled"))}</option><option value="false" data-i18n="common.disable" ${existing?.enabled === false ? "selected" : ""}>${esc(t("common.disable"))}</option></select></label>
+    ${!existing ? `<label class="field"><span data-i18n="sources.form.priority">${esc(t("sources.form.priority"))}</span><label class="check" style="margin-top:8px"><input type="checkbox" name="set_preferred"><span data-i18n="sources.form.setPreferred">${esc(t("sources.form.setPreferred"))}</span></label></label>` : ""}
+    <p class="form-hint wide" data-i18n="${hintKey}">${esc(t(hintKey))}</p>
+    <div class="modal-actions wide"><button class="button secondary" data-close-modal type="button" data-i18n="common.cancel">${esc(t("common.cancel"))}</button><button class="button" type="submit" data-i18n="${submitKey}">${esc(t(submitKey))}</button></div>
+  </form>`, false, { titleKey });
   $("#source-form").addEventListener("submit", async event => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -1939,7 +2054,9 @@ function openSourceForm(channels, existing = null) {
     };
     try {
       await api(existing ? `/api/sources/${encodeURIComponent(existing.source_id)}` : "/api/sources", { method: existing ? "PATCH" : "POST", body });
-      toast(existing ? "线路已更新" : (body.set_preferred && body.channel_id ? "线路已添加并设为首选" : "线路已添加")); closeModal(); renderRoute();
+      toast(t(existing ? "sources.form.updatedToast" : (body.set_preferred && body.channel_id ? "sources.form.addedPreferredToast" : "sources.form.addedToast")));
+      closeModal();
+      renderRoute();
     } catch (error) { toast(error.message, "error"); }
   });
 }
@@ -1948,55 +2065,55 @@ function openImportForm(options = {}) {
   const existingChannelCount = Number(options.channelCount ?? (appState.channels || []).length);
   const defaultMode = options.defaultMode || (existingChannelCount === 0 ? "preferred_live" : "catchup_only");
   const defaultCreateMissing = existingChannelCount === 0;
-  openModal("导入 M3U / TXT 直播源与回放源", `<form id="import-form" class="form-grid">
+  openModal(t("import.title"), `<form id="import-form" class="form-grid">
     <div class="field wide">
-      <span>来源方式</span>
+      <span data-i18n="import.methodLabel">${esc(t("import.methodLabel"))}</span>
       <div class="button-row" id="import-input-tabs">
-        <button class="button small" type="button" data-import-tab="file">📁 上传本地文件</button>
-        <button class="button small secondary" type="button" data-import-tab="paste">📋 粘贴文本</button>
-        <button class="button small secondary" type="button" data-import-tab="url">🔗 订阅地址 / URL</button>
+        <button class="button small" type="button" data-import-tab="file" data-i18n="import.tabFile">${esc(t("import.tabFile"))}</button>
+        <button class="button small secondary" type="button" data-import-tab="paste" data-i18n="import.tabPaste">${esc(t("import.tabPaste"))}</button>
+        <button class="button small secondary" type="button" data-import-tab="url" data-i18n="import.tabUrl">${esc(t("import.tabUrl"))}</button>
       </div>
     </div>
     <div class="field wide" data-import-pane="file">
-      <span>选择本地 .m3u / .m3u8 / .txt 文件</span>
+      <span data-i18n="import.fileLabel">${esc(t("import.fileLabel"))}</span>
       <label class="file-dropzone" id="import-dropzone">
         <input type="file" id="import-file-input" accept=".m3u,.m3u8,.txt,text/plain,audio/x-mpegurl,application/vnd.apple.mpegurl" hidden>
-        <strong id="import-file-label">点击选择文件，或将 M3U / TXT 拖放到此处</strong>
-        <small id="import-file-meta">支持标准 M3U（含 catchup-source 回放属性）及 IPTV TXT 分组格式，最大 10 MB</small>
+        <strong id="import-file-label" data-i18n="import.dropLabel">${esc(t("import.dropLabel"))}</strong>
+        <small id="import-file-meta" data-i18n="import.dropMeta">${esc(t("import.dropMeta"))}</small>
       </label>
     </div>
     <label class="field wide" data-import-pane="paste" hidden>
-      <span>直接粘贴 M3U 或 TXT 列表内容</span>
-      <textarea class="input" name="paste_content" rows="5" placeholder="#EXTM3U&#10;#EXTINF:-1 tvg-id=&quot;CCTV-1&quot; ...,CCTV-1&#10;http://..."></textarea>
+      <span data-i18n="import.pasteLabel">${esc(t("import.pasteLabel"))}</span>
+      <textarea class="input" name="paste_content" rows="5" placeholder="#EXTM3U&#10;#EXTINF:-1 tvg-id=&quot;DEMO-TECH&quot; ...,Demo Tech Live&#10;http://..."></textarea>
     </label>
     <label class="field wide" data-import-pane="url" hidden>
-      <span>HTTP(S) 订阅地址（也兼容容器内路径）</span>
+      <span data-i18n="import.urlLabel">${esc(t("import.urlLabel"))}</span>
       <input class="input" name="source" placeholder="https://example.com/channels.m3u">
     </label>
-    <label class="field"><span>导入用途</span>
+    <label class="field"><span data-i18n="import.modeLabel">${esc(t("import.modeLabel"))}</span>
       <select class="select" name="import_mode" id="import-mode-select">
-        <option value="catchup_only" ${defaultMode === "catchup_only" ? "selected" : ""}>仅绑定回放源模板（零侵入直播源）</option>
-        <option value="backup_live" ${defaultMode === "backup_live" ? "selected" : ""}>导入为备用直播源（保留现有首选）</option>
-        <option value="preferred_live" ${defaultMode === "preferred_live" ? "selected" : ""}>导入并设为首选直播源（批量切换/首次建库）</option>
+        <option value="catchup_only" data-i18n="import.modeCatchupOnly" ${defaultMode === "catchup_only" ? "selected" : ""}>${esc(t("import.modeCatchupOnly"))}</option>
+        <option value="backup_live" data-i18n="import.modeBackup" ${defaultMode === "backup_live" ? "selected" : ""}>${esc(t("import.modeBackup"))}</option>
+        <option value="preferred_live" data-i18n="import.modePreferred" ${defaultMode === "preferred_live" ? "selected" : ""}>${esc(t("import.modePreferred"))}</option>
       </select>
     </label>
-    <label class="field"><span>批次名称（便于后续整批管理/删除）</span>
-      <input class="input" name="batch_name" maxlength="60" placeholder="留空自动使用文件名，如：家庭回放源">
+    <label class="field"><span data-i18n="import.batchLabel">${esc(t("import.batchLabel"))}</span>
+      <input class="input" name="batch_name" maxlength="60" data-i18n-placeholder="import.batchPlaceholder" placeholder="${esc(t("import.batchPlaceholder"))}">
     </label>
     <label class="field wide" id="import-create-missing-wrap" ${defaultMode === "catchup_only" ? "hidden" : ""}>
-      <label class="check"><input type="checkbox" name="create_missing_channels" ${defaultCreateMissing ? "checked" : ""}> 若列表中频道尚未创建，则自动新建频道（新用户首次导入勾选此项）</label>
+      <label class="check"><input type="checkbox" name="create_missing_channels" ${defaultCreateMissing ? "checked" : ""}><span data-i18n="import.createMissing">${esc(t("import.createMissing"))}</span></label>
     </label>
-    <label class="field wide"><span>频道匹配方式</span>
+    <label class="field wide"><span data-i18n="import.matchMethod">${esc(t("import.matchMethod"))}</span>
       <div class="inline-checks">
         <label><input type="checkbox" name="match" value="tvg_id" checked> tvg-id</label>
-        <label><input type="checkbox" name="match" value="name" checked> 名称</label>
-        <label><input type="checkbox" name="match" value="normalized_name" checked> 归一化名称</label>
+        <label><input type="checkbox" name="match" value="name" checked> <span data-i18n="import.matchName">${esc(t("import.matchName"))}</span></label>
+        <label><input type="checkbox" name="match" value="normalized_name" checked> <span data-i18n="import.matchNormalized">${esc(t("import.matchNormalized"))}</span></label>
       </div>
     </label>
     <p class="form-hint wide" id="import-mode-hint"></p>
     <div id="import-preview" class="wide"></div>
-    <div class="modal-actions wide"><button class="button secondary" data-close-modal type="button">取消</button><button class="button" type="button" id="import-preview-btn">预览匹配结果</button><button class="button secondary" type="button" id="import-apply-btn" disabled>确认导入</button></div>
-  </form>`, true);
+    <div class="modal-actions wide"><button class="button secondary" data-close-modal type="button" data-i18n="common.cancel">${esc(t("common.cancel"))}</button><button class="button" type="button" id="import-preview-btn" data-i18n="import.previewBtn">${esc(t("import.previewBtn"))}</button><button class="button secondary" type="button" id="import-apply-btn" disabled data-i18n="import.applyBtn">${esc(t("import.applyBtn"))}</button></div>
+  </form>`, true, { titleKey: "import.title" });
 
   let activeTab = "file";
   let uploadedText = "";
@@ -2006,25 +2123,21 @@ function openImportForm(options = {}) {
   const updateHint = () => {
     const mode = $("#import-mode-select").value;
     $("#import-create-missing-wrap").hidden = mode === "catchup_only";
-    const hints = {
-      catchup_only: "只提取 M3U 中的 catchup / catchup-source 属性绑定到已有频道，绝不改动任何直播线路或首选源；敏感鉴权参数自动脱敏。",
-      backup_live: "新增为独立来源批次的备用直播线路，不会替换现有锁定首选；若含回放属性且频道尚未绑定回放，会顺带绑定。",
-      preferred_live: "新增/复用该批次线路并将其锁定为匹配频道的首选源（适合新用户首次建库或整批切换主线路）；随时可在批次列表中回切或整批删除。",
+    const hintKeys = {
+      catchup_only: "import.hintCatchupOnly",
+      backup_live: "import.hintBackup",
+      preferred_live: "import.hintPreferred",
     };
-    $("#import-mode-hint").textContent = hints[mode] || "";
+    if (hintKeys[mode]) setI18n($("#import-mode-hint"), hintKeys[mode]);
+    else $("#import-mode-hint").textContent = "";
   };
   updateHint();
   $("#import-mode-select").addEventListener("change", updateHint);
 
   const switchTab = tab => {
     activeTab = tab;
-    $$("[data-import-tab]").forEach(btn => {
-      const isCurrent = btn.dataset.importTab === tab;
-      btn.classList.toggle("secondary", !isCurrent);
-    });
-    $$("[data-import-pane]").forEach(pane => {
-      pane.hidden = pane.dataset.importPane !== tab;
-    });
+    $$("[data-import-tab]").forEach(btn => btn.classList.toggle("secondary", btn.dataset.importTab !== tab));
+    $$("[data-import-pane]").forEach(pane => { pane.hidden = pane.dataset.importPane !== tab; });
   };
   $("#import-input-tabs").addEventListener("click", event => {
     const btn = event.target.closest("[data-import-tab]");
@@ -2033,11 +2146,11 @@ function openImportForm(options = {}) {
 
   const handleFile = async file => {
     if (!file) return;
-    if (file.size > 10 * 1024 * 1024) return toast("文件超过 10 MB 上限", "error");
+    if (file.size > 10 * 1024 * 1024) return toast(t("import.fileTooLarge"), "error");
     uploadedText = await file.text();
     uploadedFilename = file.name || "upload.m3u";
-    $("#import-file-label").textContent = `已选择：${uploadedFilename}`;
-    $("#import-file-meta").textContent = `大小 ${formatBytes(file.size)} · 点击可重新选择`;
+    setI18n($("#import-file-label"), "import.fileSelected", { name: uploadedFilename });
+    setI18n($("#import-file-meta"), "import.fileMeta", { size: formatBytes(file.size) });
     const batchInput = $("#import-form [name=batch_name]");
     if (batchInput && !batchInput.value.trim()) {
       batchInput.value = uploadedFilename.replace(/\.[^.]+$/, "").slice(0, 60);
@@ -2060,41 +2173,46 @@ function openImportForm(options = {}) {
     const batch_name = $("#import-form [name=batch_name]").value.trim() || null;
     const create_missing_channels = mode !== "catchup_only" && $("#import-form [name=create_missing_channels]").checked;
     const base = { import_mode: mode, match, batch_name, create_missing_channels };
-    if (activeTab === "file") {
-      return { ...base, content: uploadedText, filename: uploadedFilename || null, source: null };
-    }
-    if (activeTab === "paste") {
-      return { ...base, content: $("#import-form [name=paste_content]").value, filename: null, source: null };
-    }
+    if (activeTab === "file") return { ...base, content: uploadedText, filename: uploadedFilename || null, source: null };
+    if (activeTab === "paste") return { ...base, content: $("#import-form [name=paste_content]").value, filename: null, source: null };
     return { ...base, source: $("#import-form [name=source]").value.trim(), content: null, filename: null };
   };
 
   const actionBadge = row => {
-    if (row.action === "create_channel") return '<span class="badge success">新建频道 + 首选</span>';
-    if (row.action === "create") return '<span class="badge success">新增线路</span>';
-    if (row.action === "promote") return '<span class="badge info">升级为首选</span>';
-    if (row.action === "update_catchup") return `<span class="badge success">绑定回放 (${esc(row.catchup_days || 7)}天)</span>`;
-    if (row.action === "exists") return '<span class="badge">已存在</span>';
-    if (row.action === "no_catchup") return '<span class="badge">无回放属性</span>';
-    return '<span class="badge warning">未匹配</span>';
+    if (row.action === "create_channel") return i18nSpan("import.actionCreateChannel", null, "span", "badge success");
+    if (row.action === "create") return i18nSpan("import.actionCreate", null, "span", "badge success");
+    if (row.action === "promote") return i18nSpan("import.actionPromote", null, "span", "badge info");
+    if (row.action === "update_catchup") return i18nSpan("import.actionUpdateCatchup", { days: row.catchup_days || 7 }, "span", "badge success");
+    if (row.action === "exists") return i18nSpan("import.actionExists", null, "span", "badge");
+    if (row.action === "no_catchup") return i18nSpan("import.actionNoCatchup", null, "span", "badge");
+    return i18nSpan("import.actionUnmatched", null, "span", "badge warning");
   };
 
   $("#import-preview-btn").addEventListener("click", async () => {
     const body = collect();
     if (!body.source && !(body.content || "").trim()) {
-      return toast(activeTab === "file" ? "请先选择本地 M3U / TXT 文件" : activeTab === "paste" ? "请先粘贴列表内容" : "请填写订阅地址", "error");
+      return toast(t(activeTab === "file" ? "import.needFile" : activeTab === "paste" ? "import.needPaste" : "import.needUrl"), "error");
     }
-    $("#import-preview").innerHTML = '<div class="page-loading"><span class="spinner"></span><p>正在解析并匹配频道…</p></div>';
+    $("#import-preview").innerHTML = `<div class="page-loading"><span class="spinner"></span><p data-i18n="import.parsing">${esc(t("import.parsing"))}</p></div>`;
     try {
       const result = await api("/api/sources/import", { method: "POST", body: { ...body, dry_run: true } });
       lastPayload = body;
       const counts = result.counts || {};
-      const batchLabel = result.batch_name || "M3U 导入";
+      const batchLabel = result.batch_name || t("import.defaultBatchName");
       const badges = body.import_mode === "catchup_only"
-        ? `<span class="badge info">批次：${esc(batchLabel)}</span><span class="badge success">可绑定回放 ${counts.update_catchup || 0}</span><span class="badge">已一致 ${counts.exists || 0}</span><span class="badge">无回放属性 ${counts.no_catchup || 0}</span><span class="badge warning">未匹配 ${counts.unbound || 0}</span>`
-        : `<span class="badge info">批次：${esc(batchLabel)}</span>${counts.create_channel ? `<span class="badge success">新建频道 ${counts.create_channel}</span>` : ""}<span class="badge success">新增线路 ${counts.create || 0}</span>${counts.promote ? `<span class="badge info">升级首选 ${counts.promote}</span>` : ""}<span class="badge">已存在 ${counts.exists || 0}</span><span class="badge warning">未匹配 ${counts.unbound || 0}</span>`;
+        ? i18nSpan("import.badgeBatch", { name: batchLabel }, "span", "badge info")
+          + i18nSpan("import.badgeBindCatchup", { count: counts.update_catchup || 0 }, "span", "badge success")
+          + i18nSpan("import.badgeAlreadyMatch", { count: counts.exists || 0 }, "span", "badge")
+          + i18nSpan("import.badgeNoCatchup", { count: counts.no_catchup || 0 }, "span", "badge")
+          + i18nSpan("import.badgeUnmatched", { count: counts.unbound || 0 }, "span", "badge warning")
+        : i18nSpan("import.badgeBatch", { name: batchLabel }, "span", "badge info")
+          + (counts.create_channel ? i18nSpan("import.badgeCreateChannel", { count: counts.create_channel }, "span", "badge success") : "")
+          + i18nSpan("import.badgeCreate", { count: counts.create || 0 }, "span", "badge success")
+          + (counts.promote ? i18nSpan("import.badgePromote", { count: counts.promote }, "span", "badge info") : "")
+          + i18nSpan("import.badgeExists", { count: counts.exists || 0 }, "span", "badge")
+          + i18nSpan("import.badgeUnmatched", { count: counts.unbound || 0 }, "span", "badge warning");
       $("#import-preview").innerHTML = `<div class="meta-row">${badges}</div>
-        <div class="data-table-wrap" style="max-height:260px;overflow:auto"><table class="data-table"><thead><tr><th>线路名称</th><th>目标频道</th><th>匹配方式</th><th>结果</th></tr></thead><tbody>${(result.rows || []).slice(0, 80).map(row => `<tr><td>${esc(shorten(row.name, 40))}</td><td>${esc(row.channel_name || row.channel_id || "—")}</td><td>${esc(row.matched_by || "未匹配")}</td><td>${actionBadge(row)}</td></tr>`).join("")}</tbody></table></div>`;
+        <div class="data-table-wrap" style="max-height:260px;overflow:auto"><table class="data-table"><thead><tr><th data-i18n="import.colLine">${esc(t("import.colLine"))}</th><th data-i18n="import.colTarget">${esc(t("import.colTarget"))}</th><th data-i18n="import.colMatch">${esc(t("import.colMatch"))}</th><th data-i18n="import.colResult">${esc(t("import.colResult"))}</th></tr></thead><tbody>${(result.rows || []).slice(0, 80).map(row => `<tr><td>${esc(shorten(row.name, 40))}</td><td>${esc(row.channel_name || row.channel_id || "—")}</td><td>${row.matched_by ? esc(row.matched_by) : i18nSpan("import.actionUnmatched")}</td><td>${actionBadge(row)}</td></tr>`).join("")}</tbody></table></div>`;
       const actionable = (counts.create || 0) + (counts.create_channel || 0) + (counts.promote || 0) + (counts.update_catchup || 0);
       $("#import-apply-btn").disabled = actionable <= 0;
     } catch (error) {
@@ -2110,14 +2228,14 @@ function openImportForm(options = {}) {
     try {
       const result = await api("/api/sources/import", { method: "POST", body: { ...lastPayload, dry_run: false } });
       if (lastPayload.import_mode === "catchup_only") {
-        toast(`已为 ${result.catchup_updated || 0} 个频道绑定回放模板（批次：${result.batch_name || ""}）`);
+        toast(t("import.catchupDoneToast", { count: result.catchup_updated || 0, batch: result.batch_name || "" }));
       } else {
         const parts = [];
-        if (result.channels_created) parts.push(`新建 ${result.channels_created} 个频道`);
-        if (result.created) parts.push(`新增 ${result.created} 条线路`);
-        if (result.promoted) parts.push(`设为首选 ${result.promoted} 个频道`);
-        if (result.catchup_updated) parts.push(`顺带绑定 ${result.catchup_updated} 个回放源`);
-        toast(parts.length ? `导入完成：${parts.join("，")}` : "没有可变更的线路");
+        if (result.channels_created) parts.push(t("import.partCreatedChannels", { count: result.channels_created }));
+        if (result.created) parts.push(t("import.partCreatedLines", { count: result.created }));
+        if (result.promoted) parts.push(t("import.partPromoted", { count: result.promoted }));
+        if (result.catchup_updated) parts.push(t("import.partCatchup", { count: result.catchup_updated }));
+        toast(parts.length ? t("import.doneToast", { summary: parts.join(", ") }) : t("import.noChangeToast"));
       }
       appState.channels = null;
       closeModal();
@@ -2130,13 +2248,13 @@ function openImportForm(options = {}) {
 }
 
 function openCatchupAuthRefreshForm() {
-  openModal("批量刷新回放鉴权参数", `<form id="catchup-refresh-form" class="form-grid">
-    <label class="field wide"><span>方式一：粘贴一条新的示例回放 URL（推荐，自动提取敏感参数）</span><input class="input" name="sample_url" placeholder="http://.../index.m3u8?accountinfo=...&token=..."></label>
-    <label class="field"><span>方式二：参数名（可选覆盖）</span><input class="input" name="param_name" placeholder="例如：accountinfo 或 token"></label>
-    <label class="field"><span>参数新值</span><input class="input" name="param_value" type="password" autocomplete="new-password" placeholder="粘贴新的签名值"></label>
-    <p class="form-hint wide">系统将批量替换所有已绑定回放模板中的对应查询参数（保留时间占位符原样），并自动清除 <code>auth_expired</code> 失效状态。</p>
-    <div class="modal-actions wide"><button class="button secondary" data-close-modal type="button">取消</button><button class="button" type="submit">立即批量刷新</button></div>
-  </form>`);
+  openModal(t("sources.auth.title"), `<form id="catchup-refresh-form" class="form-grid">
+    <label class="field wide"><span data-i18n="sources.auth.sampleUrl">${esc(t("sources.auth.sampleUrl"))}</span><input class="input" name="sample_url" placeholder="http://.../index.m3u8?accountinfo=...&token=..."></label>
+    <label class="field"><span data-i18n="sources.auth.paramName">${esc(t("sources.auth.paramName"))}</span><input class="input" name="param_name" data-i18n-placeholder="sources.auth.paramNamePlaceholder" placeholder="${esc(t("sources.auth.paramNamePlaceholder"))}"></label>
+    <label class="field"><span data-i18n="sources.auth.paramValue">${esc(t("sources.auth.paramValue"))}</span><input class="input" name="param_value" type="password" autocomplete="new-password" data-i18n-placeholder="sources.auth.paramValuePlaceholder" placeholder="${esc(t("sources.auth.paramValuePlaceholder"))}"></label>
+    <p class="form-hint wide" data-i18n-html="sources.auth.hintHtml">${t("sources.auth.hintHtml")}</p>
+    <div class="modal-actions wide"><button class="button secondary" data-close-modal type="button" data-i18n="common.cancel">${esc(t("common.cancel"))}</button><button class="button" type="submit" data-i18n="sources.auth.submitBtn">${esc(t("sources.auth.submitBtn"))}</button></div>
+  </form>`, false, { titleKey: "sources.auth.title" });
   $("#catchup-refresh-form").addEventListener("submit", async event => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -2147,7 +2265,7 @@ function openCatchupAuthRefreshForm() {
     };
     try {
       const result = await api("/api/sources/catchup/refresh-auth", { method: "POST", body });
-      toast(`已刷新 ${result.updated || 0} 个频道的回放参数（${(result.param_names || []).join(", ")}）`);
+      toast(t("sources.auth.updatedToast", { count: result.updated || 0, params: (result.param_names || []).join(", ") }));
       appState.channels = null;
       closeModal();
       renderRoute();
@@ -2156,44 +2274,61 @@ function openCatchupAuthRefreshForm() {
 }
 
 async function testSourceUrl(url, channelId, sourceId = null) {
-  openModal("线路测试", '<div class="page-loading"><span class="spinner"></span><p>正在探测线路…</p></div>', true);
-  $("#modal-title").textContent = `测试 · ${channelId}`;
+  openModal(t("sources.test.title"), `<div class="page-loading"><span class="spinner"></span><p data-i18n="sources.test.probing">${esc(t("sources.test.probing"))}</p></div>`, true, {
+    titleKey: "sources.test.titleNamed",
+    titleParams: { name: channelId },
+  });
   try {
     const body = sourceId ? { source_id: sourceId } : { url };
     const result = await api("/api/sources/test", { method: "POST", body });
     const seg = result.first_segment;
     $("#modal-body").innerHTML = `<div class="detail-stack">
       <dl class="definition-grid">
-        <div><dt>结果</dt><dd>${result.ok ? '<span class="badge success">可用</span>' : '<span class="badge danger">不可用</span>'}</dd></div>
-        <div><dt>HTTP 状态</dt><dd>${esc(result.status ?? "—")}</dd></div>
-        <div><dt>耗时</dt><dd>${esc(result.elapsed_ms)} ms</dd></div>
-        <div><dt>首分片</dt><dd>${seg ? `${esc(seg.status)} · ${esc(seg.size_bytes)} B · ${esc(seg.elapsed_ms)} ms` : (seg?.error ? `失败：${esc(seg.error)}` : "无")}</dd></div>
+        <div><dt data-i18n="sources.test.result">${esc(t("sources.test.result"))}</dt><dd>${result.ok ? i18nSpan("sources.test.ok", null, "span", "badge success") : i18nSpan("sources.test.bad", null, "span", "badge danger")}</dd></div>
+        <div><dt data-i18n="sources.test.httpStatus">${esc(t("sources.test.httpStatus"))}</dt><dd>${esc(result.status ?? "—")}</dd></div>
+        <div><dt data-i18n="sources.test.elapsed">${esc(t("sources.test.elapsed"))}</dt><dd>${esc(result.elapsed_ms)} ms</dd></div>
+        <div><dt data-i18n="sources.test.firstSegment">${esc(t("sources.test.firstSegment"))}</dt><dd>${seg ? `${esc(seg.status)} · ${esc(seg.size_bytes)} B · ${esc(seg.elapsed_ms)} ms` : (seg?.error ? esc(t("sources.test.segmentFailed", { error: seg.error })) : esc(t("common.none")))}</dd></div>
       </dl>
       ${result.error ? `<div class="notice warning">${esc(result.error)}</div>` : ""}
-      <div class="button-row"><button class="button secondary" data-close-modal type="button">关闭</button></div>
+      <div class="button-row"><button class="button secondary" data-close-modal type="button" data-i18n="common.close">${esc(t("common.close"))}</button></div>
     </div>`;
     $("[data-close-modal]")?.addEventListener("click", closeModal);
   } catch (error) { $("#modal-body").innerHTML = `<div class="error-panel">${esc(error.message)}</div>`; }
 }
 
-function fieldTip(tip) {
-  return tip ? `<small class="field-tip">${esc(tip)}</small>` : "";
+function fieldTip(tipKey) {
+  if (!tipKey) return "";
+  if (I18N.hasKey(tipKey)) return `<small class="field-tip" data-i18n="${esc(tipKey)}">${esc(t(tipKey))}</small>`;
+  return `<small class="field-tip">${esc(tipKey)}</small>`;
 }
-function managedInput(label, name, value, type="text", extra="", tip="") {
-  return `<label class="field"><span>${esc(label)}</span><input class="input" name="${esc(name)}" type="${esc(type)}" value="${esc(value ?? "")}" ${extra}>${fieldTip(tip)}</label>`;
+function managedLabelHtml(keyOrLabel) {
+  const fullKey = keyOrLabel.startsWith("managed.") ? keyOrLabel : `managed.${keyOrLabel}`;
+  if (I18N.hasKey(fullKey)) return `<span data-i18n="${esc(fullKey)}">${esc(t(fullKey))}</span>`;
+  return `<span>${esc(keyOrLabel)}</span>`;
 }
-function managedSelect(label, name, value, options, tip="") {
-  const opts = options.map(([v, text]) => `<option value="${esc(v)}" ${String(value ?? "") === String(v) ? "selected" : ""}>${esc(text)}</option>`).join("");
-  return `<label class="field"><span>${esc(label)}</span><select class="select" name="${esc(name)}">${opts}</select>${fieldTip(tip)}</label>`;
+function managedInput(labelKey, name, value, type = "text", extra = "", tipKey = "") {
+  return `<label class="field">${managedLabelHtml(labelKey)}<input class="input" name="${esc(name)}" type="${esc(type)}" value="${esc(value ?? "")}" ${extra}>${fieldTip(tipKey)}</label>`;
 }
-function managedSecret(label, name, hasValue, tip="") {
-  return `<label class="field"><span>${esc(label)}</span><input class="input" name="${esc(name)}" type="password" autocomplete="new-password" placeholder="${hasValue ? "已保存，留空则不修改" : "未设置"}">${fieldTip(tip)}</label>`;
+function managedSelect(labelKey, name, value, options, tipKey = "", optionsAreKeys = false) {
+  const opts = options.map(([v, text]) => {
+    const isKey = optionsAreKeys && I18N.hasKey(text);
+    return `<option value="${esc(v)}" ${isKey ? `data-i18n="${esc(text)}"` : ""} ${String(value ?? "") === String(v) ? "selected" : ""}>${esc(isKey ? t(text) : text)}</option>`;
+  }).join("");
+  return `<label class="field">${managedLabelHtml(labelKey)}<select class="select" name="${esc(name)}">${opts}</select>${fieldTip(tipKey)}</label>`;
 }
-function managedPanel(section, title, hint, fields) {
-  return `<section class="panel"><div class="panel-header"><h2>${esc(title)}</h2></div><div class="panel-body">
+function managedSecret(labelKey, name, hasValue, tipKey = "") {
+  const phKey = hasValue ? "system.secretSaved" : "system.secretUnset";
+  return `<label class="field">${managedLabelHtml(labelKey)}<input class="input" name="${esc(name)}" type="password" autocomplete="new-password" data-i18n-placeholder="${phKey}" placeholder="${esc(t(phKey))}">${fieldTip(tipKey)}</label>`;
+}
+function managedPanel(section, fields) {
+  const titleKey = `managed.${section}.title`;
+  const hintKey = `managed.${section}.hint`;
+  const titleText = t(titleKey);
+  const saveParams = { title: titleText };
+  return `<section class="panel"><div class="panel-header"><h2 data-i18n="${esc(titleKey)}">${esc(titleText)}</h2></div><div class="panel-body">
     <form class="form-grid managed-settings-form" data-section="${esc(section)}">${fields}
-      <div class="button-row wide"><button class="button" type="submit">保存${esc(title)}</button></div>
-      <p class="form-hint wide">${esc(hint)}</p>
+      <div class="button-row wide"><button class="button" type="submit" data-managed-save="${esc(section)}">${esc(t("managed.saveBtn", saveParams))}</button></div>
+      <p class="form-hint wide" data-i18n="${esc(hintKey)}">${esc(t(hintKey))}</p>
     </form></div></section>`;
 }
 function managedPayload(form) {
@@ -2217,13 +2352,20 @@ function managedPayload(form) {
 }
 function bindManagedForms() {
   $$(".managed-settings-form").forEach(form => {
+    const section = form.dataset.section;
+    const saveBtn = $("[data-managed-save]", form);
+    if (saveBtn) {
+      setI18nUpdater(saveBtn, () => {
+        saveBtn.textContent = t("managed.saveBtn", { title: t(`managed.${section}.title`) });
+      });
+    }
     form.addEventListener("submit", async event => {
       event.preventDefault();
       const button = form.querySelector('button[type="submit"]');
       button.disabled = true;
       try {
-        await api(`/api/settings/managed/${form.dataset.section}`, { method: "PATCH", body: managedPayload(form) });
-        toast("配置已保存。多数项下一轮任务生效，详见页面说明");
+        await api(`/api/settings/managed/${section}`, { method: "PATCH", body: managedPayload(form) });
+        toast(t("managed.savedToast"));
         renderRoute();
       } catch (error) { toast(error.message, "error"); }
       finally { button.disabled = false; }
@@ -2231,20 +2373,87 @@ function bindManagedForms() {
   });
 }
 
+function syncLangSwitcherUi() {
+  const active = I18N.getLocale();
+  $$(".lang-switch [data-set-locale]").forEach(btn => {
+    const isCurrent = btn.dataset.setLocale === active;
+    btn.classList.toggle("active", isCurrent);
+    btn.setAttribute("aria-pressed", String(isCurrent));
+  });
+}
+
+function syncRouteHeader(route) {
+  const meta = getRouteMeta(route) || getRouteMeta("epg");
+  if (!meta) return;
+  const [title, eyebrow] = meta;
+  $("#page-title").textContent = title;
+  $("#page-eyebrow").textContent = eyebrow;
+  document.title = t("shell.documentTitle");
+}
+
+function syncHealthPillUi() {
+  const pill = $("#health-pill");
+  if (!pill) return;
+  const map = {
+    connecting: ["health-pill", "shell.healthConnecting"],
+    ok: ["health-pill ok", "shell.healthOk"],
+    bad: ["health-pill bad", "shell.healthBad"],
+  };
+  const [cls, key] = map[appState.healthState] || map.connecting;
+  pill.className = cls;
+  const span = $("span", pill);
+  if (span) setI18n(span, key);
+}
+
+function syncExtensionNavLabels() {
+  for (const [route, page] of Object.entries(appState.extensionPages || {})) {
+    const title = resolveExtensionText(page, "title");
+    const eyebrow = resolveExtensionText(page, "eyebrow");
+    routeMeta[route] = [title, eyebrow];
+    $$(`[data-route="${route}"]`).forEach(link => {
+      const label = link.querySelector(".nav-text");
+      if (label) label.textContent = title;
+    });
+  }
+}
+
+function applyLocaleInPlace() {
+  syncLangSwitcherUi();
+  syncExtensionNavLabels();
+  I18N.translateTree(document);
+  syncRouteHeader(appState.currentRoute);
+  syncHealthPillUi();
+  if (!$("#modal").hidden && appState.modalTitleUpdater) {
+    $("#modal-title").textContent = appState.modalTitleUpdater();
+  }
+}
+
 async function renderRoute() {
   closeModal(true);
   const token = ++appState.renderToken;
   const route = (location.hash.replace(/^#\//, "") || "epg").split("?")[0];
-  const current = routeMeta[route] ? route : "epg";
-  const [title, eyebrow] = routeMeta[current];
-  $("#page-title").textContent = title;
-  $("#page-eyebrow").textContent = eyebrow;
+  const current = getRouteMeta(route) ? route : "epg";
+  appState.currentRoute = current;
+  syncRouteHeader(current);
   $$(`[data-route]`).forEach(link => link.classList.toggle("active", link.dataset.route === current));
   clearTimeout(appState.recordingRefreshTimer);
-  const previousView=$("#view"); previousView.replaceWith(previousView.cloneNode(false));
+  const previousView = $("#view");
+  previousView.replaceWith(previousView.cloneNode(false));
   loading();
-  const renderers = { epg: renderEpg, channels: renderChannelsAdmin, sources: renderSources, subscriptions: renderSubscriptions, recordings: renderRecordings, summaries: renderSummaries, bookmarks: renderBookmarks, status: renderStatus, system: renderSystem,
-    watch: () => renderWatch(), "watch-terms": () => renderWatchTerms(), "watch-storage": () => renderWatchStorage() };
+  const renderers = {
+    epg: renderEpg,
+    channels: renderChannelsAdmin,
+    sources: renderSources,
+    subscriptions: renderSubscriptions,
+    recordings: renderRecordings,
+    summaries: renderSummaries,
+    bookmarks: renderBookmarks,
+    status: renderStatus,
+    system: renderSystem,
+    watch: () => renderWatch(),
+    "watch-terms": () => renderWatchTerms(),
+    "watch-storage": () => renderWatchStorage(),
+  };
   try {
     const extension = appState.extensionPages?.[current];
     if (extension) await renderExtension(extension);
@@ -2256,15 +2465,13 @@ async function renderRoute() {
 }
 
 async function checkHealth() {
-  const pill = $("#health-pill");
   try {
     await api("/health");
-    pill.className = "health-pill ok";
-    $("span", pill).textContent = "服务正常";
+    appState.healthState = "ok";
   } catch {
-    pill.className = "health-pill bad";
-    $("span", pill).textContent = "连接异常";
+    appState.healthState = "bad";
   }
+  syncHealthPillUi();
 }
 
 $("#modal").addEventListener("click", event => {
@@ -2280,6 +2487,12 @@ document.addEventListener("keydown", event => {
   if (!$("#modal").hidden) closeModal(false);
 });
 $("#refresh-button").addEventListener("click", () => { appState.channels = null; appState.bookmarks = null; renderRoute(); checkHealth(); });
+document.addEventListener("click", event => {
+  const btn = event.target.closest(".lang-switch [data-set-locale]");
+  if (!btn) return;
+  I18N.setLocale(btn.dataset.setLocale);
+});
+I18N.onChange(() => applyLocaleInPlace());
 document.querySelectorAll(".nav-group-toggle").forEach(toggle => {
   toggle.addEventListener("click", () => {
     const group = toggle.closest(".nav-group");
@@ -2287,6 +2500,7 @@ document.querySelectorAll(".nav-group-toggle").forEach(toggle => {
     toggle.setAttribute("aria-expanded", String(!collapsed));
   });
 });
+
 async function loadExtensionNav() {
   appState.extensionPages = {};
   let pages = [];
@@ -2298,15 +2512,20 @@ async function loadExtensionNav() {
   const mobileStatus = mobile?.querySelector('[data-route="status"]');
   for (const page of pages) {
     if (!page?.route || !page.title) continue;
-    routeMeta[page.route] = [page.title, page.eyebrow || "扩展"];
     appState.extensionPages[page.route] = page;
+    const title = resolveExtensionText(page, "title");
+    const eyebrow = resolveExtensionText(page, "eyebrow");
+    routeMeta[page.route] = [title, eyebrow];
     const link = document.createElement("a");
     link.href = `#/${page.route}`;
     link.dataset.route = page.route;
     const icon = document.createElement("span");
     icon.setAttribute("aria-hidden", "true");
     icon.textContent = page.icon || "✦";
-    link.append(icon, document.createTextNode(String(page.title)));
+    const label = document.createElement("b");
+    label.className = "nav-text";
+    label.textContent = title;
+    link.append(icon, label);
     if (settings) settings.before(link);
     else desktop?.append(link);
     const mobileLink = link.cloneNode(true);
@@ -2323,22 +2542,24 @@ function ensureExtensionScript(page) {
     const script = document.createElement("script");
     script.src = `/extensions/${encodeURIComponent(page.id)}/${page.script}?v=${page.version || 1}`;
     script.onload = () => { extensionScripts.add(page.id); resolve(); };
-    script.onerror = () => reject(new Error("扩展页面脚本加载失败"));
+    script.onerror = () => reject(new Error(t("shell.extensionScriptFailed")));
     document.body.appendChild(script);
   });
 }
 
 async function renderExtension(page) {
   const response = await fetch(`/extensions/${encodeURIComponent(page.id)}/${page.html || "page.html"}?v=${page.version || 1}`);
-  if (!response.ok) throw new Error(`扩展页面加载失败 (${response.status})`);
+  if (!response.ok) throw new Error(t("shell.extensionPageFailed", { status: response.status }));
   const parsed = new DOMParser().parseFromString(await response.text(), "text/html");
   const view = $("#view");
   view.replaceChildren(...[...parsed.body.childNodes].map(node => document.importNode(node, true)));
+  I18N.translateTree(view);
   await ensureExtensionScript(page);
   const render = window[page.render];
   if (typeof render === "function") await render();
 }
 
+applyLocaleInPlace();
 window.addEventListener("hashchange", renderRoute);
 if (!location.hash) location.hash = "#/epg";
 loadExtensionNav().finally(() => { renderRoute(); checkHealth(); });

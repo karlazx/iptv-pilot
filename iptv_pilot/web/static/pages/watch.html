@@ -1,27 +1,27 @@
 <div class="page-intro">
   <p data-field="intro"></p>
   <div class="button-row">
-    <a class="button" data-field="events-link" href="#/watch">命中记录</a>
-    <a class="button" data-field="rules-link" href="#/watch?tab=rules">关注规则</a>
+    <a class="button" data-field="events-link" href="#/watch" data-i18n="watch.eventsTab">命中记录</a>
+    <a class="button" data-field="rules-link" href="#/watch?tab=rules" data-i18n="watch.rulesTab">关注规则</a>
   </div>
 </div>
 <section class="panel" data-view="rules" hidden>
-  <div class="panel-header"><h2>关注规则</h2><button class="button small" id="watch-new-rule" type="button">新建规则</button></div>
+  <div class="panel-header"><h2 data-i18n="watch.rulesTab">关注规则</h2><button class="button small" id="watch-new-rule" type="button" data-i18n="watch.newRuleBtn">新建规则</button></div>
   <div class="panel-body detail-stack" data-field="rules"></div>
 </section>
 <section class="panel" data-view="events" hidden>
   <form class="toolbar" id="watch-event-filter">
-    <label class="field grow"><span>关键词</span><input class="input" name="q" maxlength="200" placeholder="命中词或命中原文"></label>
-    <label class="field"><span>频道</span><select class="select" name="channel_id"></select></label>
-    <label class="field"><span>复核状态</span><select class="select" name="review_state">
-      <option value="">全部</option>
-      <option value="pending">待确认</option>
-      <option value="confirmed">已确认</option>
-      <option value="unconfirmed">未确认</option>
-      <option value="unavailable">暂无可用复核</option>
+    <label class="field grow"><span data-i18n="watch.keywordLabel">关键词</span><input class="input" name="q" maxlength="200" data-i18n-placeholder="watch.keywordPlaceholder" placeholder="命中词或命中原文"></label>
+    <label class="field"><span data-i18n="common.channel">频道</span><select class="select" name="channel_id"></select></label>
+    <label class="field"><span data-i18n="watch.reviewStateLabel">复核状态</span><select class="select" name="review_state">
+      <option value="" data-i18n="common.all">全部</option>
+      <option value="pending" data-i18n="watch.review.pending">待确认</option>
+      <option value="confirmed" data-i18n="watch.review.confirmed">已确认</option>
+      <option value="unconfirmed" data-i18n="watch.review.unconfirmed">未确认</option>
+      <option value="unavailable" data-i18n="watch.review.unavailable">暂无可用复核</option>
     </select></label>
-    <button class="button secondary" type="submit">筛选</button>
-    <button class="button ghost" type="button" data-watch-filter-reset>重置</button>
+    <button class="button secondary" type="submit" data-i18n="common.filter">筛选</button>
+    <button class="button ghost" type="button" data-watch-filter-reset data-i18n="common.reset">重置</button>
   </form>
   <div class="panel-body detail-stack" data-field="events"></div>
 </section>
@@ -32,7 +32,7 @@
       <span data-col="channel"></span>
       <span data-col="time"></span>
       <span class="badge" data-col="state"></span>
-      <button class="button small secondary" data-watch-rule type="button">编辑</button>
+      <button class="button small secondary" data-watch-rule type="button" data-i18n="common.edit">编辑</button>
     </div>
     <p class="form-hint" data-col="stats" hidden></p>
   </div>
@@ -48,6 +48,6 @@
       <span data-col="notice"></span>
     </div>
     <p data-col="text"></p>
-    <button class="button small secondary" data-watch-event type="button">查看详情</button>
+    <button class="button small secondary" data-watch-event type="button" data-i18n="summaries.detailBtn">查看详情</button>
   </article>
 </template>

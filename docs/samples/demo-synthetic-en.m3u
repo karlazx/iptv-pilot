@@ -1,0 +1,7 @@
+#EXTM3U
+#EXTINF:-1 tvg-id="DEMO-TECH" tvg-name="Demo Tech Live" group-title="Demo Synthetic" catchup="append" catchup-days="7" catchup-source="?start={utc}&end={utcend}",Demo Tech Live
+http://demo-streams:8099/demo-tech-live/index.m3u8
+#EXTINF:-1 tvg-id="DEMO-SCI" tvg-name="Demo Science Briefing" group-title="Demo Synthetic",Demo Science Briefing
+http://demo-streams:8099/demo-science-brief/index.m3u8
+#EXTINF:-1 tvg-id="DEMO-CAMPUS" tvg-name="Demo Campus Lecture" group-title="Demo Synthetic",Demo Campus Lecture
+http://demo-streams:8099/demo-campus-lecture/index.m3u8
