@@ -354,6 +354,7 @@ function setModalTitleI18n(updater) {
 }
 
 function openModal(title, html, wide = false, options = {}) {
+  closeMobileNavDrawer(false);
   const modal = $("#modal");
   if (options.preserveParent && !modal.hidden && appState.currentModalContext?.restore) {
     appState.modalStack.push({
@@ -1908,7 +1909,7 @@ async function openChannelDetail(channelId) {
       </dl>
       <section class="detail-section"><h3 data-i18n="channels.form.sources">${esc(t("channels.form.sources"))}</h3>
         <div class="button-row" style="margin-bottom:8px"><button class="button small secondary" type="button" data-detail-add-source data-i18n="channels.detail.addSource">${esc(t("channels.detail.addSource"))}</button></div>
-        ${streams.length ? `<table class="data-table"><thead><tr><th data-i18n="channels.detail.colLine">${esc(t("channels.detail.colLine"))}</th><th data-i18n="channels.detail.colHost">${esc(t("channels.detail.colHost"))}</th><th data-i18n="channels.detail.colType">${esc(t("channels.detail.colType"))}</th><th></th></tr></thead><tbody>${renderSources()}</tbody></table>` : `<p data-i18n="channels.detail.noStreams">${esc(t("channels.detail.noStreams"))}</p>`}
+        ${streams.length ? `<div class="data-table-wrap"><table class="data-table"><thead><tr><th data-i18n="channels.detail.colLine">${esc(t("channels.detail.colLine"))}</th><th data-i18n="channels.detail.colHost">${esc(t("channels.detail.colHost"))}</th><th data-i18n="channels.detail.colType">${esc(t("channels.detail.colType"))}</th><th></th></tr></thead><tbody>${renderSources()}</tbody></table></div>` : `<p data-i18n="channels.detail.noStreams">${esc(t("channels.detail.noStreams"))}</p>`}
       </section>
       <section class="detail-section"><h3 data-i18n="channels.detail.recentRecordings">${esc(t("channels.detail.recentRecordings"))}</h3>${detail.recent_recordings?.length ? detail.recent_recordings.map(r => `<p class="meta-row">${badge(r.status)}<span>${esc(r.program_title || "—")}</span><span data-i18n-dt="${esc(r.start_time || "")}">${esc(formatDateTime(r.start_time))}</span></p>`).join("") : `<p data-i18n="channels.detail.noRecordings">${esc(t("channels.detail.noRecordings"))}</p>`}</section>
     </div>`;
@@ -2417,18 +2418,70 @@ function syncExtensionNavLabels() {
   }
 }
 
+function isWatchEnabled() {
+  return Boolean(document.body?.classList.contains("watch-enabled"));
+}
+
+function getMobilePrimaryRoutes() {
+  return isWatchEnabled()
+    ? ["epg", "recordings", "summaries", "watch"]
+    : ["epg", "recordings", "summaries", "subscriptions"];
+}
+
+function syncMobileNavSlots() {
+  const watchOn = isWatchEnabled();
+  $$(".mobile-nav [data-watch-nav]").forEach(el => { el.hidden = !watchOn; });
+  $$(".mobile-nav [data-watch-fallback]").forEach(el => { el.hidden = watchOn; });
+  $$("#mobile-nav-drawer [data-mobile-drawer-sub]").forEach(el => { el.hidden = !watchOn; });
+}
+
+function syncMobileNavActive(route = appState.currentRoute) {
+  syncMobileNavSlots();
+  const moreBtn = $("#mobile-nav-more");
+  if (!moreBtn) return;
+  const inPrimary = getMobilePrimaryRoutes().includes(route);
+  moreBtn.classList.toggle("active", !inPrimary);
+}
+
+function openMobileNavDrawer() {
+  const drawer = $("#mobile-nav-drawer");
+  const moreBtn = $("#mobile-nav-more");
+  if (!drawer) return;
+  drawer.hidden = false;
+  if (moreBtn) moreBtn.setAttribute("aria-expanded", "true");
+  document.body.classList.add("mobile-drawer-open");
+  requestAnimationFrame(() => {
+    const focusTarget = drawer.querySelector("[data-close-mobile-drawer]")
+      || drawer.querySelector("[data-mobile-drawer-item]:not([hidden])");
+    focusTarget?.focus();
+  });
+}
+
+function closeMobileNavDrawer(restoreFocus = false) {
+  const drawer = $("#mobile-nav-drawer");
+  const moreBtn = $("#mobile-nav-more");
+  if (!drawer) return;
+  const wasOpen = !drawer.hidden;
+  drawer.hidden = true;
+  if (moreBtn) moreBtn.setAttribute("aria-expanded", "false");
+  document.body.classList.remove("mobile-drawer-open");
+  if (restoreFocus && wasOpen) moreBtn?.focus();
+}
+
 function applyLocaleInPlace() {
   syncLangSwitcherUi();
   syncExtensionNavLabels();
   I18N.translateTree(document);
   syncRouteHeader(appState.currentRoute);
   syncHealthPillUi();
+  syncMobileNavActive(appState.currentRoute);
   if (!$("#modal").hidden && appState.modalTitleUpdater) {
     $("#modal-title").textContent = appState.modalTitleUpdater();
   }
 }
 
 async function renderRoute() {
+  closeMobileNavDrawer(false);
   closeModal(true);
   const token = ++appState.renderToken;
   const route = (location.hash.replace(/^#\//, "") || "epg").split("?")[0];
@@ -2436,6 +2489,7 @@ async function renderRoute() {
   appState.currentRoute = current;
   syncRouteHeader(current);
   $$(`[data-route]`).forEach(link => link.classList.toggle("active", link.dataset.route === current));
+  syncMobileNavActive(current);
   clearTimeout(appState.recordingRefreshTimer);
   const previousView = $("#view");
   previousView.replaceWith(previousView.cloneNode(false));
@@ -2481,10 +2535,29 @@ $("#modal").addEventListener("click", event => {
     closeModal(true);
   }
 });
+$("#mobile-nav-more")?.addEventListener("click", () => {
+  const drawer = $("#mobile-nav-drawer");
+  if (!drawer) return;
+  if (drawer.hidden) openMobileNavDrawer();
+  else closeMobileNavDrawer(false);
+});
+$("#mobile-nav-drawer")?.addEventListener("click", event => {
+  const drawer = $("#mobile-nav-drawer");
+  if (!drawer) return;
+  if (event.target === drawer || event.target.closest("[data-close-mobile-drawer]")) {
+    closeMobileNavDrawer(true);
+    return;
+  }
+  if (event.target.closest("[data-mobile-drawer-item]")) {
+    closeMobileNavDrawer(false);
+  }
+});
 document.addEventListener("keydown", event => {
   if (event.key !== "Escape") return;
   if (document.getElementById("entity-action-menu")) { closeEntityActionMenu(); return; }
-  if (!$("#modal").hidden) closeModal(false);
+  if (!$("#modal").hidden) { closeModal(false); return; }
+  const drawer = $("#mobile-nav-drawer");
+  if (drawer && !drawer.hidden) closeMobileNavDrawer(true);
 });
 $("#refresh-button").addEventListener("click", () => { appState.channels = null; appState.bookmarks = null; renderRoute(); checkHealth(); });
 document.addEventListener("click", event => {
@@ -2503,13 +2576,17 @@ document.querySelectorAll(".nav-group-toggle").forEach(toggle => {
 
 async function loadExtensionNav() {
   appState.extensionPages = {};
-  let pages = [];
-  try { pages = await api("/api/extensions/pages"); } catch { return; }
-  if (!Array.isArray(pages)) return;
   const desktop = document.querySelector(".nav-list");
-  const mobile = document.querySelector(".mobile-nav");
+  const drawerExt = document.getElementById("mobile-nav-drawer-extensions");
+  const drawerExtSection = document.getElementById("mobile-nav-drawer-ext-section");
   const settings = document.getElementById("nav-group-settings");
-  const mobileStatus = mobile?.querySelector('[data-route="status"]');
+  $$("[data-extension-nav]", desktop || document).forEach(el => el.remove());
+  if (drawerExt) drawerExt.replaceChildren();
+  if (drawerExtSection) drawerExtSection.hidden = true;
+  let pages = [];
+  try { pages = await api("/api/extensions/pages"); } catch { syncMobileNavActive(appState.currentRoute); return; }
+  if (!Array.isArray(pages)) { syncMobileNavActive(appState.currentRoute); return; }
+  let injectedCount = 0;
   for (const page of pages) {
     if (!page?.route || !page.title) continue;
     appState.extensionPages[page.route] = page;
@@ -2519,6 +2596,7 @@ async function loadExtensionNav() {
     const link = document.createElement("a");
     link.href = `#/${page.route}`;
     link.dataset.route = page.route;
+    link.dataset.extensionNav = "1";
     const icon = document.createElement("span");
     icon.setAttribute("aria-hidden", "true");
     icon.textContent = page.icon || "✦";
@@ -2528,10 +2606,15 @@ async function loadExtensionNav() {
     link.append(icon, label);
     if (settings) settings.before(link);
     else desktop?.append(link);
-    const mobileLink = link.cloneNode(true);
-    if (mobileStatus) mobileStatus.before(mobileLink);
-    else mobile?.append(mobileLink);
+    if (drawerExt) {
+      const drawerLink = link.cloneNode(true);
+      drawerLink.setAttribute("data-mobile-drawer-item", "");
+      drawerExt.append(drawerLink);
+    }
+    injectedCount += 1;
   }
+  if (drawerExtSection) drawerExtSection.hidden = injectedCount === 0;
+  syncMobileNavActive(appState.currentRoute);
 }
 
 const extensionScripts = new Set();

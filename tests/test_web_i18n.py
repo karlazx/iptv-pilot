@@ -167,11 +167,12 @@ def test_static_asset_cache_versions_are_explicit_and_bumped():
         path_part, version_part = ref.split("?v=", 1)
         ref_map[path_part] = version_part
 
-    assert ref_map["/static/app.css"] == "17"
-    assert ref_map["/static/app.js"] == "36"
+    assert ref_map["/static/viewport.js"] == "1"
+    assert ref_map["/static/app.css"] == "18"
+    assert ref_map["/static/app.js"] == "37"
     assert ref_map["/static/i18n.js"] == "1"
-    assert ref_map["/static/locales/zh-CN.js"] == "1"
-    assert ref_map["/static/locales/en.js"] == "1"
+    assert ref_map["/static/locales/zh-CN.js"] == "2"
+    assert ref_map["/static/locales/en.js"] == "2"
 
     base_versions = {
         "/static/pages/watch.js": 8,
@@ -182,7 +183,7 @@ def test_static_asset_cache_versions_are_explicit_and_bumped():
         "/static/pages/summaries.js": 2,
         "/static/pages/bookmarks.js": 1,
         "/static/pages/channels.js": 1,
-        "/static/pages/sources.js": 3,
+        "/static/pages/sources.js": 4,
         "/static/pages/system.js": 5,
     }
     for asset, old_ver in base_versions.items():
@@ -264,6 +265,42 @@ def test_i18n_docs_document_public_api_and_demo():
     demo_doc = (ROOT / "docs" / "demo-en.md").read_text(encoding="utf-8")
     assert "docker-compose.demo.en.yml" in demo_doc
     assert "docs/samples/demo-synthetic-en.m3u" in demo_doc
+
+
+def test_index_html_mobile_nav_and_viewport_script_contract():
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    vp_meta_pos = html.index('<meta name="viewport"')
+    vp_script_tag = '<script src="/static/viewport.js?v=1"></script>'
+    vp_script_pos = html.index(vp_script_tag)
+    css_pos = html.index("/static/app.css")
+    assert vp_meta_pos < vp_script_pos < css_pos
+    assert "<body>" in html
+    assert 'id="mobile-nav-more"' in html
+    assert 'id="mobile-nav-drawer"' in html
+    assert "data-watch-nav" in html
+    assert "data-watch-fallback" in html
+    assert not re.search(r"桌面版|移动版|Desktop view|Mobile view", html, re.IGNORECASE)
+
+
+def test_app_css_mobile_overflow_drawer_and_medium_breakpoint():
+    css = (STATIC / "app.css").read_text(encoding="utf-8")
+    assert ".detail-stack > *, .settings-layout > *, .split-layout > *, .system-layout > * { min-width: 0; }" in css
+    assert re.search(r"\.panel\s*\{[^}]*min-width:\s*0", css)
+    assert re.search(r"\.detail-stack\s*\{[^}]*min-width:\s*0", css)
+    assert re.search(r"\.data-table-wrap\s*\{[^}]*max-width:\s*100%;[^}]*overflow-x:\s*auto", css)
+    assert "@media (min-width: 821px) and (max-width: 1180px)" in css
+    assert "width: 196px" in css
+    assert "grid-template-columns: 220px minmax(0,1fr)" in css
+
+    drawer_z = re.search(r"\.mobile-drawer-backdrop\s*\{[^}]*z-index:\s*(\d+)", css)
+    assert drawer_z is not None
+    assert 50 < int(drawer_z.group(1)) < 100
+
+    mobile_block = css.split("@media (max-width: 820px)", 1)[1].split("@media (max-width: 620px)", 1)[0]
+    pad_match = re.search(r"body\s*\{\s*padding-bottom:\s*calc\((\d+)px\s*\+\s*env\(safe-area-inset-bottom\)\)", mobile_block)
+    assert pad_match is not None and int(pad_match.group(1)) >= 88
+    assert ".toast-region" in mobile_block
+    assert "env(safe-area-inset-bottom)" in mobile_block
 
 
 def test_static_js_and_html_contain_no_local_paths():
