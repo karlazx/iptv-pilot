@@ -1,0 +1,33 @@
+# Standalone English synthetic Demo overlay (royalty-free streams + English seed + mock LLM).
+#
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.demo.yml -f docker-compose.demo.en.yml up -d
+# Then open http://127.0.0.1:5190 (loopback only; switch language anytime in the topbar).
+
+services:
+  demo-streams:
+    environment:
+      TZ: ${TZ:-UTC}
+
+  demo-seed:
+    environment:
+      TZ: ${TZ:-UTC}
+      DEMO_LOCALE: en
+
+  web:
+    environment:
+      TZ: ${TZ:-UTC}
+    ports: !override
+      - "127.0.0.1:${DEMO_WEB_PORT:-5190}:8080"
+
+  recorder:
+    environment:
+      TZ: ${TZ:-UTC}
+
+  encoder:
+    environment:
+      TZ: ${TZ:-UTC}
+
+  background:
+    environment:
+      TZ: ${TZ:-UTC}

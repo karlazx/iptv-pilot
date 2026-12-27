@@ -43,6 +43,7 @@ services:
       DEMO_STREAM_BASE_URL: http://demo-streams:8099
       RECORDINGS_ROOT: /data/recordings
       WATCH_MEDIA_ROOT: /data/watch-media
+      DEMO_LOCALE: ${DEMO_LOCALE:-zh-CN}
       GCONV_PATH: /nonexistent
     volumes:
       - ./scripts:/app/scripts:ro

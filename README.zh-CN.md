@@ -202,7 +202,7 @@ docker compose ps
 - [ASR CPU/GPU 加速与自动回退](docs/asr-acceleration.md) &middot; [列表分页与检索](docs/library.md)
 - [系统架构](docs/architecture.md) &middot; [REST API](docs/api.md) &middot; [项目路线图](docs/roadmap.md) &middot; [发布说明](docs/releases/)
 
-管理台界面、API 提示与深度运维文档当前统一使用简体中文。
+管理台界面已支持简体中文 / English 自动识别与手动切换（见 [Web 多语言与复用接口说明](docs/web-i18n.md) 与 [独立英文合成体验指南](docs/demo-en.md)）；深度运维文档当前主要使用简体中文。
 
 ---
 
