@@ -87,7 +87,10 @@ jobs:
           docker compose -f docker-compose.yml -f docker-compose.demo.yml config --quiet
           docker compose -f docker-compose.yml -f docker-compose.portable.yml config --quiet
           COMPOSE_PROFILES=compact,ai docker compose -f docker-compose.yml -f docker-compose.portable.yml config --quiet
-          docker compose -f docker-compose.yml -f docker-compose.demo.yml -f docker-compose.portable-demo.yml config --quiet
+          COMPOSE_PROFILES=compact docker compose -f docker-compose.yml -f docker-compose.demo.yml -f docker-compose.portable-demo.yml config --quiet
+          demo_services=$(COMPOSE_PROFILES=compact docker compose -f docker-compose.yml -f docker-compose.demo.yml -f docker-compose.portable-demo.yml config --services)
+          grep -qx background <<< "$demo_services"
+          ! grep -qx asr <<< "$demo_services"
       - name: Validate portable install bundle packaging
         run: |
           python3 -m scripts.package_portable --version 0.0.0-ci --output-dir /tmp/portable-ci

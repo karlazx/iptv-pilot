@@ -31,3 +31,11 @@ services:
   background:
     image: ${IPTV_PILOT_IMAGE:-ghcr.io/karlazx/iptv-pilot}:${APP_TAG:-0.1.0}
     pull_policy: missing
+    environment:
+      RUNTIME_PROFILES: compact
+      BACKGROUND_JOBS: scheduler,llm,push,watch,watch-delivery,watch-evidence,watch-enrichment
+    depends_on:
+      mongo-init:
+        condition: service_completed_successfully
+      demo-seed:
+        condition: service_completed_successfully
