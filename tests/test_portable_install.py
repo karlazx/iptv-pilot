@@ -35,6 +35,10 @@ def _stub_tools(bin_dir: Path, log_file: Path) -> None:
     docker_stub.write_text(
         f"""#!/bin/bash
 echo "DOCKER:$*" >> "{log_file.as_posix()}"
+if [ "${{STUB_CHECK_ENV:-}}" = 1 ]; then
+  [ -z "${{RECORDINGS_PATH+x}}${{MONGODB_SERVER_TAG+x}}${{WATCH_MEDIA_PATH+x}}${{APP_TAG+x}}" ] || exit 81
+  [ "$DOCKER_CONTEXT" = synthetic ] && [ -n "$IPTV_DATA_DIR" ] || exit 82
+fi
 if [ "$1" = "--version" ]; then echo "Docker version 27.5.1"; exit 0; fi
 if [ "$1" = "info" ]; then
   if [ "$2" = "--format" ]; then echo "${{STUB_DOCKER_PLAT:-linux/arm64}}"; else echo "ok"; fi
@@ -103,6 +107,11 @@ if [ "$1" = "compose" ]; then
       echo "iptv-pilot-portable-web-1 Up (healthy)"
       exit 0
       ;;
+    exec)
+      [ "$1 $2" = "-T mongodb" ] || exit 9
+      printf '%s' "${{STUB_COUNTS:-}}"
+      exit "${{STUB_QUERY_EXIT:-0}}"
+      ;;
     stop)
       if [ "${{1:-}}" = "asr" ] && [ "${{STUB_STOP_ASR_FAIL:-0}}" = "1" ]; then
         echo "stub stop asr failed" >&2
@@ -132,6 +141,10 @@ if [ "$1" = "compose" ]; then
       exit "${{STUB_PULL_EXIT:-0}}"
       ;;
     up)
+      if [ "${{STUB_FAIL_FIRST_UP:-0}}" = 1 ] && [ ! -f .failed-up ]; then
+        touch .failed-up
+        exit 1
+      fi
       exit 0
       ;;
   esac
@@ -144,6 +157,7 @@ exit 0
     curl_stub.write_text(
         """#!/bin/bash
 if echo "$*" | grep -q "/api/system/status"; then
+  if [ "${STUB_PARTIAL:-0}" = 1 ]; then echo '{"recordings_running":0}'; exit 0; fi
   if [ "${STUB_STATUS_FAIL:-0}" = "1" ]; then exit 22; fi
   printf '{"recordings_running":%s,"recordings_queued":%s,"recordings_imminent":%s}\\n' \
     "${STUB_RECORDINGS_RUNNING:-0}" "${STUB_RECORDINGS_QUEUED:-0}" "${STUB_RECORDINGS_IMMINENT:-0}"
@@ -192,7 +206,7 @@ def _run_bundle_cmd(
         cwd=bundle,
         env={**base_env, **(extra_env or {})},
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         check=check,
     )
 
@@ -481,7 +495,7 @@ def test_upgrade_rollback_guards_bound_archives_and_arm64_enforcement(tmp_path: 
     assert "APP_TAG=0.2.0\n" in env_file.read_text(encoding="utf-8")
 
     # MongoDB tag mismatch is blocked even with --confirm-downgrade until --confirm-db-downgrade.
-    env_file.write_text(env_file.read_text(encoding="utf-8").replace("MONGODB_SERVER_TAG=8.2.0-ubi9", "MONGODB_SERVER_TAG=8.3.0-ubi9"), encoding="utf-8")
+    env_file.write_text(env_file.read_text(encoding="utf-8").replace("MONGODB_SERVER_TAG=8.2.0-ubi9", "MONGODB_SERVER_TAG=8.3.0-ubi9"), encoding="utf-8", newline="\n")
     rb_db_block = _run_bundle_cmd(bash, bundle, bin_dir, env, "iptv-pilot.sh", ["rollback", pre020_snap, "--confirm-downgrade"], check=False)
     assert rb_db_block.returncode != 0 and "--confirm-db-downgrade" in rb_db_block.stderr
 
@@ -587,3 +601,92 @@ def test_portable_docs_list_batch2_experimental_and_pending_verification():
         assert "--lang" in text
     assert "第二批" in zh and "待验" in zh and "仅试验档" in zh
     assert "Batch 2" in en and "Pending real host" in en and "Experimental only" in en
+
+
+def test_portable_host_isolation(tmp_path):
+    bash, bundle, tools, _, data, _, env = _setup_fixture(tmp_path)
+    _run_bundle_cmd(bash, bundle, tools, env, "iptv-pilot.sh", ["--mode", "lite", "config"], {
+        "RECORDINGS_PATH": "./synthetic-outside-path", "MONGODB_SERVER_TAG": "0-synthetic",
+        "WATCH_MEDIA_PATH": "./outside", "APP_TAG": "outside",
+        "STUB_CHECK_ENV": "1", "DOCKER_CONTEXT": "synthetic",
+    })
+    saved = (bundle / ".env.portable.local").read_text()
+    assert f"RECORDINGS_PATH={data.as_posix()}/recordings" in saved
+    assert "MONGODB_SERVER_TAG=8.2.0-ubi9" in saved
+
+
+def test_portable_transition_guards(tmp_path):
+    bash, bundle, tools, log, data, _, env = _setup_fixture(tmp_path)
+    live = bundle / ".env.portable.local"
+
+    def run(args, **extra):
+        log.write_text("")
+        return _run_bundle_cmd(bash, bundle, tools, env, "iptv-pilot.sh", args, extra, check=False)
+
+    def blocked(args, **extra):
+        before = live.read_bytes()
+        result = run(args, **extra)
+        assert result.returncode != 0
+        assert live.read_bytes() == before
+        assert " stop asr" not in log.read_text()
+        assert " up -d" not in log.read_text()
+
+    assert run(["start"]).returncode == 0
+    blocked(["enable-smart"], STUB_RECORDINGS_RUNNING="1")
+    assert run(["enable-smart"]).returncode == 0
+    history = bundle / ".portable-history"
+    snap = (history / "latest").read_text().strip()
+    rollback = ["rollback", snap]
+    disable = ["disable-smart"]
+    marker = data / ".iptv-storage-marker"
+    moved = marker.rename(data / "detached")
+    for args in (rollback, disable):
+        blocked(args)
+    moved.rename(marker)
+    target = history / snap / "env.local"
+    original = target.read_text()
+    for key in ("STORAGE_MARKER_ID", "IPTV_DATA_DIR", "RECORDINGS_PATH"):
+        target.write_text(original.replace(key + "=", key + "=invalid"), newline="\n")
+        blocked(rollback)
+    target.write_text(original, newline="\n")
+    for args in (rollback, disable):
+        blocked(args, STUB_IMAGE_PLATFORM="linux/arm64")
+        blocked(args, STUB_RECORDINGS_QUEUED="1")
+        before = live.read_bytes()
+        assert run(args, STUB_HEALTH_FAIL="1").returncode != 0
+        assert live.read_bytes() == before
+        assert log.read_text().count(" up -d") == 2
+
+    mongo = {"STUB_WEB_RUNNING": "none", "STUB_MONGO_RUNNING": "mongo-cid"}
+    for args in (["upgrade", "0.2.0", "--skip-backup"], [*rollback, "--confirm-downgrade"]):
+        blocked(args, STUB_PARTIAL="1")
+        for code, output in [("2", ""), ("2", "0 0 0"), ("0", ""), ("0", "bad"),
+                             ("0", "0 0"), ("0", "0 0 0\n1 0 0"), ("0", "0 0 0\n\n"), ("0", "0 1 0")]:
+            blocked(args, **mongo, STUB_QUERY_EXIT=code, STUB_COUNTS=output)
+            assert "exec -T mongodb mongosh --quiet --norc iptv_pilot" in log.read_text()
+            assert "mongodb://" not in log.read_text()
+        assert run(args, **mongo, STUB_COUNTS="0 0 0\n").returncode == 0
+
+
+def test_portable_startup_recovery_and_mongo_target(tmp_path):
+    bash, bundle, tools, log, _, _, env = _setup_fixture(tmp_path)
+    live = bundle / ".env.portable.local"
+    _run_bundle_cmd(bash, bundle, tools, env, "iptv-pilot.sh", ["--mode", "smart", "start"])
+    before = live.read_bytes()
+    log.write_text("")
+    result = _run_bundle_cmd(bash, bundle, tools, env, "iptv-pilot.sh", ["disable-smart"],
+                             {"STUB_FAIL_FIRST_UP": "1"}, check=False)
+    assert result.returncode != 0
+    assert live.read_bytes() == before
+    assert log.read_text().count(" up -d") == 2
+
+    mongo = {"STUB_WEB_RUNNING": "none", "STUB_MONGO_RUNNING": "mongo-cid", "STUB_COUNTS": "0 0 0"}
+    live.write_bytes(before.replace(b"@mongodb:", b"@other.invalid:"))
+    log.write_text("")
+    result = _run_bundle_cmd(bash, bundle, tools, env, "iptv-pilot.sh", ["disable-smart"], mongo, check=False)
+    assert result.returncode != 0
+    assert "exec -T mongodb" not in log.read_text()
+    assert " stop asr" not in log.read_text()
+    live.write_bytes(before + b"MONGODB_DATABASE=synthetic_app\n")
+    _run_bundle_cmd(bash, bundle, tools, env, "iptv-pilot.sh", ["disable-smart"], mongo)
+    assert "mongosh --quiet --norc synthetic_app" in log.read_text()
