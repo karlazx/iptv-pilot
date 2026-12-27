@@ -980,11 +980,20 @@ scrub_log_lines() {
 
 snapshot_state() {
   local tag="${1:-snapshot}"
-  local stamp
-  stamp="$(date -u +%Y%m%dT%H%M%SZ)-${tag}"
-  local snap_dir="$history_dir/$stamp"
-  mkdir -p "$history_dir"
-  mkdir "$snap_dir" || return 1
+  local timestamp stamp snap_dir sequence=0
+  timestamp="$(date -u +%Y%m%dT%H%M%SZ)" || return 1
+  mkdir -p "$history_dir" || return 1
+  # Reserve a fresh directory even when several attempts share one second.
+  while :; do
+    printf -v stamp '%s-%06d-%s' "$timestamp" "$sequence" "$tag"
+    snap_dir="$history_dir/$stamp"
+    if mkdir "$snap_dir" 2>/dev/null; then break; fi
+    if [ ! -d "$snap_dir" ] || [ "$sequence" -ge 999999 ]; then
+      printf 'Cannot create snapshot directory: %s\n' "$snap_dir" >&2
+      return 1
+    fi
+    sequence=$((sequence + 1))
+  done
   if [ -f "$envfile" ]; then
     cp "$envfile" "$snap_dir/env.local" || return 1
     chmod 600 "$snap_dir/env.local" 2>/dev/null || true

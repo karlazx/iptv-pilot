@@ -690,3 +690,17 @@ def test_portable_startup_recovery_and_mongo_target(tmp_path):
     live.write_bytes(before + b"MONGODB_DATABASE=synthetic_app\n")
     _run_bundle_cmd(bash, bundle, tools, env, "iptv-pilot.sh", ["disable-smart"], mongo)
     assert "mongosh --quiet --norc synthetic_app" in log.read_text()
+
+
+def test_same_second_snapshots_are_distinct(tmp_path):
+    bash, bundle, tools, _, _, _, env = _setup_fixture(tmp_path)
+    clock = tools / "date"
+    clock.write_text("#!/bin/bash\necho 20260101T000000Z\n", newline="\n")
+    clock.chmod(0o755)
+    history = bundle / ".portable-history"
+    for _ in range(2):
+        _run_bundle_cmd(bash, bundle, tools, env, "iptv-pilot.sh", ["backup"])
+    snapshots = sorted(history.glob("20260101T000000Z-*-backup"))
+    assert len(snapshots) == 2
+    assert all((snap / "env.local").is_file() for snap in snapshots)
+    assert (history / "latest").read_text().strip() == snapshots[-1].name
