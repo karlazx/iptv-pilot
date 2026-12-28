@@ -90,6 +90,13 @@ jobs:
           python3 -m scripts.package_portable --version 0.0.0-ci --output-dir /tmp/portable-ci
           python3 -m scripts.package_portable --verify /tmp/portable-ci/iptv-pilot-portable-0.0.0-ci.tar.gz
           python3 -m scripts.package_portable --verify /tmp/portable-ci/iptv-pilot-portable-0.0.0-ci.zip
+          cd /tmp/portable-ci
+          tar xzf iptv-pilot-portable-0.0.0-ci.tar.gz
+          cd iptv-pilot-portable-0.0.0-ci
+          ./iptv-pilot.sh --mode demo --lang en config
+          docker compose --env-file .env.portable-demo.local -f docker-compose.yml \
+            -f docker-compose.demo.yml -f docker-compose.portable-demo.yml config --format json |
+            jq -e '.services["demo-seed"].environment.DEMO_LOCALE == "en"'
       - name: Validate deployment modes
         run: |
           COMPOSE_PROFILES=split,ai docker compose config --quiet

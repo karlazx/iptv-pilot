@@ -704,3 +704,31 @@ def test_same_second_snapshots_are_distinct(tmp_path):
     assert len(snapshots) == 2
     assert all((snap / "env.local").is_file() for snap in snapshots)
     assert (history / "latest").read_text().strip() == snapshots[-1].name
+
+@pytest.mark.parametrize(("lang", "expected"), [("en", "en"), ("zh", "zh-CN")])
+def test_portable_demo_locale(tmp_path: Path, lang: str, expected: str):
+    bash, bundle, bin_dir, _, _, _, env = _setup_fixture(tmp_path)
+    saved = bundle / ".env.portable-demo.local"
+    other = "zh" if lang == "en" else "en"
+    env["IPTV_PORTABLE_LANG"] = other
+    env["DEMO_LOCALE"] = other
+
+    def configure(language: str):
+        _run_bundle_cmd(
+            bash, bundle, bin_dir, env, "iptv-pilot.sh",
+            ["--mode", "demo", "--lang", language, "config"],
+        )
+
+    configure(lang)
+    lines = saved.read_text(encoding="utf-8").splitlines()
+    locales = [line for line in lines if line.startswith("DEMO_LOCALE=")]
+    assert locales == [f"DEMO_LOCALE={expected}"]
+    # A saved choice and legacy files without a locale must both survive language changes.
+    original = saved.read_bytes()
+    configure(other)
+    assert saved.read_bytes() == original
+    legacy = original.replace(f"DEMO_LOCALE={expected}\n".encode(), b"")
+    assert legacy != original
+    saved.write_bytes(legacy)
+    configure("en")
+    assert saved.read_bytes() == legacy

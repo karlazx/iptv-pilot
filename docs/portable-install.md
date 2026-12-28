@@ -10,7 +10,8 @@
 
 - **Apple Silicon macOS（第一批）**：双击目录内 `mac.command`，或在终端执行 `./iptv-pilot.sh start --open`（自动强制 `DOCKER_DEFAULT_PLATFORM=linux/arm64` 并校验本地/拉取镜像均为 `linux/arm64`）。
 - **Linux x86-64（第一批）**：在终端执行 `./iptv-pilot.sh start`。
-- **隔离体验版（Demo）**：`./iptv-pilot.sh demo start`（独立项目 `iptv-pilot-portable-demo`、独立命名卷、`COMPOSE_PROFILES=compact` 启用 `background` 调度、回环 `http://127.0.0.1:5191/`，不下载模型、不污染正式数据）。
+- **隔离体验版（Demo）**：`./iptv-pilot.sh --lang zh demo start`（独立项目 `iptv-pilot-portable-demo`、独立命名卷、`COMPOSE_PROFILES=compact` 启用 `background` 调度、回环 `http://127.0.0.1:5191/`，不下载模型、不污染正式数据）。
+  启动器语言仅在首次生成 Demo 配置时决定样例语言。要单独选择，请先运行 `./iptv-pilot.sh --lang zh demo config`，首次启动前在 `.env.portable-demo.local` 中设置 `DEMO_LOCALE=zh-CN` 或 `en`。之后切换提示语言会保留配置和数据，旧配置缺少此项时仍默认中文。
 
 ## 2. 运行模式与安全默认
 
