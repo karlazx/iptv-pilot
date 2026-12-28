@@ -168,8 +168,8 @@ def test_static_asset_cache_versions_are_explicit_and_bumped():
         ref_map[path_part] = version_part
 
     assert ref_map["/static/viewport.js"] == "1"
-    assert ref_map["/static/app.css"] == "18"
-    assert ref_map["/static/app.js"] == "37"
+    assert ref_map["/static/app.css"] == "19"
+    assert ref_map["/static/app.js"] == "38"
     assert ref_map["/static/i18n.js"] == "1"
     assert ref_map["/static/locales/zh-CN.js"] == "2"
     assert ref_map["/static/locales/en.js"] == "2"

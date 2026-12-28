@@ -505,13 +505,72 @@ async function testSourcesBatchI18n() {
   }
 }
 
+async function testDialogFocus() {
+  const { w } = createAppDom();
+  const d = w.document;
+  const get = selector => d.querySelector(selector);
+  const key = (key, shiftKey = false) => d.activeElement.dispatchEvent(
+    new w.KeyboardEvent("keydown", { key, shiftKey, bubbles: true, cancelable: true }));
+  const focused = selector => assert.ok(d.activeElement === get(selector), selector);
+  try {
+    const style = d.createElement("style");
+    style.textContent = fs.readFileSync(staticRoot + "/app.css", "utf8");
+    d.head.append(style);
+    const css = selector => w.getComputedStyle(get(selector));
+    assert.equal(css(".modal-panel").flexDirection, "column");
+    assert.equal(css("#modal-body").overflow, "auto");
+    get("#refresh-button").focus();
+    const parent = () => w.openModal("Parent",
+      '<div hidden><button></button></div><input disabled><input id="first"><button id="last"></button>',
+      false, { context: { restore: parent } });
+    parent();
+    await new Promise(resolve => w.requestAnimationFrame(resolve));
+    focused("#first");
+    get("#last").focus();
+    key("Tab");
+    focused("#modal .lang-switch-btn");
+    key("Tab", true);
+    focused("#last");
+    w.openModal("Child", "Loading", false, { preserveParent: true });
+    focused("[data-close-modal]");
+    await Promise.resolve();
+    get("#modal-body").innerHTML = '<label class="field"><input type="date" class="input"><select class="select"><option>Sample</option></select></label><button class="badge badge-button" id="late"></button>';
+    assert.equal(css("#late").fontSize, "10px");
+    for (const selector of ["#modal-body .input", "#modal-body .select"]) {
+      assert.equal(css(selector).minWidth, "0px");
+    }
+    get("#late").focus();
+    key("Tab");
+    focused("#modal-back");
+    key("Escape");
+    focused("#first");
+    key("Escape");
+    focused("#refresh-button");
+    w.openMobileNavDrawer();
+    const drawer = get("#mobile-nav-drawer");
+    const links = [...drawer.querySelectorAll("a[href]")].filter(a => !a.closest("[hidden]"));
+    key("Tab", true);
+    assert.ok(d.activeElement === links.at(-1));
+    key("Tab");
+    focused("[data-close-mobile-drawer]");
+    drawer.querySelectorAll("a,button").forEach(el => { el.hidden = true; });
+    key("Tab");
+    focused(".mobile-drawer-panel");
+    key("Escape");
+    focused("#mobile-nav-more");
+  } finally {
+    w.close();
+  }
+}
+
 (async () => {
+  await testDialogFocus();
   testViewportMatrix();
   await testMobileNavWithWatchOnAndThreeExtensions();
   await testMobileNavWithWatchOffAndFourExtensions();
   await testZeroExtensionsHidesDrawerSection();
   await testSourcesBatchI18n();
-  console.log("Mobile layout checks passed: 5-slot nav, More drawer, 2-4 fictional extensions, Esc/backdrop close, live i18n switch, viewport matrix, and sources batch i18n.");
+  console.log("Dialog focus and mobile layout checks passed: 5-slot nav, More drawer, 2-4 fictional extensions, Esc/backdrop close, live i18n switch, viewport matrix, and sources batch i18n.");
 })().catch(error => {
   console.error(error);
   process.exitCode = 1;

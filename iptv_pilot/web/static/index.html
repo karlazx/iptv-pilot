@@ -7,7 +7,7 @@
   <meta name="color-scheme" content="light">
   <meta name="theme-color" content="#f6f7fb">
   <title data-i18n="shell.documentTitle">IPTVPilot</title>
-  <link rel="stylesheet" href="/static/app.css?v=18">
+  <link rel="stylesheet" href="/static/app.css?v=19">
 </head>
 <body>
   <div class="app-shell">
@@ -74,7 +74,7 @@
   </div>
 
   <div class="mobile-drawer-backdrop" id="mobile-nav-drawer" hidden>
-    <section class="mobile-drawer-panel" role="dialog" aria-modal="true" aria-labelledby="mobile-nav-drawer-title">
+    <section class="mobile-drawer-panel" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="mobile-nav-drawer-title">
       <header class="mobile-drawer-header">
         <h2 id="mobile-nav-drawer-title" data-i18n="shell.mobileDrawer.title">更多页面</h2>
         <button class="icon-button mobile-drawer-close" type="button" data-close-mobile-drawer data-i18n-aria-label="shell.modalCloseAria" aria-label="关闭">×</button>
@@ -100,7 +100,7 @@
   </div>
 
   <div class="modal-backdrop" id="modal" hidden>
-    <section class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <section class="modal-panel" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="modal-title">
       <header>
         <div class="modal-header-main">
           <button class="button small secondary" id="modal-back" type="button" hidden data-i18n="shell.modalBack">← 返回</button>
@@ -133,6 +133,6 @@
   <script src="/static/pages/channels.js?v=2" defer></script>
   <script src="/static/pages/sources.js?v=5" defer></script>
   <script src="/static/pages/system.js?v=6" defer></script>
-  <script src="/static/app.js?v=37" defer></script>
+  <script src="/static/app.js?v=38" defer></script>
 </body>
 </html>
