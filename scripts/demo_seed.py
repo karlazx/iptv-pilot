@@ -1905,13 +1905,27 @@ def seed_demo_database(
             database[col_name].delete_many({"demo": DEMO_TAG})
 
     identity_fields = {"channels": "channel_id", "sources": "source_id", "settings": "key"}
+    # Additional unique indexes in scripts/db/init_mongo.js. A user can recreate
+    # a sample with the same business key and a new identifier.
+    unique_fields = {
+        "bookmarks": ("user", "item_type", "item_id"),
+        "sources": ("channel_id", "url_key"),
+        "epg_programs": ("channel_id", "start_time"),
+        "transcripts": ("recording_id",),
+        "summaries": ("recording_id",),
+        "push_events": ("summary_id", "provider"),
+    }
     counts: dict[str, int] = {}
     for col_name, docs in dataset.items():
         col = database[col_name]
         key = identity_fields.get(col_name, "_id")
         for doc in docs:
             # Retry missing rows without replacing edits or claiming untagged records.
-            col.update_one({key: doc[key]}, {"$setOnInsert": doc}, upsert=True)
+            query = {key: doc[key]}
+            if col_name in unique_fields:
+                business_key = {field: doc[field] for field in unique_fields[col_name]}
+                query = {"$or": [query, business_key]}
+            col.update_one(query, {"$setOnInsert": doc}, upsert=True)
         counts[col_name] = len(docs)
     return counts
 

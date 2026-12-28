@@ -8,21 +8,31 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from bson import ObjectId
+from pymongo.errors import DuplicateKeyError
 
 from scripts import demo_seed, demo_stream
 
 
 class _MemoryCollection:
     def __init__(self) -> None:
+        self.unique: tuple[str, ...] = ()
         self.rows: list[dict] = []
 
     def _matches(self, row: dict, query: dict) -> bool:
+        if "$or" in query:
+            return any(self._matches(row, clause) for clause in query["$or"])
         return all(row.get(k) == v for k, v in query.items())
 
     def update_one(self, query: dict, update: dict, upsert: bool = False):
         assert set(update) == {"$setOnInsert"}
         if upsert and not any(self._matches(row, query) for row in self.rows):
-            self.rows.append({**query, **update["$setOnInsert"]})
+            doc = update["$setOnInsert"]
+            if self.unique and any(
+                all(row.get(k) == doc[k] for k in self.unique) for row in self.rows
+            ):
+                raise DuplicateKeyError("E11000 duplicate key", 11000)
+            self.rows.append(dict(doc))
 
     def delete_many(self, query: dict):
         before = len(self.rows)
@@ -245,3 +255,68 @@ def test_demo_seed_protects_untagged_records_with_matching_keys():
         for name, key in keys.items():
             assert len(db[name].rows) == len(dataset[name])
             assert db[name].rows[0] == {key: dataset[name][0][key], "note": "user record"}
+
+
+@pytest.mark.parametrize("locale", ["zh-CN", "en"])
+@pytest.mark.parametrize("reset", [False, True])
+def test_demo_seed_preserves_recreated_bookmark_and_finishes_settings(locale, reset):
+    db = _MemoryDB()
+    bookmarks = db["bookmarks"]
+    bookmarks.unique = ("user", "item_type", "item_id")
+    demo_seed.seed_demo_database(db, locale=locale, skip_media=True)
+    sample = bookmarks.rows.pop()
+    edited = {key: sample[key] for key in bookmarks.unique}
+    edited.update(_id=ObjectId(), note="edited")
+    bookmarks.rows.append(dict(edited))
+    if not reset:
+        db["settings"].rows.clear()
+
+    demo_seed.seed_demo_database(db, locale=locale, skip_media=True, reset=reset)
+    assert bookmarks.rows == [edited]
+    assert {row["key"] for row in db["settings"].rows} == {"recording_encode", "watch_storage"}
+
+
+@pytest.mark.parametrize(("name", "fields"), [
+    ("sources", ("channel_id", "url_key")),
+    ("epg_programs", ("channel_id", "start_time")),
+    ("transcripts", ("recording_id",)),
+    ("summaries", ("recording_id",)),
+    ("push_events", ("summary_id", "provider")),
+])
+def test_demo_seed_respects_other_unique_indexes(name, fields):
+    db = _MemoryDB()
+    now = datetime(2026, 12, 10, tzinfo=UTC)
+    samples = demo_seed.build_demo_dataset(now=now)[name]
+    user_row = {key: samples[0][key] for key in fields}
+    user_row["_id"] = ObjectId()
+    if name == "sources":
+        user_row["source_id"] = "custom"
+    db[name].unique = fields
+    db[name].rows.append(dict(user_row))
+    for reset in (False, True):
+        demo_seed.seed_demo_database(db, now=now, skip_media=True, reset=reset)
+        assert db[name].rows[0] == user_row
+        assert len(db[name].rows) == len(samples)
+
+
+@pytest.mark.parametrize("reset", [False, True])
+def test_demo_seed_bookmark_requires_full_business_key(reset):
+    db = _MemoryDB()
+    bookmarks = db["bookmarks"]
+    bookmarks.unique = ("user", "item_type", "item_id")
+    sample = demo_seed.build_demo_dataset()["bookmarks"][0]
+    for field, value in (("user", "other"), ("item_type", "recording"), ("item_id", ObjectId())):
+        row = {key: sample[key] for key in bookmarks.unique}
+        row.update({field: value, "_id": ObjectId()})
+        bookmarks.rows.append(row)
+    demo_seed.seed_demo_database(db, skip_media=True, reset=reset)
+    assert len(bookmarks.rows) == 4
+    assert bookmarks.rows[-1]["_id"] == sample["_id"]
+
+
+def test_demo_seed_propagates_unrelated_duplicate_key():
+    db = _MemoryDB()
+    db["bookmarks"].unique = ("user",)
+    db["bookmarks"].rows.append({"_id": ObjectId(), "user": "default"})
+    with pytest.raises(DuplicateKeyError):
+        demo_seed.seed_demo_database(db, skip_media=True)
