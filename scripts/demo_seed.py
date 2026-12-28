@@ -1904,18 +1904,14 @@ def seed_demo_database(
         for col_name in dataset:
             database[col_name].delete_many({"demo": DEMO_TAG})
 
+    identity_fields = {"channels": "channel_id", "sources": "source_id", "settings": "key"}
     counts: dict[str, int] = {}
     for col_name, docs in dataset.items():
         col = database[col_name]
+        key = identity_fields.get(col_name, "_id")
         for doc in docs:
-            if col_name == "channels":
-                col.replace_one({"channel_id": doc["channel_id"]}, doc, upsert=True)
-            elif col_name == "sources":
-                col.replace_one({"source_id": doc["source_id"]}, doc, upsert=True)
-            elif col_name == "settings":
-                col.replace_one({"key": doc["key"]}, doc, upsert=True)
-            else:
-                col.replace_one({"_id": doc["_id"]}, doc, upsert=True)
+            # Retry missing rows without replacing edits or claiming untagged records.
+            col.update_one({key: doc[key]}, {"$setOnInsert": doc}, upsert=True)
         counts[col_name] = len(docs)
     return counts
 

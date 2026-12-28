@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from scripts import demo_seed, demo_stream
 
 
@@ -17,14 +19,10 @@ class _MemoryCollection:
     def _matches(self, row: dict, query: dict) -> bool:
         return all(row.get(k) == v for k, v in query.items())
 
-    def replace_one(self, query: dict, doc: dict, upsert: bool = False):
-        for idx, row in enumerate(self.rows):
-            if self._matches(row, query):
-                self.rows[idx] = dict(doc)
-                return SimpleNamespace(matched_count=1, modified_count=1)
-        if upsert:
-            self.rows.append(dict(doc))
-        return SimpleNamespace(matched_count=0, modified_count=0)
+    def update_one(self, query: dict, update: dict, upsert: bool = False):
+        assert set(update) == {"$setOnInsert"}
+        if upsert and not any(self._matches(row, query) for row in self.rows):
+            self.rows.append({**query, **update["$setOnInsert"]})
 
     def delete_many(self, query: dict):
         before = len(self.rows)
@@ -194,3 +192,56 @@ def test_demo_stream_m3u_and_ffmpeg_command_are_self_contained(tmp_path: Path):
     assert "-f" in cmd and "lavfi" in cmd
     assert "testsrc2=size=1280x720:rate=25" in cmd
     assert str(tmp_path / "index.m3u8") == cmd[-1]
+
+
+@pytest.mark.parametrize("locale", ["zh-CN", "en"])
+def test_demo_seed_preserves_edits_and_repairs_missing_rows(locale, tmp_path, monkeypatch):
+    db = _MemoryDB()
+
+    def seed(**kwargs):
+        return demo_seed.seed_demo_database(
+            db, locale=locale, recordings_root=tmp_path / "rec",
+            watch_media_root=tmp_path / "watch", **kwargs,
+        )
+
+    def storage():
+        return next(row for row in db["settings"].rows if row["key"] == "watch_storage")
+
+    seed(skip_media=True)
+    storage()["value"]["retention_days"] = 13
+    original_note = db["bookmarks"].rows[0]["note"]
+    db["bookmarks"].rows[0]["note"] = "edited sample"
+    missing = db["channels"].rows.pop()
+    custom = {"key": "custom", "value": 42}
+    db["settings"].rows.append(custom)
+    seed(skip_media=True)
+    assert storage()["value"]["retention_days"] == 13
+    assert db["bookmarks"].rows[0]["note"] == "edited sample"
+    assert any(r["channel_id"] == missing["channel_id"] for r in db["channels"].rows)
+
+    # A later media-enabled run must still generate missing files.
+    monkeypatch.setattr(demo_seed, "resolve_ffmpeg", lambda: "ffmpeg")
+    monkeypatch.setattr(demo_seed, "ffmpeg_environment", lambda binary: {})
+    monkeypatch.setattr(
+        demo_seed.subprocess, "run", lambda cmd, **kw: Path(cmd[-1]).write_bytes(b"x" * 2048)
+    )
+    seed()
+    assert list(tmp_path.rglob("*.mp4")) and list(tmp_path.rglob("*.jpg"))
+    assert storage()["value"]["retention_days"] == 13
+    seed(reset=True, skip_media=True)
+    assert storage()["value"]["retention_days"] == 7
+    assert db["bookmarks"].rows[0]["note"] == original_note
+    assert custom in db["settings"].rows
+
+
+def test_demo_seed_protects_untagged_records_with_matching_keys():
+    db = _MemoryDB()
+    dataset = demo_seed.build_demo_dataset()
+    keys = {"channels": "channel_id", "sources": "source_id", "settings": "key", "bookmarks": "_id"}
+    for name, key in keys.items():
+        db[name].rows.append({key: dataset[name][0][key], "note": "user record"})
+    for reset in (False, True):
+        demo_seed.seed_demo_database(db, skip_media=True, reset=reset)
+        for name, key in keys.items():
+            assert len(db[name].rows) == len(dataset[name])
+            assert db[name].rows[0] == {key: dataset[name][0][key], "note": "user record"}
