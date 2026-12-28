@@ -10,7 +10,9 @@ Download `iptv-pilot-portable-<version>.tar.gz` (or `.zip`) and `SHA256SUMS.txt`
 
 - **Apple Silicon macOS (Batch 1)**: double-click `mac.command`, or run `./iptv-pilot.sh start --open` (enforces `DOCKER_DEFAULT_PLATFORM=linux/arm64` and verifies pulled/local images are `linux/arm64`).
 - **Linux x86-64 (Batch 1)**: run `./iptv-pilot.sh start`.
-- **Isolated Demo**: run `./iptv-pilot.sh demo start` (isolated project `iptv-pilot-portable-demo`, named volumes, `COMPOSE_PROFILES=compact` with `background` scheduler active, loopback `http://127.0.0.1:5191/`, zero model downloads).
+- **Isolated Demo**: run `./iptv-pilot.sh --lang en demo start` (isolated project `iptv-pilot-portable-demo`, named volumes, `COMPOSE_PROFILES=compact` with `background` scheduler active, loopback `http://127.0.0.1:5191/`, zero model downloads).
+  The launcher language sets the initial sample language only. To choose independently, run `./iptv-pilot.sh --lang en demo config` and set `DEMO_LOCALE=en` or `zh-CN` in `.env.portable-demo.local` before first start. Later language changes leave saved settings and data intact. Legacy files without this key default to Chinese.
+  Running `scripts.demo_seed` again fills missing records and preserves edited settings and bookmarks. It also generates missing synthetic media unless you pass `--skip-media`. An explicit `--reset` deletes and reseeds Demo-tagged records, discarding edits to them. Untagged records with matching keys are preserved.
 
 ## 2. Modes & Security Defaults
 

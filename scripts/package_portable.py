@@ -40,7 +40,8 @@ No Git, no manual `.env`, and no local Docker build required.
 ## Quick Start
 - **macOS**: double-click `mac.command` (or run `./iptv-pilot.sh start --open`)
 - **Linux**: `./iptv-pilot.sh start`
-- **Isolated Demo**: `./iptv-pilot.sh demo start` (http://127.0.0.1:5191/, `compact` profile with `background`)
+- **Isolated Demo**: `./iptv-pilot.sh --lang en demo start` (http://127.0.0.1:5191/, `compact` profile with `background`)
+  The launcher language sets the initial sample language only. To choose independently, run `./iptv-pilot.sh --lang en demo config` and set `DEMO_LOCALE=en` or `zh-CN` in `.env.portable-demo.local` before first start. Later language changes leave saved settings and data intact. Legacy files without this key default to Chinese.
 - **Preflight**: `./iptv-pilot.sh [--lang zh|en] preflight`
 - **Optional Smart/AI mode**: `./iptv-pilot.sh enable-smart` (switches config only after pull/model download succeed)
 - **Status / Allowlist Diagnostics / Stop**: `./iptv-pilot.sh status | diagnose [--lang zh|en] | stop`
@@ -61,7 +62,8 @@ QUICKSTART_ZH = """# IPTVPilot 极简安装包 v{version}
 ## 快速开始
 - **macOS**：双击 `mac.command`（或执行 `./iptv-pilot.sh start --open`）
 - **Linux**：执行 `./iptv-pilot.sh start`
-- **隔离体验版（Demo）**：`./iptv-pilot.sh demo start`（http://127.0.0.1:5191/，`compact` 模式含 `background` 调度）
+- **隔离体验版（Demo）**：`./iptv-pilot.sh --lang zh demo start`（http://127.0.0.1:5191/，`compact` 模式含 `background` 调度）
+  启动器语言仅在首次生成 Demo 配置时决定样例语言。要单独选择，请先运行 `./iptv-pilot.sh --lang zh demo config`，首次启动前在 `.env.portable-demo.local` 中设置 `DEMO_LOCALE=zh-CN` 或 `en`。之后切换提示语言会保留配置和数据，旧配置缺少此项时仍默认中文。
 - **环境预检**：`./iptv-pilot.sh [--lang zh|en] preflight`
 - **按需升级智能版（SenseVoice CPU）**：`./iptv-pilot.sh enable-smart`（拉取与模型下载成功后再切换正式配置）
 - **状态 / 白名单脱敏诊断 / 保留数据停机**：`./iptv-pilot.sh status | diagnose [--lang zh|en] | stop`

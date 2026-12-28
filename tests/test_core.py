@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 from importlib.metadata import version
 
 import pytest
+from packaging.version import Version
 from pydantic import ValidationError
 
 from iptv_pilot import __version__
@@ -30,7 +31,7 @@ from scripts.channels.refresh_stream_quality import preferred_index, should_swit
 
 
 def test_package_version_matches_metadata():
-    assert __version__ == version("iptv-pilot")
+    assert str(Version(__version__)) == version("iptv-pilot")
 
 
 def test_parse_xmltv_time_with_offset():

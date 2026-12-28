@@ -7,24 +7,32 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+from bson import ObjectId
+from pymongo.errors import DuplicateKeyError
+
 from scripts import demo_seed, demo_stream
 
 
 class _MemoryCollection:
     def __init__(self) -> None:
+        self.unique: tuple[str, ...] = ()
         self.rows: list[dict] = []
 
     def _matches(self, row: dict, query: dict) -> bool:
+        if "$or" in query:
+            return any(self._matches(row, clause) for clause in query["$or"])
         return all(row.get(k) == v for k, v in query.items())
 
-    def replace_one(self, query: dict, doc: dict, upsert: bool = False):
-        for idx, row in enumerate(self.rows):
-            if self._matches(row, query):
-                self.rows[idx] = dict(doc)
-                return SimpleNamespace(matched_count=1, modified_count=1)
-        if upsert:
+    def update_one(self, query: dict, update: dict, upsert: bool = False):
+        assert set(update) == {"$setOnInsert"}
+        if upsert and not any(self._matches(row, query) for row in self.rows):
+            doc = update["$setOnInsert"]
+            if self.unique and any(
+                all(row.get(k) == doc[k] for k in self.unique) for row in self.rows
+            ):
+                raise DuplicateKeyError("E11000 duplicate key", 11000)
             self.rows.append(dict(doc))
-        return SimpleNamespace(matched_count=0, modified_count=0)
 
     def delete_many(self, query: dict):
         before = len(self.rows)
@@ -194,3 +202,121 @@ def test_demo_stream_m3u_and_ffmpeg_command_are_self_contained(tmp_path: Path):
     assert "-f" in cmd and "lavfi" in cmd
     assert "testsrc2=size=1280x720:rate=25" in cmd
     assert str(tmp_path / "index.m3u8") == cmd[-1]
+
+
+@pytest.mark.parametrize("locale", ["zh-CN", "en"])
+def test_demo_seed_preserves_edits_and_repairs_missing_rows(locale, tmp_path, monkeypatch):
+    db = _MemoryDB()
+
+    def seed(**kwargs):
+        return demo_seed.seed_demo_database(
+            db, locale=locale, recordings_root=tmp_path / "rec",
+            watch_media_root=tmp_path / "watch", **kwargs,
+        )
+
+    def storage():
+        return next(row for row in db["settings"].rows if row["key"] == "watch_storage")
+
+    seed(skip_media=True)
+    storage()["value"]["retention_days"] = 13
+    original_note = db["bookmarks"].rows[0]["note"]
+    db["bookmarks"].rows[0]["note"] = "edited sample"
+    missing = db["channels"].rows.pop()
+    custom = {"key": "custom", "value": 42}
+    db["settings"].rows.append(custom)
+    seed(skip_media=True)
+    assert storage()["value"]["retention_days"] == 13
+    assert db["bookmarks"].rows[0]["note"] == "edited sample"
+    assert any(r["channel_id"] == missing["channel_id"] for r in db["channels"].rows)
+
+    # A later media-enabled run must still generate missing files.
+    monkeypatch.setattr(demo_seed, "resolve_ffmpeg", lambda: "ffmpeg")
+    monkeypatch.setattr(demo_seed, "ffmpeg_environment", lambda binary: {})
+    monkeypatch.setattr(
+        demo_seed.subprocess, "run", lambda cmd, **kw: Path(cmd[-1]).write_bytes(b"x" * 2048)
+    )
+    seed()
+    assert list(tmp_path.rglob("*.mp4")) and list(tmp_path.rglob("*.jpg"))
+    assert storage()["value"]["retention_days"] == 13
+    seed(reset=True, skip_media=True)
+    assert storage()["value"]["retention_days"] == 7
+    assert db["bookmarks"].rows[0]["note"] == original_note
+    assert custom in db["settings"].rows
+
+
+def test_demo_seed_protects_untagged_records_with_matching_keys():
+    db = _MemoryDB()
+    dataset = demo_seed.build_demo_dataset()
+    keys = {"channels": "channel_id", "sources": "source_id", "settings": "key", "bookmarks": "_id"}
+    for name, key in keys.items():
+        db[name].rows.append({key: dataset[name][0][key], "note": "user record"})
+    for reset in (False, True):
+        demo_seed.seed_demo_database(db, skip_media=True, reset=reset)
+        for name, key in keys.items():
+            assert len(db[name].rows) == len(dataset[name])
+            assert db[name].rows[0] == {key: dataset[name][0][key], "note": "user record"}
+
+
+@pytest.mark.parametrize("locale", ["zh-CN", "en"])
+@pytest.mark.parametrize("reset", [False, True])
+def test_demo_seed_preserves_recreated_bookmark_and_finishes_settings(locale, reset):
+    db = _MemoryDB()
+    bookmarks = db["bookmarks"]
+    bookmarks.unique = ("user", "item_type", "item_id")
+    demo_seed.seed_demo_database(db, locale=locale, skip_media=True)
+    sample = bookmarks.rows.pop()
+    edited = {key: sample[key] for key in bookmarks.unique}
+    edited.update(_id=ObjectId(), note="edited")
+    bookmarks.rows.append(dict(edited))
+    if not reset:
+        db["settings"].rows.clear()
+
+    demo_seed.seed_demo_database(db, locale=locale, skip_media=True, reset=reset)
+    assert bookmarks.rows == [edited]
+    assert {row["key"] for row in db["settings"].rows} == {"recording_encode", "watch_storage"}
+
+
+@pytest.mark.parametrize(("name", "fields"), [
+    ("sources", ("channel_id", "url_key")),
+    ("epg_programs", ("channel_id", "start_time")),
+    ("transcripts", ("recording_id",)),
+    ("summaries", ("recording_id",)),
+    ("push_events", ("summary_id", "provider")),
+])
+def test_demo_seed_respects_other_unique_indexes(name, fields):
+    db = _MemoryDB()
+    now = datetime(2026, 12, 10, tzinfo=UTC)
+    samples = demo_seed.build_demo_dataset(now=now)[name]
+    user_row = {key: samples[0][key] for key in fields}
+    user_row["_id"] = ObjectId()
+    if name == "sources":
+        user_row["source_id"] = "custom"
+    db[name].unique = fields
+    db[name].rows.append(dict(user_row))
+    for reset in (False, True):
+        demo_seed.seed_demo_database(db, now=now, skip_media=True, reset=reset)
+        assert db[name].rows[0] == user_row
+        assert len(db[name].rows) == len(samples)
+
+
+@pytest.mark.parametrize("reset", [False, True])
+def test_demo_seed_bookmark_requires_full_business_key(reset):
+    db = _MemoryDB()
+    bookmarks = db["bookmarks"]
+    bookmarks.unique = ("user", "item_type", "item_id")
+    sample = demo_seed.build_demo_dataset()["bookmarks"][0]
+    for field, value in (("user", "other"), ("item_type", "recording"), ("item_id", ObjectId())):
+        row = {key: sample[key] for key in bookmarks.unique}
+        row.update({field: value, "_id": ObjectId()})
+        bookmarks.rows.append(row)
+    demo_seed.seed_demo_database(db, skip_media=True, reset=reset)
+    assert len(bookmarks.rows) == 4
+    assert bookmarks.rows[-1]["_id"] == sample["_id"]
+
+
+def test_demo_seed_propagates_unrelated_duplicate_key():
+    db = _MemoryDB()
+    db["bookmarks"].unique = ("user",)
+    db["bookmarks"].rows.append({"_id": ObjectId(), "user": "default"})
+    with pytest.raises(DuplicateKeyError):
+        demo_seed.seed_demo_database(db, skip_media=True)

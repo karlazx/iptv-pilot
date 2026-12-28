@@ -682,7 +682,16 @@ init_env_if_missing() {
   fi
   (
     set -C
-    cat > "$envfile" <<EOF
+    exec > "$envfile"
+    if [ "$mode" = "demo" ]; then
+      # Only seed the preference when creating a new Demo configuration.
+      if [ "$UI_LANG" = "zh" ]; then
+        echo DEMO_LOCALE=zh-CN
+      else
+        echo DEMO_LOCALE=en
+      fi
+    fi
+    cat <<EOF
 COMPOSE_PROFILES=$default_profiles
 IPTV_PILOT_IMAGE=$BUNDLE_IMAGE
 APP_TAG=$BUNDLE_APP_TAG
