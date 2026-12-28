@@ -353,9 +353,36 @@ function setModalTitleI18n(updater) {
   if (appState.modalTitleUpdater) $("#modal-title").textContent = appState.modalTitleUpdater();
 }
 
+let modalOpener = null;
+
+function canFocus(el) {
+  if (!el?.isConnected || el.matches(":disabled, input[type=hidden]") || el.closest("[hidden], [inert]")) return false;
+  if (el.checkVisibility) return el.checkVisibility({ visibilityProperty: true });
+  for (let node = el; node; node = node.parentElement) {
+    const style = getComputedStyle(node);
+    if (style.display === "none" || style.visibility === "hidden") return false;
+  }
+  return true;
+}
+
+function dialogStops(root) {
+  return [...root.querySelectorAll("button, input, select, textarea, a[href], summary, video[controls], [tabindex]")]
+    .filter(el => el.tabIndex >= 0 && canFocus(el));
+}
+
+function containDialogTab(event, root) {
+  const stops = dialogStops(root);
+  const edge = event.shiftKey ? stops[0] : stops.at(-1);
+  if (stops.includes(document.activeElement) && document.activeElement !== edge) return;
+  event.preventDefault();
+  const target = event.shiftKey ? stops.at(-1) : stops[0];
+  (target || root.querySelector('[role="dialog"]')).focus();
+}
+
 function openModal(title, html, wide = false, options = {}) {
-  closeMobileNavDrawer(false);
+  closeMobileNavDrawer(true);
   const modal = $("#modal");
+  if (modal.hidden) modalOpener = document.activeElement;
   if (options.preserveParent && !modal.hidden && appState.currentModalContext?.restore) {
     appState.modalStack.push({
       restore: appState.currentModalContext.restore,
@@ -379,7 +406,9 @@ function openModal(title, html, wide = false, options = {}) {
   syncModalBackButton();
   modal.hidden = false;
   document.body.style.overflow = "hidden";
-  requestAnimationFrame(() => $("button, input, select, textarea", $("#modal-body"))?.focus());
+  const close = $("[data-close-modal]", modal);
+  const initial = dialogStops($("#modal-body"))[0];
+  (initial || (canFocus(close) ? close : $(".modal-panel", modal))).focus({ preventScroll: true });
 }
 
 function closeModal(forceAll = false) {
@@ -398,6 +427,11 @@ function closeModal(forceAll = false) {
   appState.modalTitleUpdater = null;
   syncModalBackButton();
   $("#modal").hidden = true;
+  const opener = modalOpener;
+  modalOpener = null;
+  if (opener && opener !== document.body) {
+    (canFocus(opener) ? opener : $("#view")).focus({ preventScroll: true });
+  }
   $("#modal-body").innerHTML = "";
   document.body.style.overflow = "";
 }
@@ -2450,11 +2484,7 @@ function openMobileNavDrawer() {
   drawer.hidden = false;
   if (moreBtn) moreBtn.setAttribute("aria-expanded", "true");
   document.body.classList.add("mobile-drawer-open");
-  requestAnimationFrame(() => {
-    const focusTarget = drawer.querySelector("[data-close-mobile-drawer]")
-      || drawer.querySelector("[data-mobile-drawer-item]:not([hidden])");
-    focusTarget?.focus();
-  });
+  (dialogStops(drawer)[0] || $(".mobile-drawer-panel", drawer)).focus();
 }
 
 function closeMobileNavDrawer(restoreFocus = false) {
@@ -2553,6 +2583,11 @@ $("#mobile-nav-drawer")?.addEventListener("click", event => {
   }
 });
 document.addEventListener("keydown", event => {
+  if (event.key === "Tab" && !event.defaultPrevented) {
+    const root = document.querySelector("#modal:not([hidden]), #mobile-nav-drawer:not([hidden])");
+    if (root) containDialogTab(event, root);
+    return;
+  }
   if (event.key !== "Escape") return;
   if (document.getElementById("entity-action-menu")) { closeEntityActionMenu(); return; }
   if (!$("#modal").hidden) { closeModal(false); return; }
