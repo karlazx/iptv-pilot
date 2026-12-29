@@ -2,7 +2,7 @@
 import { parseArgs } from "node:util";
 import { randomUUID } from "node:crypto";
 import { Client, check, Failure, type Data } from "./client.js";
-import { serve } from "./mcp.js";
+import { serve, version } from "./mcp.js";
 
 const args = process.argv.slice(2);
 const machine = args.includes("--json");
@@ -11,6 +11,10 @@ const zh =
 let client: Client | undefined;
 
 async function run() {
+  if (args.length === 1 && args[0] === "--version") {
+    console.log(version);
+    return;
+  }
   const { values, positionals: words } = parseArgs({
     args,
     allowPositionals: true,
@@ -42,7 +46,7 @@ async function run() {
       "doctor | capabilities [list | describe ID] | call ID --input JSON | channels list\n" +
         "epg search TERM | recordings list [--status STATUS] | summaries show ID | transcripts show ID\n" +
         "subscriptions preview --keyword TERM [--no-push] | subscriptions apply --plan ID | mcp [stdio]\n" +
-        "--limit N --offset N --json --lang en|zh --timeout SECONDS",
+        "--version | --limit N --offset N --json --lang en|zh --timeout SECONDS",
     );
     return;
   }

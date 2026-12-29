@@ -14,7 +14,11 @@ npm pack
 
 `npm test` 会实际运行 npm pack（prepack 编译）、在临时目录离线安装 tarball、启动回环合成服务并验证安装后的命令和 MCP，最后清理临时目录。测试使用 manifest.fixture.json，它由 c711310 的 cli_api.manifest 以合成的 read、content、subscribe 权限生成，覆盖七项契约。运行测试无需服务端源码。使用本地 tarball 时，在目标目录执行 `npm install --offline /path/to/iptv-pilot-0.1.0.tgz`，从 `node_modules/.bin` 调用命令。
 
+仓库联测在根目录执行 `python -m pip install -e ".[dev]"`，完成上述构建后运行 `python -m pytest -q cli-node/contract.py`。测试通过回环地址连接实际 FastAPI，动态加入和移除合成能力，验证 Pydantic 引用与可空联合。CI 用 PILOT_NODE_ENTRY 指向离线安装后的 dist/main.js。
+
 ## 使用
+
+先从录像列表取得实际的 SUMMARY_ID 和 RECORDING_ID，分别设置为摘要和录像的 ID。
 
 通过运行环境注入实例根地址 `IPTV_PILOT_URL` 和受限令牌 `IPTV_PILOT_TOKEN`。只使用必要权限，禁止传入管理令牌。仅 localhost、127.0.0.1 和 [::1] 可用 HTTP，拒绝重定向。此包只读取环境变量，不读取或保存 Python profile，也不提供本地配对。不要将令牌放入参数、日志或 MCP 配置示例。
 
@@ -27,8 +31,8 @@ iptv-pilot channels list --limit 2 --offset 0 --json
 iptv-pilot call channels.list --input '{"limit":2,"offset":0}' --json
 iptv-pilot epg search Demo
 iptv-pilot recordings list --status summarized
-iptv-pilot summaries show demo-summary
-iptv-pilot transcripts show demo-recording --limit 5
+iptv-pilot summaries show "$SUMMARY_ID"
+iptv-pilot transcripts show "$RECORDING_ID" --limit 5
 iptv-pilot subscriptions preview --keyword Demo --no-push
 ```
 
@@ -53,4 +57,4 @@ iptv-pilot call guide.today --input '{"region":"demo"}' --json
 
 ## MCP
 
-客户端 command 指向安装后的可执行文件，args 为 `["mcp","stdio"]`，通过进程环境传入只读令牌。使用按行分隔的 JSON-RPC，支持 initialize、ping、tools/list、tools/call。工具名称为能力 ID，参数为 input 对象。开放上述动态只读能力、频道、EPG、录像（read 权限）及摘要和转录（content 权限），调用时重新校验清单和参数。订阅预览和提交均不暴露。
+仅支持本地 stdio，不监听端口，不提供远程 MCP URL。客户端 command 指向安装后的可执行文件，args 为 `["mcp","stdio"]`，通过进程环境传入只读令牌。使用按行分隔的 JSON-RPC，支持 initialize、ping、tools/list、tools/call。工具名称为能力 ID，参数为 input 对象。开放上述动态只读能力、频道、EPG、录像（read 权限）及摘要和转录（content 权限），调用时重新校验清单和参数。订阅预览和提交均不暴露。

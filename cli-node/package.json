@@ -6,7 +6,9 @@
     "iptv-pilot": "dist/main.js"
   },
   "files": [
-    "dist/*.js"
+    "dist/*.js",
+    "LICENSE",
+    "NOTICE"
   ],
   "engines": {
     "node": ">=22"
@@ -19,5 +21,12 @@
   "devDependencies": {
     "typescript": "5.9.3",
     "@types/node": "22.20.8"
+  },
+  "description": "Scoped IPTVPilot CLI and local read-only MCP stdio server",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/karlazx/iptv-pilot.git",
+    "directory": "cli-node"
   }
 }

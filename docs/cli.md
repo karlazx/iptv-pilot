@@ -27,7 +27,30 @@ admin -X POST "$api/tokens" -d '{"scopes":["read","content","subscribe"],"name":
 
 Keep `data.id` as `TOKEN_ID` for revocation. Privately provision only `data.token` as `IPTV_PILOT_TOKEN` in the separate client environment. Keep responses out of chat and logs. Request only needed scopes. Use `read` for listings, add `content` for summaries and transcripts and `subscribe` for subscriptions. Restricted tokens grant no Web administration rights.
 
-## 2. Install from the repository root with Python 3.12+
+## 2. Choose one client
+
+Both clients install `iptv-pilot`. Keep their executable paths separate. The 22A Python wheel and six legacy commands remain available. Node has its own version in `cli-node/package.json`. For channels, discovery and local MCP, use Node.js 22+ with a manifest-enabled server.
+
+### Node tarball and Skill
+
+Download the Node CLI artifacts from a successful Actions run and unpack the outer archive. In a fresh directory with the extracted files, use the version in the filenames (0.1.0 below). No registry installation is required.
+
+```sh
+sha256sum -c iptv-pilot-0.1.0.tgz.sha256
+sha256sum -c iptv-pilot-0.1.0-skill.zip.sha256
+npm install --offline --ignore-scripts --no-audit ./iptv-pilot-0.1.0.tgz
+export PATH="$PWD/node_modules/.bin:$PATH"
+iptv-pilot --version
+iptv-pilot doctor
+iptv-pilot capabilities list --json
+iptv-pilot capabilities describe channels.list --json
+iptv-pilot channels list --limit 5 --json
+iptv-pilot call channels.list --input '{"limit":5}' --json
+```
+
+Import the inner Skill zip with a compatible loader, or extract its `iptv-pilot/` folder into the local skills directory. It contains the same instructions as the repository. Configure the executable and restricted environment separately. For local MCP, set the host command to the installed executable and arguments to `["mcp","stdio"]`. The host starts a read-only subprocess. It connects to the instance HTTP API and exposes no remote MCP endpoint. Remote-only hosts cannot use this transport directly. Legacy servers support the six shortcuts without discovery.
+
+### Python 3.12+ from the repository root
 
 ```bash
 pip install ./cli
@@ -79,7 +102,7 @@ Import the [skill directory](../skills/iptv-pilot/) into your local skill loader
 
 ## Server capability discovery
 
-Use the paired client bearer token under `/api/cli/v1`. The original `GET /capabilities` lists legacy commands. The inventory's `capability` column identifies server calls. **server-only** marks a capability without a packaged command. Its test lives in `tests/test_cli_api.py`.
+Use the paired client bearer token under `/api/cli/v1`. The original `GET /capabilities` lists legacy commands. The inventory's `capability` column identifies server calls. **node-only** marks a shortcut supplied by the Node client only. Its test lives in `tests/test_cli_api.py`.
 
 `GET /manifest` returns `data.protocol_version = 1` and `data.capabilities`, filtered by the current scopes. Each entry has `id`, `description`, `scope`, `risk`, `inputSchema` and `outputSchema`. The schemas describe the input object and successful response data. Send JSON to `POST /call`, for example `{"id":"channels.list","input":{"limit":20,"offset":0}}`. Only registered IDs and declared fields are accepted. Errors keep the existing `ok:false` envelope. Each call rechecks the token and scope.
 

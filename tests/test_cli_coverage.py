@@ -46,7 +46,7 @@ def test_cli_coverage():
             assert cli_api.REGISTRY[capability].scope == row["minimum"].split("+")[0]
         if route == "GET /api/channels":
             assert capability == "channels.list"
-            assert (row["status"], row["cli"], row["minimum"]) == ("server-only", "-", "read")
+            assert (row["status"], row["cli"], row["minimum"]) == ("node-only", "channels list", "read")
             assert row["basis"] == "subset" and row["test"] == "inventory+test_manifest_channels"
             continue
         command, minimum = MAPPING.get(route, ("-", "-"))

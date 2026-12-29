@@ -15,7 +15,7 @@ watch,escalate_catchup,POST /api/watch/events/{event_id}/escalate-catchup,-,rest
 watch,play_asset,GET /watch/assets/{event_id}/{asset_id},-,transport,-,-,media,inventory,-
 site,index,GET /,-,transport,-,-,shell,inventory,-
 site,health,GET /health,-,gap,-,-,no-command,inventory,-
-channels,channels,GET /api/channels,-,server-only,-,read,subset,inventory+test_manifest_channels,channels.list
+channels,channels,GET /api/channels,-,node-only,channels list,read,subset,inventory+test_manifest_channels,channels.list
 channels,channels_admin,GET /api/channels/admin,-,restricted,-,-,privileged,inventory,-
 channels,update_channel_admin,PATCH /api/channels/{channel_id},-,restricted,-,-,privileged,inventory,-
 channels,batch_channel_admin,POST /api/channels/batch,-,restricted,-,-,privileged,inventory,-

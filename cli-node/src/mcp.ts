@@ -1,6 +1,8 @@
+import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { Client, Failure, object, type Data } from "./client.js";
 
+export const { name, version } = createRequire(import.meta.url)("../package.json");
 const versions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 export async function serve(seconds: number) {
@@ -35,7 +37,7 @@ export async function serve(seconds: number) {
             ? params.protocolVersion
             : versions[0],
           capabilities: { tools: {} },
-          serverInfo: { name: "iptv-pilot", version: "0.1.0" },
+          serverInfo: { name, version },
         });
       } else if (method === "ping") result({});
       else if (method === "tools/list") {

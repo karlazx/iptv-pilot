@@ -27,7 +27,30 @@ admin -X POST "$api/tokens" -d '{"scopes":["read","content","subscribe"],"name":
 
 保存 `data.id` 为 `TOKEN_ID` 以便撤销。仅将 `data.token` 安全注入独立客户端环境的 `IPTV_PILOT_TOKEN`，不要把响应贴进聊天或日志。按需缩减权限，列表用 `read`，摘要和原文加 `content`，订阅加 `subscribe`。受限令牌没有 Web 管理权限。
 
-## 2. 用 Python 3.12+ 在仓库根目录安装
+## 2. 选择客户端
+
+两种客户端都安装 `iptv-pilot`，请隔离可执行文件路径。22A Python wheel 和六条原有命令继续可用。Node 版本独立维护于 `cli-node/package.json`。频道、能力发现和本地 MCP 需要 Node.js 22+ 与支持清单的服务端。
+
+### Node 安装包与 Skill
+
+从成功运行的 Node CLI artifacts 工作流下载构件，解开外层压缩包。在放有解压文件的空白安装目录中执行以下命令，按实际文件名替换示例版本 0.1.0。无需从注册表安装。
+
+```sh
+sha256sum -c iptv-pilot-0.1.0.tgz.sha256
+sha256sum -c iptv-pilot-0.1.0-skill.zip.sha256
+npm install --offline --ignore-scripts --no-audit ./iptv-pilot-0.1.0.tgz
+export PATH="$PWD/node_modules/.bin:$PATH"
+iptv-pilot --version
+iptv-pilot doctor
+iptv-pilot capabilities list --json
+iptv-pilot capabilities describe channels.list --json
+iptv-pilot channels list --limit 5 --json
+iptv-pilot call channels.list --input '{"limit":5}' --json
+```
+
+将内层 Skill zip 导入兼容的加载器，或把其中的 `iptv-pilot/` 文件夹解压到本地技能目录。内容与仓库同源。可执行文件和受限环境变量需单独配置。使用本地 MCP 时，宿主的 command 指向已安装的可执行文件，args 设为 `["mcp","stdio"]`。宿主启动只读子进程，它连接实例的 HTTP API，不提供远程 MCP 地址。仅支持远程地址的宿主无法直接使用此方式。旧服务可继续使用六条原有快捷命令，无需清单。
+
+### 用 Python 3.12+ 在仓库根目录安装
 
 ```bash
 pip install ./cli
@@ -79,7 +102,7 @@ admin -X DELETE "$api/tokens/${TOKEN_ID:?}"
 
 ## 服务端能力发现
 
-在 `/api/cli/v1` 下使用配对取得的客户端 Bearer 令牌。原有 `GET /capabilities` 继续列出旧命令。清单的 `capability` 列对应服务端调用 ID。**server-only** 表示仅提供服务端调用，暂无随包命令，对应测试见 `tests/test_cli_api.py`。
+在 `/api/cli/v1` 下使用配对取得的客户端 Bearer 令牌。原有 `GET /capabilities` 继续列出旧命令。清单的 `capability` 列对应服务端调用 ID。**node-only** 表示仅 Node 客户端提供该快捷命令，对应测试见 `tests/test_cli_api.py`。
 
 `GET /manifest` 返回 `data.protocol_version = 1` 和按当前权限过滤的 `data.capabilities`。每项含 `id`、`description`、`scope`、`risk`、`inputSchema`、`outputSchema`，后两项分别描述输入对象和成功响应的 data。向 `POST /call` 发送 JSON，例如 `{"id":"channels.list","input":{"limit":20,"offset":0}}`。只接受已注册的 ID 和声明的字段。错误沿用 `ok:false` 信封，每次调用重新检查令牌和权限。
 

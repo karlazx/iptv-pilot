@@ -1,3 +1,4 @@
+import metadata from "./package.json" with { type: "json" };
 import fixture from "./manifest.fixture.json" with { type: "json" };
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
@@ -105,6 +106,11 @@ try {
   );
   const bin = process.platform === "win32" ? "iptv-pilot.cmd" : "iptv-pilot";
   assert(existsSync(join(dir, "node_modules", ".bin", bin)));
+  const entry = join(dir, "node_modules", metadata.name, "dist/main.js");
+  assert.equal(
+    execFileSync(process.execPath, [entry, "--version"], { encoding: "utf8" }).trim(),
+    metadata.version,
+  );
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   assert.deepEqual(await cli(["doctor"]), caps);
@@ -295,6 +301,7 @@ try {
     0,
     lines,
   );
+  assert.deepEqual(init.result.serverInfo, { name: metadata.name, version: metadata.version });
   assert.equal(init.result.protocolVersion, "2025-06-18");
   assert.deepEqual(
     list.result.tools.map((t) => t.name),
