@@ -39,7 +39,7 @@ async function run() {
         : "Usage: iptv-pilot COMMAND [options]. Set IPTV_PILOT_URL and restricted IPTV_PILOT_TOKEN",
     );
     console.log(
-      "doctor | capabilities [describe ID] | call ID --input JSON | channels list\n" +
+      "doctor | capabilities [list | describe ID] | call ID --input JSON | channels list\n" +
         "epg search TERM | recordings list [--status STATUS] | summaries show ID | transcripts show ID\n" +
         "subscriptions preview --keyword TERM [--no-push] | subscriptions apply --plan ID | mcp [stdio]\n" +
         "--limit N --offset N --json --lang en|zh --timeout SECONDS",
@@ -57,6 +57,9 @@ async function run() {
   } else if (words.length === 1 && ["doctor", "capabilities"].includes(group)) {
     allowed();
     execute = (c) => c.capabilities();
+  } else if (id === "capabilities.list" && words.length === 2) {
+    allowed();
+    execute = async (c) => ({ protocol_version: 1, capabilities: await c.manifest() });
   } else if (id === "capabilities.describe" && words.length === 3) {
     allowed();
     execute = (c) => c.describe(arg);

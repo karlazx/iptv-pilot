@@ -18,10 +18,24 @@ const commands = [
 ];
 const caps = { version: 1, commands, scopes: ["read", "content", "subscribe"] };
 const schema = { type: "object" };
+const properties = {
+  "channels list": { limit: "integer", offset: "integer" },
+  "epg search": { q: "string", limit: "integer", offset: "integer" },
+  "recordings list": { status: "string", limit: "integer", offset: "integer" },
+  "summaries show": { id: "string" },
+  "transcripts show": { id: "string", limit: "integer", offset: "integer" },
+  "subscriptions preview": { keyword: "string", push_enabled: "boolean" },
+  "subscriptions apply": { plan_id: "string" },
+};
 const capabilities = ["channels list", ...commands].map((cmd) => ({
   id: cmd.replace(" ", "."),
   description: cmd,
-  inputSchema: schema,
+  inputSchema: {
+    type: "object",
+    properties: Object.fromEntries(
+      Object.entries(properties[cmd]).map(([key, type]) => [key, { type }]),
+    ),
+  },
   outputSchema: schema,
   scope: cmd.startsWith("subscriptions") ? "subscribe" : cmd.endsWith("show") ? "content" : "read",
   risk: cmd.endsWith("apply") ? "write" : "read",
@@ -155,7 +169,87 @@ try {
   redirect = true;
   assert.equal((await cli(["doctor"], 4)).code, "redirect_blocked");
   redirect = false;
-  capabilities.at(-1).risk = "read";
+  // Change only the server after the original package has been installed.
+  const future = {
+    id: "guide.today",
+    description: "Today's guide",
+    scope: "read",
+    risk: "read",
+    inputSchema: {
+      type: "object",
+      required: ["region"],
+      properties: {
+        region: { type: "string" },
+        slots: { type: "array", items: { type: "integer" } },
+      },
+    },
+    outputSchema: schema,
+  };
+  const input = { region: "demo", slots: [1, 2] };
+  capabilities.push(
+    future,
+    { ...future, id: "guide.update", risk: "write" },
+    { ...future, id: "guide.private", scope: "content" },
+  );
+  const discovered = await cli(["capabilities", "list"]);
+  assert.equal(discovered.protocol_version, 1);
+  assert.deepEqual(discovered.capabilities, capabilities.slice(0, -2));
+  assert.deepEqual(await cli(["capabilities", "describe", future.id]), future);
+  await cli(["call", future.id, "--input", JSON.stringify(input)]);
+  assert.deepEqual(calls.at(-1), ["/call", { id: future.id, input }]);
+  calls.length = 0;
+  for (const invalid of [
+    {},
+    { region: 1 },
+    { ...input, extra: true },
+    { ...input, slots: [1.5] },
+  ]) {
+    await cli(["call", future.id, "--input", JSON.stringify(invalid)], 2);
+  }
+  for (const id of ["guide.update", "guide.private", "guide.unlisted"]) {
+    await cli(["call", id, "--input", JSON.stringify(input)], 4);
+  }
+  const summary = capabilities.find((c) => c.id === "summaries.show");
+  summary.scope = "read";
+  await cli(["call", "summaries.show", "--input", '{"id":"demo"}'], 4);
+  summary.scope = "content";
+  caps.scopes = ["content"];
+  await cli(["call", future.id, "--input", JSON.stringify(input)], 3);
+  caps.scopes = ["read", "content", "subscribe"];
+  for (const malformed of [
+    future,
+    { ...future, id: "https://example.invalid" },
+    { ...future, id: "guide.bad", risk: "other" },
+    { ...future, id: "guide.bad", inputSchema: { type: "object", required: ["absent"] } },
+    { ...future, id: "guide.bad", outputSchema: [] },
+  ]) {
+    capabilities.push(malformed);
+    assert.equal(
+      (await cli(["call", future.id, "--input", JSON.stringify(input)], 4)).code,
+      "invalid_manifest",
+    );
+    capabilities.pop();
+  }
+  capabilities.push(future);
+  const [badList, badCall] = await run(
+    ["mcp"],
+    0,
+    ["tools/list", "tools/call"]
+      .map((method, id) =>
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id,
+          method,
+          params: { name: future.id, arguments: input },
+        }),
+      )
+      .join("\n"),
+  );
+  assert.equal(badList.error.message, "invalid_manifest");
+  assert(badCall.result.isError);
+  capabilities.pop();
+  assert(!calls.some(([path]) => path === "/call"));
+  capabilities.find((c) => c.id === "subscriptions.apply").risk = "read";
   capabilities[1].risk = "write";
   calls.length = 0;
   const lines = [
@@ -165,20 +259,35 @@ try {
     ["tools/call", { name: "channels.list" }],
     ["tools/call", { name: "subscriptions.apply", arguments: { plan_id: "p" } }],
     ["tools/call", { name: "subscriptions.preview", arguments: { keyword: "x" } }],
+    ["tools/call", { name: future.id, arguments: input }],
+    ["tools/call", { name: future.id, arguments: {} }],
+    ["tools/call", { name: "guide.update", arguments: input }],
   ]
     .map(([method, params], i) =>
       JSON.stringify({ jsonrpc: "2.0", method, params, id: i === 1 ? undefined : i }),
     )
     .join("\n");
-  const [init, list, read, write, preview] = await run(["mcp", "stdio"], 0, lines);
+  const [init, list, read, write, preview, today, invalid, denied] = await run(
+    ["mcp", "stdio"],
+    0,
+    lines,
+  );
   assert.equal(init.result.protocolVersion, "2025-06-18");
   assert.deepEqual(
     list.result.tools.map((t) => t.name),
-    ["channels.list", "recordings.list", "transcripts.show", "summaries.show"],
+    ["channels.list", "recordings.list", "transcripts.show", "summaries.show", future.id],
   );
   assert.deepEqual(read.result.structuredContent.items, page.items);
   assert(write.result.isError && preview.result.isError);
-  assert.equal(calls.filter(([path]) => path === "/call").length, 1);
+  assert.deepEqual(today.result.structuredContent.items, page.items);
+  assert(invalid.result.isError && denied.result.isError);
+  assert.deepEqual(
+    calls.filter(([path]) => path === "/call").map(([, body]) => body),
+    [
+      { id: "channels.list", input: {} },
+      { id: future.id, input },
+    ],
+  );
   console.log("Isolated npm pack, CLI and MCP passed");
 } finally {
   server.close();

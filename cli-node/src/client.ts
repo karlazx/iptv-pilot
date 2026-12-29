@@ -31,6 +31,58 @@ const definitions = new Map<string, [string, string[], string[]]>([
   ["subscriptions.apply", ["subscribe", ["plan_id"], ["plan_id"]]],
 ]);
 
+const validId = (id: unknown) =>
+  typeof id === "string" &&
+  id.length <= 128 &&
+  /^[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)+$/.test(id);
+
+function manifestCheck(condition: unknown): asserts condition {
+  check(condition, 4, "invalid_manifest");
+}
+
+const types = ["object", "array", "string", "integer", "number", "boolean", "null"];
+
+// Interpret data only. Never resolve references or run server-provided expressions.
+function checkSchema(schema: Data, depth = 0) {
+  manifestCheck(depth <= 32 && object(schema));
+  if (depth === 0) manifestCheck(schema.type === "object");
+  const choices = Array.isArray(schema.type) ? schema.type : [schema.type];
+  manifestCheck(choices.length && choices.every((t) => types.includes(t)));
+  manifestCheck(new Set(choices).size === choices.length);
+  const { properties = {}, required = [], items, additionalProperties } = schema;
+  manifestCheck(object(properties) && Array.isArray(required));
+  manifestCheck(new Set(required).size === required.length);
+  for (const key of required) {
+    manifestCheck(typeof key === "string" && Object.hasOwn(properties, key));
+  }
+  if ("properties" in schema || "required" in schema || "additionalProperties" in schema) {
+    manifestCheck(choices.includes("object"));
+    manifestCheck(additionalProperties === undefined || typeof additionalProperties === "boolean");
+    for (const child of Object.values(properties)) checkSchema(child, depth + 1);
+  }
+  if (items !== undefined) {
+    manifestCheck(choices.includes("array"));
+    checkSchema(items, depth + 1);
+  }
+}
+
+function checkInput(schema: Data, value: unknown) {
+  const choices = Array.isArray(schema.type) ? schema.type : [schema.type];
+  const kind = value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+  check(choices.includes(kind) || (choices.includes("integer") && Number.isSafeInteger(value)));
+  if (typeof value === "number") check(Number.isFinite(value));
+  if (object(value)) {
+    const fields = schema.properties ?? {};
+    for (const key of schema.required ?? []) check(Object.hasOwn(value, key));
+    for (const [key, v] of Object.entries(value)) {
+      check(Object.hasOwn(fields, key));
+      checkInput(fields[key], v);
+    }
+  } else if (Array.isArray(value) && schema.items) {
+    for (const item of value) checkInput(schema.items, item);
+  }
+}
+
 function validate(id: string, input: Data) {
   const def = definitions.get(id);
   check(def && object(input));
@@ -162,33 +214,40 @@ export class Client {
     check(!requiredScope || caps.scopes.includes(requiredScope), 3, "missing_scope");
     const data = await this.request("/manifest");
     check(data.protocol_version === 1 && Array.isArray(data.capabilities), 4, "unsupported_api");
-    return (data.capabilities as Data[]).filter((c) => {
-      if (!object(c)) return false;
-      const scope = definitions.get(c.id)?.[0];
-      return (
-        scope &&
-        c.scope === scope &&
-        caps.scopes.includes(scope) &&
-        (!readOnly || scope !== "subscribe") &&
-        (c.risk === "read" || (!readOnly && scope === "subscribe" && c.risk === "write")) &&
-        typeof c.description === "string" &&
-        object(c.inputSchema) &&
-        object(c.outputSchema)
-      );
-    });
+    const seen = new Set<string>();
+    const visible: Data[] = [];
+    for (const c of data.capabilities) {
+      manifestCheck(object(c) && validId(c.id) && !seen.has(c.id));
+      seen.add(c.id);
+      manifestCheck(typeof c.description === "string" && c.description.trim());
+      manifestCheck(["read", "content", "subscribe"].includes(c.scope));
+      manifestCheck(c.risk === "read" || c.risk === "write");
+      checkSchema(c.inputSchema);
+      checkSchema(c.outputSchema);
+
+      // Only explicitly supported operations may use privileged scopes or write.
+      const scope = definitions.get(c.id)?.[0] ?? "read";
+      if (c.scope !== scope || !caps.scopes.includes(scope)) continue;
+      if (scope === "subscribe" ? readOnly : c.risk !== "read") continue;
+      visible.push(c);
+    }
+    return visible;
   }
 
   async describe(id: string, readOnly = false) {
-    const scope = definitions.get(id)?.[0];
-    check(scope && !(readOnly && scope === "subscribe"), 4, "missing_capability");
+    check(validId(id));
+    const scope = definitions.get(id)?.[0] ?? "read";
+    check(!(readOnly && scope === "subscribe"), 4, "missing_capability");
     const item = (await this.manifest(readOnly, scope)).find((c) => c.id === id);
     check(item, 4, "missing_capability");
     return item;
   }
 
   async call(id: string, input: Data, readOnly = false) {
-    validate(id, input);
-    await this.describe(id, readOnly);
+    check(object(input));
+    if (definitions.has(id)) validate(id, input);
+    const capability = await this.describe(id, readOnly);
+    checkInput(capability.inputSchema, input);
     return this.request("/call", { id, input });
   }
 
