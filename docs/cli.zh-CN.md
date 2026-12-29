@@ -76,3 +76,21 @@ admin -X DELETE "$api/tokens/${TOKEN_ID:?}"
 将[技能目录](../skills/iptv-pilot/)导入本地技能加载器，可复制以下提示。
 
 > 使用 iptv-pilot 和已配置的受限令牌。检查能力，搜索海湾观察，预览关闭推送的订阅。给我计划 ID 后停止，等待管理员独立批准和我的明确执行指令。不要索取或展示密钥。
+
+## 服务端能力发现
+
+在 `/api/cli/v1` 下使用配对取得的客户端 Bearer 令牌。原有 `GET /capabilities` 继续列出旧命令。清单的 `capability` 列对应服务端调用 ID。**server-only** 表示仅提供服务端调用，暂无随包命令，对应测试见 `tests/test_cli_api.py`。
+
+`GET /manifest` 返回 `data.protocol_version = 1` 和按当前权限过滤的 `data.capabilities`。每项含 `id`、`description`、`scope`、`risk`、`inputSchema`、`outputSchema`，后两项分别描述输入对象和成功响应的 data。向 `POST /call` 发送 JSON，例如 `{"id":"channels.list","input":{"limit":20,"offset":0}}`。只接受已注册的 ID 和声明的字段。错误沿用 `ok:false` 信封，每次调用重新检查令牌和权限。
+
+| 权限 | ID | 输入与结果 |
+|---|---|---|
+| read | channels.list | 按频道 ID 排序的已启用频道，仅含 channel_id 与显示名 name |
+| read | epg.search | 必填 `q`，返回匹配节目 |
+| read | recordings.list | 可选 `status`，返回录像元数据 |
+| content | summaries.show | 摘要 `id`，返回当前摘要与证据 |
+| content | transcripts.show | 录像 `id`，返回转录片段 |
+| subscribe | subscriptions.preview | `{"keyword":"Demo","push_enabled":false}`，返回临时计划和影响 |
+| subscribe | subscriptions.apply | 已批准的 `plan_id`，返回订阅 ID |
+
+列表、搜索和转录可传整数 `limit`（1–100，默认 20）和 `offset`（0–100000，默认 0）。读取 `data.items`，按 `data.next_offset` 翻页，直到其为 null。预览会保存有效期十分钟的计划，因此两项订阅操作均标记为 write。推送默认关闭。管理员独立核对并批准后，用原客户端令牌提交，有效期内重复提交返回同一回执。其余能力标记为 read。此接口不提供管理操作或任意路径转发。

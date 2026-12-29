@@ -6,6 +6,8 @@ import math
 import os
 import re
 import secrets
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
@@ -14,13 +16,15 @@ from bson import ObjectId
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import Field, StringConstraints, ValidationError
 from pymongo.errors import DuplicateKeyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from iptv_pilot import __version__
 from iptv_pilot.llm.traceable import identify
 from iptv_pilot.scheduler.planning import find_duplicate_subscription
+from iptv_pilot.web import cli_contracts as contracts
+from iptv_pilot.web.cli_contracts import StrictBody
 
 PREFIX = "/api/cli/v1"
 api = FastAPI(openapi_url=None, redirect_slashes=False)
@@ -33,10 +37,6 @@ Scope = Literal["read", "content", "subscribe"]
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 Limit = Annotated[int, Query(ge=1, le=100)]
 Offset = Annotated[int, Query(ge=0, le=100000)]
-
-
-class StrictBody(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
 
 
 class Pair(StrictBody):
@@ -127,10 +127,14 @@ def client(request: Request):
     return token
 
 
+def check_scope(token, scope):
+    if scope not in token["scopes"]:
+        raise HTTPException(403, "insufficient_scope")
+
+
 def require(scope):
     def check(token=Depends(client)):
-        if scope not in token["scopes"]:
-            raise HTTPException(403, "insufficient_scope")
+        check_scope(token, scope)
         return token
 
     return Depends(check)
@@ -468,4 +472,135 @@ def apply(body: Apply, token=require("subscribe")):
             if not subscriptions.find_one({"_id": pid}):
                 raise
     db().cli_plans.update_one({"_id": pid}, {"$set": {"applied": True}})
+    return result
+
+
+def list_channels(body, token):
+    from iptv_pilot.web.main import channel_display
+
+    rows = (
+        db()
+        .channels.find(
+            {"enabled": True, "disabled": {"$ne": True}, "m3u_url": {"$exists": True}},
+            {"_id": 0, "channel_id": 1, "name": 1, "name_override": 1},
+        )
+        .sort([("channel_id", 1), ("_id", 1)])
+        .skip(body.offset)
+        .limit(body.limit + 1)
+    )
+    return page(
+        [
+            {
+                "channel_id": identifier(row.get("channel_id")),
+                "name": clean(channel_display(row)["name"]),
+            }
+            for row in rows
+        ],
+        body.limit,
+        body.offset,
+    )
+
+
+@dataclass(frozen=True)
+class Capability:
+    description: str
+    scope: Scope
+    risk: Literal["read", "write"]
+    inputs: type[StrictBody]
+    output: type[StrictBody]
+    handler: Callable
+
+
+# Only explicit adapters can be called. FastAPI route dependencies do not run on direct calls.
+REGISTRY = {
+    "channels.list": Capability(
+        "List enabled channels.",
+        "read",
+        "read",
+        contracts.Pagination,
+        contracts.Page[contracts.Channel],
+        list_channels,
+    ),
+    "epg.search": Capability(
+        "Search program titles and descriptions.",
+        "read",
+        "read",
+        contracts.Search,
+        contracts.Page[contracts.Program],
+        lambda b, _: search(**b.model_dump()),
+    ),
+    "recordings.list": Capability(
+        "List recordings by status.",
+        "read",
+        "read",
+        contracts.Recordings,
+        contracts.Page[contracts.Recording],
+        lambda b, _: recordings(**b.model_dump()),
+    ),
+    "summaries.show": Capability(
+        "Read a current summary by summary ID.",
+        "content",
+        "read",
+        contracts.Identity,
+        contracts.Summary,
+        lambda b, _: summary(b.id),
+    ),
+    "transcripts.show": Capability(
+        "Read transcript segments by recording ID.",
+        "content",
+        "read",
+        contracts.Transcript,
+        contracts.Page[contracts.Segment],
+        lambda b, _: transcript(b.id, b.limit, b.offset),
+    ),
+    "subscriptions.preview": Capability(
+        "Create a temporary keyword plan for review.",
+        "subscribe",
+        "write",
+        Preview,
+        contracts.Plan,
+        preview,
+    ),
+    "subscriptions.apply": Capability(
+        "Apply an independently approved plan.",
+        "subscribe",
+        "write",
+        Apply,
+        contracts.Receipt,
+        apply,
+    ),
+}
+
+
+@api.get("/manifest")
+def manifest(token=Depends(client)):
+    return ok(
+        protocol_version=1,
+        capabilities=[
+            dict(
+                id=key,
+                description=entry.description,
+                scope=entry.scope,
+                risk=entry.risk,
+                inputSchema=entry.inputs.model_json_schema(),
+                outputSchema=entry.output.model_json_schema(),
+            )
+            for key, entry in REGISTRY.items()
+            if entry.scope in token["scopes"]
+        ],
+    )
+
+
+@api.post("/call")
+def call(body: contracts.Call, token=Depends(client)):
+    entry = REGISTRY.get(body.id)
+    if entry is None:
+        raise HTTPException(404, "not_found")
+    check_scope(token, entry.scope)
+    try:
+        args = entry.inputs.model_validate(body.input)
+    except ValidationError:
+        raise HTTPException(422, "invalid_request") from None
+    result = entry.handler(args, token)
+    entry.output.model_validate(result["data"])
     return result

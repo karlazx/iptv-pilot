@@ -76,3 +76,21 @@ admin -X DELETE "$api/tokens/${TOKEN_ID:?}"
 Import the [skill directory](../skills/iptv-pilot/) into your local skill loader and copy this prompt.
 
 > Use iptv-pilot with the configured restricted token. Check capabilities, search for Bay Watchlist and preview a subscription with push off. Stop and give me the plan ID. Wait for my explicit instruction after independent administrator approval. Never request or display secrets.
+
+## Server capability discovery
+
+Use the paired client bearer token under `/api/cli/v1`. The original `GET /capabilities` lists legacy commands. The inventory's `capability` column identifies server calls. **server-only** marks a capability without a packaged command. Its test lives in `tests/test_cli_api.py`.
+
+`GET /manifest` returns `data.protocol_version = 1` and `data.capabilities`, filtered by the current scopes. Each entry has `id`, `description`, `scope`, `risk`, `inputSchema` and `outputSchema`. The schemas describe the input object and successful response data. Send JSON to `POST /call`, for example `{"id":"channels.list","input":{"limit":20,"offset":0}}`. Only registered IDs and declared fields are accepted. Errors keep the existing `ok:false` envelope. Each call rechecks the token and scope.
+
+| Scope | ID | Input and result |
+|---|---|---|
+| read | channels.list | Enabled channels ordered by channel ID, with only channel_id and display name (`name`) |
+| read | epg.search | Required `q`, matching programs |
+| read | recordings.list | Optional `status`, recording metadata |
+| content | summaries.show | Summary `id`, current summary and evidence |
+| content | transcripts.show | Recording `id`, transcript segments |
+| subscribe | subscriptions.preview | `{"keyword":"Demo","push_enabled":false}`, temporary plan and effects |
+| subscribe | subscriptions.apply | Approved `plan_id`, subscription ID |
+
+Lists, search and transcript accept optional integer `limit` (1–100, default 20) and `offset` (0–100000, default 0). Read `data.items` and use `data.next_offset` until null. Both subscription operations carry write risk because preview stores a ten-minute plan. Push defaults to off. Have an administrator review and approve the plan separately before applying with the same client token. Repeating apply during validity returns the same receipt. All other entries carry read risk. Administration and arbitrary paths are unavailable through this interface.
