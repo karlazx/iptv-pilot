@@ -67,6 +67,7 @@ from iptv_pilot.sources.models import (
 from iptv_pilot.watch import enabled as watch_enabled
 from iptv_pilot.watch.api import router as watch_router
 from iptv_pilot.watch.escalation import enqueue_catchup_recording, resolve_catchup_channel
+from iptv_pilot.web import cli_api
 from iptv_pilot.web.hls_vod import hls_vod_manager, is_ts_media
 from iptv_pilot.web.live import (
     CATCHUP_TOKEN_MIN_LIFETIME_SECONDS,
@@ -149,6 +150,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="IPTVPilot API", version=__version__, lifespan=lifespan)
+app.mount(cli_api.PREFIX, cli_api.api)
 static_directory = Path(__file__).with_name("static")
 app.mount("/static", StaticFiles(directory=static_directory), name="static")
 
@@ -527,7 +529,10 @@ logger = logging.getLogger(__name__)
 @app.middleware("http")
 async def api_authentication(request: Request, call_next):
     token = os.getenv("WEB_API_TOKEN", "")
-    if token and request.url.path.startswith("/api/"):
+    path = request.scope["path"]
+    if path.startswith(cli_api.PREFIX + "/"):
+        return await call_next(request)
+    if token and path.startswith("/api/"):
         supplied = request.headers.get("authorization", "")
         if not secrets.compare_digest(supplied, f"Bearer {token}"):
             return JSONResponse(status_code=401, content={"detail": "API 访问令牌无效"})
