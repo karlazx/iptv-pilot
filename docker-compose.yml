@@ -363,6 +363,7 @@ services:
       WEB_PORT: 8080
       WEB_CORS_ORIGINS: ${WEB_CORS_ORIGINS:-http://localhost:8080}
       WEB_API_TOKEN: ${WEB_API_TOKEN:-}
+      CLI_API_ENABLED: ${CLI_API_ENABLED:-0}
       RECORDINGS_ROOT: /data/recordings
       MEDIA_CACHE_DIR: /data/media-cache
       MEDIA_CACHE_MAX_BYTES: ${MEDIA_CACHE_MAX_BYTES:-21474836480}

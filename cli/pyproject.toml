@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "iptv-pilot-cli"
+version = "0.2.0rc4"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+dependencies = []
+
+[project.scripts]
+iptv-pilot = "iptv_pilot_cli:main"
+
+[tool.setuptools]
+py-modules = ["iptv_pilot_cli"]
