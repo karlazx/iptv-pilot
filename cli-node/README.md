@@ -12,7 +12,7 @@ npm test
 npm pack
 ```
 
-`npm test` 会实际运行 npm pack（prepack 编译）、在临时目录离线安装 tarball、启动回环合成服务并验证安装后的命令和 MCP，最后清理临时目录。使用本地 tarball 时，在目标目录执行 `npm install --offline /path/to/iptv-pilot-0.1.0.tgz`，从 `node_modules/.bin` 调用命令。
+`npm test` 会实际运行 npm pack（prepack 编译）、在临时目录离线安装 tarball、启动回环合成服务并验证安装后的命令和 MCP，最后清理临时目录。测试使用 manifest.fixture.json，它由 c711310 的 cli_api.manifest 以合成的 read、content、subscribe 权限生成，覆盖七项契约。运行测试无需服务端源码。使用本地 tarball 时，在目标目录执行 `npm install --offline /path/to/iptv-pilot-0.1.0.tgz`，从 `node_modules/.bin` 调用命令。
 
 ## 使用
 
@@ -49,7 +49,7 @@ iptv-pilot call guide.today --input '{"region":"demo"}' --json
 
 新 ID 必须是点分的小写名称，各段以字母开头，可含数字、下划线和短横线，总长不超过 128。未知能力仅接受 risk 和 scope 均为 read 且令牌具有 read 权限的条目。已知能力仍受本地权限和订阅审批约束。每次调用都重新获取清单，固定向 /call 提交 id 和 input，不执行清单中的地址或脚本。
 
-重复或非法 ID、无效风险或权限值、异常 schema 会使整份清单失效。输入和输出 schema 根类型须为 object。客户端依据 properties、required、type 和数组 items 递归检查输入，拒绝未声明字段。类型可用 JSON 基础类型或类型数组。此处仅支持内联类型声明，不解析外部引用，其他业务约束由服务端校验。
+重复或非法 ID、无效风险或权限值、异常 schema 会使整份清单失效。输入和输出 schema 根类型须为 object。客户端依据 properties、required、type 和数组 items 递归检查输入，拒绝未声明字段。类型可用 JSON 基础类型或类型数组。支持 Pydantic v2 生成的 anyOf（含 null 分支）及当前 schema 内的 #/$defs/名称 引用。拒绝外部、缺失或循环引用。每个 schema 最多访问 4096 个节点，最大深度 32，每个 anyOf 最多 32 个分支。每次输入校验最多访问 65536 个节点。其他业务约束由服务端校验。已知订阅必须标为 write，read 和 content 权限的能力必须标为 read，否则不列出且不可调用。
 
 ## MCP
 

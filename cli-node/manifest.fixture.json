@@ -1,0 +1,1134 @@
+{
+  "protocol_version": 1,
+  "capabilities": [
+    {
+      "id": "channels.list",
+      "description": "List enabled channels.",
+      "scope": "read",
+      "risk": "read",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "default": 20,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 100000,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          }
+        },
+        "title": "Pagination",
+        "type": "object"
+      },
+      "outputSchema": {
+        "$defs": {
+          "Channel": {
+            "additionalProperties": false,
+            "properties": {
+              "channel_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Channel Id"
+              },
+              "name": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Name"
+              }
+            },
+            "required": [
+              "channel_id",
+              "name"
+            ],
+            "title": "Channel",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/Channel"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          }
+        },
+        "required": [
+          "items",
+          "next_offset"
+        ],
+        "title": "Page[Channel]",
+        "type": "object"
+      }
+    },
+    {
+      "id": "epg.search",
+      "description": "Search program titles and descriptions.",
+      "scope": "read",
+      "risk": "read",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "default": 20,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 100000,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "q": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Q",
+            "type": "string"
+          }
+        },
+        "required": [
+          "q"
+        ],
+        "title": "Search",
+        "type": "object"
+      },
+      "outputSchema": {
+        "$defs": {
+          "Program": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Id"
+              },
+              "title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Title"
+              },
+              "channel_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Channel Id"
+              },
+              "start_time": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Start Time"
+              },
+              "end_time": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "End Time"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "channel_id",
+              "start_time",
+              "end_time"
+            ],
+            "title": "Program",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/Program"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          }
+        },
+        "required": [
+          "items",
+          "next_offset"
+        ],
+        "title": "Page[Program]",
+        "type": "object"
+      }
+    },
+    {
+      "id": "recordings.list",
+      "description": "List recordings by status.",
+      "scope": "read",
+      "risk": "read",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "default": 20,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 100000,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z_]{1,40}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          }
+        },
+        "title": "Recordings",
+        "type": "object"
+      },
+      "outputSchema": {
+        "$defs": {
+          "Recording": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Id"
+              },
+              "title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Title"
+              },
+              "channel_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Channel Id"
+              },
+              "start_time": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Start Time"
+              },
+              "end_time": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "End Time"
+              },
+              "program_title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Program Title"
+              },
+              "status": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Status"
+              },
+              "summary_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Summary Id"
+              },
+              "media_state": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Media State"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "channel_id",
+              "start_time",
+              "end_time",
+              "program_title",
+              "status",
+              "summary_id",
+              "media_state"
+            ],
+            "title": "Recording",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/Recording"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          }
+        },
+        "required": [
+          "items",
+          "next_offset"
+        ],
+        "title": "Page[Recording]",
+        "type": "object"
+      }
+    },
+    {
+      "id": "summaries.show",
+      "description": "Read a current summary by summary ID.",
+      "scope": "content",
+      "risk": "read",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[a-fA-F0-9]{24}$",
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "Identity",
+        "type": "object"
+      },
+      "outputSchema": {
+        "$defs": {
+          "Evidence": {
+            "additionalProperties": false,
+            "properties": {
+              "part_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Part Id"
+              },
+              "start": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Start"
+              },
+              "end": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "End"
+              },
+              "media_start": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Media Start"
+              },
+              "media_end": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Media End"
+              },
+              "point_index": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Point Index"
+              },
+              "segment_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Segment Id"
+              },
+              "quote": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Quote"
+              }
+            },
+            "required": [
+              "part_id",
+              "segment_id",
+              "quote"
+            ],
+            "title": "Evidence",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "recording_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recording Id"
+          },
+          "program_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Program Title"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "summary_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Text"
+          },
+          "key_points": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Key Points",
+            "type": "array"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/$defs/Evidence"
+            },
+            "title": "Evidence",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "recording_id",
+          "program_title",
+          "created_at",
+          "summary_text",
+          "key_points",
+          "evidence"
+        ],
+        "title": "Summary",
+        "type": "object"
+      }
+    },
+    {
+      "id": "transcripts.show",
+      "description": "Read transcript segments by recording ID.",
+      "scope": "content",
+      "risk": "read",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "default": 20,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 100000,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "id": {
+            "pattern": "^[a-fA-F0-9]{24}$",
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "Transcript",
+        "type": "object"
+      },
+      "outputSchema": {
+        "$defs": {
+          "Segment": {
+            "additionalProperties": false,
+            "properties": {
+              "part_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Part Id"
+              },
+              "start": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Start"
+              },
+              "end": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "End"
+              },
+              "media_start": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Media Start"
+              },
+              "media_end": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Media End"
+              },
+              "point_index": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Point Index"
+              },
+              "id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Id"
+              },
+              "text": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Text"
+              },
+              "recording_id": {
+                "title": "Recording Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "part_id",
+              "id",
+              "text",
+              "recording_id"
+            ],
+            "title": "Segment",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/Segment"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          }
+        },
+        "required": [
+          "items",
+          "next_offset"
+        ],
+        "title": "Page[Segment]",
+        "type": "object"
+      }
+    },
+    {
+      "id": "subscriptions.preview",
+      "description": "Create a temporary keyword plan for review.",
+      "scope": "subscribe",
+      "risk": "write",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "keyword": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Keyword",
+            "type": "string"
+          },
+          "push_enabled": {
+            "default": false,
+            "title": "Push Enabled",
+            "type": "boolean"
+          },
+          "llm_enabled": {
+            "default": false,
+            "title": "Llm Enabled",
+            "type": "boolean"
+          },
+          "asr_enabled": {
+            "default": true,
+            "title": "Asr Enabled",
+            "type": "boolean"
+          },
+          "live_asr_enabled": {
+            "default": true,
+            "title": "Live Asr Enabled",
+            "type": "boolean"
+          },
+          "asr_model": {
+            "default": "small",
+            "enum": [
+              "tiny",
+              "base",
+              "small",
+              "medium"
+            ],
+            "title": "Asr Model",
+            "type": "string"
+          }
+        },
+        "required": [
+          "keyword"
+        ],
+        "title": "Preview",
+        "type": "object"
+      },
+      "outputSchema": {
+        "$defs": {
+          "Effects": {
+            "additionalProperties": false,
+            "properties": {
+              "continuous": {
+                "title": "Continuous",
+                "type": "boolean"
+              },
+              "all_channels": {
+                "title": "All Channels",
+                "type": "boolean"
+              },
+              "record_future_matches": {
+                "title": "Record Future Matches",
+                "type": "boolean"
+              },
+              "asr_enabled": {
+                "title": "Asr Enabled",
+                "type": "boolean"
+              },
+              "live_asr_enabled": {
+                "title": "Live Asr Enabled",
+                "type": "boolean"
+              },
+              "may_incur_model_cost": {
+                "title": "May Incur Model Cost",
+                "type": "boolean"
+              },
+              "push_enabled": {
+                "title": "Push Enabled",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "continuous",
+              "all_channels",
+              "record_future_matches",
+              "asr_enabled",
+              "live_asr_enabled",
+              "may_incur_model_cost",
+              "push_enabled"
+            ],
+            "title": "Effects",
+            "type": "object"
+          },
+          "Parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "title": "Name",
+                "type": "string"
+              },
+              "match_type": {
+                "title": "Match Type",
+                "type": "string"
+              },
+              "keyword": {
+                "title": "Keyword",
+                "type": "string"
+              },
+              "channel_id": {
+                "title": "Channel Id",
+                "type": "null"
+              },
+              "time_rule": {
+                "title": "Time Rule",
+                "type": "null"
+              },
+              "asr_enabled": {
+                "title": "Asr Enabled",
+                "type": "boolean"
+              },
+              "live_asr_enabled": {
+                "title": "Live Asr Enabled",
+                "type": "boolean"
+              },
+              "asr_model": {
+                "title": "Asr Model",
+                "type": "string"
+              },
+              "llm_enabled": {
+                "title": "Llm Enabled",
+                "type": "boolean"
+              },
+              "push_enabled": {
+                "title": "Push Enabled",
+                "type": "boolean"
+              },
+              "auto_bookmark": {
+                "title": "Auto Bookmark",
+                "type": "boolean"
+              },
+              "post_roll_seconds": {
+                "title": "Post Roll Seconds",
+                "type": "integer"
+              },
+              "capture_policy": {
+                "title": "Capture Policy",
+                "type": "string"
+              },
+              "enabled": {
+                "title": "Enabled",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "match_type",
+              "keyword",
+              "channel_id",
+              "time_rule",
+              "asr_enabled",
+              "live_asr_enabled",
+              "asr_model",
+              "llm_enabled",
+              "push_enabled",
+              "auto_bookmark",
+              "post_roll_seconds",
+              "capture_policy",
+              "enabled"
+            ],
+            "title": "Parameters",
+            "type": "object"
+          },
+          "Program": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Id"
+              },
+              "title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Title"
+              },
+              "channel_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Channel Id"
+              },
+              "start_time": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Start Time"
+              },
+              "end_time": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "End Time"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "channel_id",
+              "start_time",
+              "end_time"
+            ],
+            "title": "Program",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "plan_id": {
+            "title": "Plan Id",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "string"
+          },
+          "parameters": {
+            "$ref": "#/$defs/Parameters"
+          },
+          "effects": {
+            "$ref": "#/$defs/Effects"
+          },
+          "preview_from": {
+            "title": "Preview From",
+            "type": "string"
+          },
+          "preview_until": {
+            "title": "Preview Until",
+            "type": "string"
+          },
+          "matches": {
+            "items": {
+              "$ref": "#/$defs/Program"
+            },
+            "title": "Matches",
+            "type": "array"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "plan_id",
+          "expires_at",
+          "parameters",
+          "effects",
+          "preview_from",
+          "preview_until",
+          "matches",
+          "truncated"
+        ],
+        "title": "Plan",
+        "type": "object"
+      }
+    },
+    {
+      "id": "subscriptions.apply",
+      "description": "Apply an independently approved plan.",
+      "scope": "subscribe",
+      "risk": "write",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "plan_id": {
+            "pattern": "^[a-f0-9]{24}$",
+            "title": "Plan Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan_id"
+        ],
+        "title": "Apply",
+        "type": "object"
+      },
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "subscription_id": {
+            "title": "Subscription Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subscription_id"
+        ],
+        "title": "Receipt",
+        "type": "object"
+      }
+    }
+  ]
+}

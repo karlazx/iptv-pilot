@@ -42,45 +42,93 @@ function manifestCheck(condition: unknown): asserts condition {
 
 const types = ["object", "array", "string", "integer", "number", "boolean", "null"];
 
-// Interpret data only. Never resolve references or run server-provided expressions.
-function checkSchema(schema: Data, depth = 0) {
-  manifestCheck(depth <= 32 && object(schema));
-  if (depth === 0) manifestCheck(schema.type === "object");
-  const choices = Array.isArray(schema.type) ? schema.type : [schema.type];
-  manifestCheck(choices.length && choices.every((t) => types.includes(t)));
-  manifestCheck(new Set(choices).size === choices.length);
-  const { properties = {}, required = [], items, additionalProperties } = schema;
-  manifestCheck(object(properties) && Array.isArray(required));
-  manifestCheck(new Set(required).size === required.length);
-  for (const key of required) {
-    manifestCheck(typeof key === "string" && Object.hasOwn(properties, key));
-  }
-  if ("properties" in schema || "required" in schema || "additionalProperties" in schema) {
-    manifestCheck(choices.includes("object"));
-    manifestCheck(additionalProperties === undefined || typeof additionalProperties === "boolean");
-    for (const child of Object.values(properties)) checkSchema(child, depth + 1);
-  }
-  if (items !== undefined) {
-    manifestCheck(choices.includes("array"));
-    checkSchema(items, depth + 1);
-  }
+// Pydantic emits references into the current schema's root $defs only.
+function resolveLocal(root: Data, ref: unknown): Data {
+  manifestCheck(typeof ref === "string" && /^#\/\$defs\/[\w.-]{1,256}$/.test(ref));
+  const name = ref.slice("#/$defs/".length);
+  manifestCheck(object(root.$defs) && Object.hasOwn(root.$defs, name));
+  return root.$defs[name];
 }
 
-function checkInput(schema: Data, value: unknown) {
-  const choices = Array.isArray(schema.type) ? schema.type : [schema.type];
-  const kind = value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
-  check(choices.includes(kind) || (choices.includes("integer") && Number.isSafeInteger(value)));
-  if (typeof value === "number") check(Number.isFinite(value));
-  if (object(value)) {
-    const fields = schema.properties ?? {};
-    for (const key of schema.required ?? []) check(Object.hasOwn(value, key));
-    for (const [key, v] of Object.entries(value)) {
-      check(Object.hasOwn(fields, key));
-      checkInput(fields[key], v);
+function checkSchema(root: Data) {
+  manifestCheck(object(root) && root.type === "object");
+  const defs = root.$defs ?? {};
+  manifestCheck(object(defs) && root.$defs !== null);
+  const active = new Set<Data>();
+  let remaining = 4096;
+
+  function visit(schema: Data, depth: number) {
+    manifestCheck(--remaining >= 0 && depth <= 32 && object(schema) && !active.has(schema));
+    manifestCheck(schema === root || !("$defs" in schema));
+    active.add(schema);
+    const descend = (child: Data) => visit(child, depth + 1);
+    const { properties = {}, required = [], items, additionalProperties } = schema;
+    if ("$ref" in schema || "anyOf" in schema) {
+      // Refuse mixed constraints rather than silently dropping siblings.
+      manifestCheck(
+        !["type", "properties", "items", "required", "additionalProperties"].some(
+          (k) => k in schema,
+        ),
+      );
+      if ("$ref" in schema) {
+        manifestCheck(!("anyOf" in schema));
+        descend(resolveLocal(root, schema.$ref));
+      } else {
+        manifestCheck(
+          Array.isArray(schema.anyOf) && schema.anyOf.length > 0 && schema.anyOf.length <= 32,
+        );
+        schema.anyOf.forEach(descend);
+      }
+    } else {
+      const choices = Array.isArray(schema.type) ? schema.type : [schema.type];
+      manifestCheck(choices.length && choices.every((t) => types.includes(t)));
+      manifestCheck(new Set(choices).size === choices.length);
+      manifestCheck(object(properties) && Array.isArray(required));
+      manifestCheck(new Set(required).size === required.length);
+      for (const key of required) {
+        manifestCheck(typeof key === "string" && Object.hasOwn(properties, key));
+      }
+      if ("properties" in schema || "required" in schema || "additionalProperties" in schema) {
+        manifestCheck(choices.includes("object"));
+        manifestCheck(
+          additionalProperties === undefined || typeof additionalProperties === "boolean",
+        );
+        Object.values(properties).forEach(descend);
+      }
+      if (items !== undefined) {
+        manifestCheck(choices.includes("array"));
+        descend(items);
+      }
     }
-  } else if (Array.isArray(value) && schema.items) {
-    for (const item of value) checkInput(schema.items, item);
+    active.delete(schema);
   }
+  visit(root, 0);
+  for (const def of Object.values(defs)) visit(def, 1);
+}
+
+function checkInput(root: Data, input: Data) {
+  let remaining = 65536;
+  function matches(schema: Data, value: unknown): boolean {
+    check(--remaining >= 0);
+    if ("$ref" in schema) return matches(resolveLocal(root, schema.$ref), value);
+    if ("anyOf" in schema) return schema.anyOf.some((branch: Data) => matches(branch, value));
+    const choices = Array.isArray(schema.type) ? schema.type : [schema.type];
+    const kind = value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+    if (!choices.includes(kind) && !(choices.includes("integer") && Number.isSafeInteger(value)))
+      return false;
+    if (typeof value === "number") return Number.isFinite(value);
+    if (object(value)) {
+      const fields = schema.properties ?? {};
+      for (const key of schema.required ?? []) if (!Object.hasOwn(value, key)) return false;
+      for (const [key, v] of Object.entries(value)) {
+        if (!Object.hasOwn(fields, key) || !matches(fields[key], v)) return false;
+      }
+    } else if (Array.isArray(value) && schema.items) {
+      return value.every((item) => matches(schema.items, item));
+    }
+    return true;
+  }
+  check(matches(root, input));
 }
 
 function validate(id: string, input: Data) {
@@ -90,6 +138,7 @@ function validate(id: string, input: Data) {
   check(required.every((k) => Object.hasOwn(input, k)));
   for (const [key, value] of Object.entries(input)) {
     check(fields.includes(key));
+    if (id === "recordings.list" && key === "status" && value === null) continue;
     if (page.includes(key))
       check(Number.isSafeInteger(value) && value >= (key === "limit" ? 1 : 0));
     else if (key === "push_enabled") check(value === false);
@@ -228,7 +277,8 @@ export class Client {
       // Only explicitly supported operations may use privileged scopes or write.
       const scope = definitions.get(c.id)?.[0] ?? "read";
       if (c.scope !== scope || !caps.scopes.includes(scope)) continue;
-      if (scope === "subscribe" ? readOnly : c.risk !== "read") continue;
+      if (c.risk !== (scope === "subscribe" ? "write" : "read")) continue;
+      if (readOnly && scope === "subscribe") continue;
       visible.push(c);
     }
     return visible;
