@@ -100,15 +100,47 @@ jobs:
           sbom: true
           provenance: mode=max
 
-  github-release:
+  bundles:
     if: github.event_name == 'push'
-    name: Create GitHub release
-    needs: images
+    name: Build and verify release assets
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify tag and build standalone CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]
+          version="${GITHUB_REF_NAME#v}"
+          python_version="${version/-rc./rc}"
+          test -s "docs/releases/$GITHUB_REF_NAME.md"
+          python - "$version" "$python_version" <<'PY'
+          import sys, tomllib
+          from pathlib import Path
+          from iptv_pilot import __version__
+          if __version__ != sys.argv[1]:
+              sys.exit("API version mismatch")
+          for path in ("pyproject.toml", "cli/pyproject.toml"):
+              if tomllib.loads(Path(path).read_text("utf-8"))["project"]["version"] != sys.argv[2]:
+                  sys.exit(f"Version mismatch in {path}")
+          PY
+          python -m pip wheel --no-deps --wheel-dir dist/cli ./cli
+          wheel="iptv_pilot_cli-${python_version}-py3-none-any.whl"
+          python -m venv "$RUNNER_TEMP/cli-test"
+          (
+            cd dist/cli
+            sha256sum "$wheel" > "$wheel.sha256"
+            sha256sum -c "$wheel.sha256"
+            "$RUNNER_TEMP/cli-test/bin/python" -m pip install --no-index --no-deps "./$wheel"
+            "$RUNNER_TEMP/cli-test/bin/python" -m pip check
+            "$RUNNER_TEMP/cli-test/bin/iptv-pilot" --lang zh --help
+          )
 
       - name: Build versioned portable install bundles
         env:
@@ -118,6 +150,39 @@ jobs:
           version="${RELEASE_VERSION#v}"
           python3 -m scripts.package_portable --version "$version" --output-dir dist/portable
           python3 -m scripts.package_portable --verify "dist/portable/iptv-pilot-portable-${version}.tar.gz"
+          python3 -m scripts.package_portable --verify "dist/portable/iptv-pilot-portable-${version}.zip"
+          (cd dist/portable && sha256sum -c SHA256SUMS.txt)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: |
+            dist/portable/*
+            dist/cli/*.whl
+            dist/cli/*.whl.sha256
+          if-no-files-found: error
+
+  github-release:
+    if: github.event_name == 'push'
+    name: Create GitHub release
+    needs: [images, bundles]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: dist
+
+      - name: Check downloaded assets
+        shell: bash
+        run: |
+          (cd dist/portable && sha256sum -c SHA256SUMS.txt)
+          (cd dist/cli && sha256sum -c *.whl.sha256)
 
       - name: Publish GitHub release
         env:
@@ -140,4 +205,4 @@ jobs:
             release_args+=(--prerelease --latest=false)
           fi
 
-          gh release create "$GITHUB_REF_NAME" "${release_args[@]}" dist/portable/*
+          gh release create "$GITHUB_REF_NAME" "${release_args[@]}" dist/portable/* dist/cli/*.whl dist/cli/*.whl.sha256
