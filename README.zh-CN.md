@@ -208,6 +208,10 @@ docker compose ps
 
 ---
 
+## 本地命令行
+
+在仓库根目录运行 `pip install ./cli`，按[配对指南](docs/cli.zh-CN.md)签发受限令牌后运行 `iptv-pilot doctor`。可选用[本地技能](skills/iptv-pilot/SKILL.md)。
+
 ## 本地开发
 
 ```bash
