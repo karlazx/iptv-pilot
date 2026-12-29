@@ -2,6 +2,16 @@
 
 [English](cli.md)
 
+## [全站动作清单](cli-coverage.csv)
+
+按 group 和 variant 筛选，在仓库根目录运行 `python -m pytest -q tests/test_cli_coverage.py`。按 Web 方法和路径核对处理函数，资料库类别与托管设置分区逐项展开。其余参数保留模板。summaries/latest、HLS index.m3u8 等固定路径与参数路由分别计入。
+
+- **available** 表示 `/api/cli/v1` 提供部分能力。用 `iptv-pilot` 加 cli 列命令，按 minimum 列最小授权。搜索仅限节目单，录像列表不含资料库游标筛选，摘要与原文仅返回选定字段。关键词订阅须由管理员独立批准计划后才能创建。
+- **gap** 表示暂无对应命令。**restricted** 标记当前命令未开放的管理、敏感配置或写操作。短横线表示无对应 CLI 授权。这是 CLI 分类，Web API 鉴权取决于 WEB_API_TOKEN，监看资源另验签名链接。
+- **transport** 包括页面外壳、媒体和字幕传输。静态挂载、外部扩展与框架文档不计入核心。配对、诊断与能力查询使用独立 CLI 服务，令牌管理与计划审批归管理员。[部署](deploy.md)使用主机工具（含 `scripts/deploy.py`），不计作 Web 命令。
+
+inventory 只核对注册与映射。附加测试标记对应 `tests/test_cli_client.py` 的合成请求，不代表完整 Web 行为已验证。
+
 ## 1. 在可信管理员终端配对
 
 服务端设置 `CLI_API_ENABLED=1` 和高强度私密的 `WEB_API_TOKEN` 后重启，缺任一项接口均关闭。回环以外使用 HTTPS。两个终端均将 `IPTV_PILOT_URL` 设为实例根地址。仅可信管理终端加载管理密钥，绝不交给客户端或助手。

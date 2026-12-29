@@ -2,6 +2,16 @@
 
 [中文](cli.zh-CN.md)
 
+## [Web action inventory](cli-coverage.csv)
+
+Filter by group and variant. Run `python -m pytest -q tests/test_cli_coverage.py` from the root. Each row tracks a Web handler by method and path. Library kinds and managed sections expand separately. Other placeholders represent IDs or files. Static matches such as summaries/latest and HLS index.m3u8 retain their own rows alongside parameterized routes.
+
+- **available** means a limited counterpart under `/api/cli/v1`. Use `iptv-pilot` plus the CLI column with the indicated minimum scope. Search covers EPG only. Recording lists omit library cursor filters. Content reads expose selected fields. Keyword subscription creation requires an independently approved plan.
+- **gap** has no matching command. **restricted** flags administration, sensitive configuration or mutations excluded from current commands. A dash grants no CLI access. This review classification describes CLI scope only. Web API protection depends on WEB_API_TOKEN. Watch assets require signed links.
+- **transport** covers the UI shell and media delivery including subtitles. Static mounts, external extensions and framework docs are outside the core count. Pairing, doctor and capabilities use the separate CLI service. Token management and plan review belong to administrators. Deployment uses [host tooling](deploy.md) including `scripts/deploy.py`, outside Web coverage.
+
+The inventory test checks registration and mappings. Additional markers refer to synthetic client requests in `tests/test_cli_client.py`. They do not certify full Web behavior.
+
 ## 1. Pair on a trusted administrator terminal
 
 Set `CLI_API_ENABLED=1` and a strong, private `WEB_API_TOKEN` on the server and restart it. The API stays closed if either is missing. Use HTTPS outside loopback. Set `IPTV_PILOT_URL` to the instance root in both terminals. Only the trusted terminal may load the administrator secret. Never share it with the client or assistant.
