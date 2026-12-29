@@ -117,7 +117,12 @@ def parse(argv, zh):
         elif action == "apply":
             p.add_argument("--plan", required=True, dest="id", help=tr("Plan ID", "计划 ID"))
         elif action == "show":
-            p.add_argument("id", help=tr("Recording ID", "录像 ID"))
+            label = (
+                tr("Summary ID", "摘要 ID")
+                if group == "summaries"
+                else tr("Recording ID", "录像 ID")
+            )
+            p.add_argument("id", help=label)
     args = root.parse_args(rest, namespace=options)
     if (
         getattr(args, "limit", 1) < 1

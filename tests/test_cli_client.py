@@ -235,3 +235,19 @@ def test_invalid_origin(api, run, monkeypatch, url):
     monkeypatch.setenv("IPTV_PILOT_URL", url)
     run("doctor --json", 2)
     assert not api.calls
+
+
+@pytest.mark.parametrize(
+    "group,lang,label",
+    [
+        ("summaries", "zh", "摘要 ID"),
+        ("summaries", "en", "Summary ID"),
+        ("transcripts", "zh", "录像 ID"),
+        ("transcripts", "en", "Recording ID"),
+    ],
+)
+def test_show_help(group, lang, label, capsys):
+    with pytest.raises(SystemExit) as result:
+        cli.main([group, "show", "--help", "--lang", lang])
+    assert result.value.code == 0
+    assert label in capsys.readouterr().out
