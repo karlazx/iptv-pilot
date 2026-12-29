@@ -1,0 +1,23 @@
+{
+  "name": "iptv-pilot",
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "iptv-pilot": "dist/main.js"
+  },
+  "files": [
+    "dist/*.js"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc",
+    "prepack": "npm run build",
+    "test": "node test.mjs"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "@types/node": "22.20.8"
+  }
+}

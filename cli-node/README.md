@@ -1,0 +1,42 @@
+# IPTVPilot Node CLI
+
+Node.js 22+。独立版本，单个 npm 包提供 `iptv-pilot` 和 MCP stdio。运行时只用 Node 内置模块，安装 tarball 无需 TypeScript 或 Python。与 Python 客户端使用相同命令名，请在独立目录安装。
+
+## 本地构建与验证
+
+在 `cli-node/` 内执行，保留生成的 tarball 可使用最后一条命令。
+
+```sh
+npm ci
+npm test
+npm pack
+```
+
+`npm test` 会实际运行 npm pack（prepack 编译）、在临时目录离线安装 tarball、启动回环合成服务并验证安装后的命令和 MCP，最后清理临时目录。使用本地 tarball 时，在目标目录执行 `npm install --offline /path/to/iptv-pilot-0.1.0.tgz`，从 `node_modules/.bin` 调用命令。
+
+## 使用
+
+通过运行环境注入实例根地址 `IPTV_PILOT_URL` 和受限令牌 `IPTV_PILOT_TOKEN`。只使用必要权限，禁止传入管理令牌。仅 localhost、127.0.0.1 和 [::1] 可用 HTTP，拒绝重定向。此包只读取环境变量，不读取或保存 Python profile，也不提供本地配对。不要将令牌放入参数、日志或 MCP 配置示例。
+
+```sh
+iptv-pilot doctor --lang zh
+iptv-pilot capabilities --json
+iptv-pilot capabilities describe channels.list --json
+iptv-pilot channels list --limit 2 --offset 0 --json
+iptv-pilot call channels.list --input '{"limit":2,"offset":0}' --json
+iptv-pilot epg search Demo
+iptv-pilot recordings list --status summarized
+iptv-pilot summaries show demo-summary
+iptv-pilot transcripts show demo-recording --limit 5
+iptv-pilot subscriptions preview --keyword Demo --no-push
+```
+
+`doctor` 和 `capabilities` 返回原 capabilities 数据。已有快捷命令直接用 22A 路由，旧服务无需 manifest。分页默认 limit 20、offset 0。使用响应的 next_offset 继续，null 表示结束。频道 items 含 channel_id 和 name。
+
+新命令使用 /api/cli/v1 下的 GET /manifest（protocol_version 1）与 POST /call。describe 返回单项定义。call 接受能力 ID 和可选的 JSON 对象（默认 {}）。EPG 使用 q，录像列表可传 status，摘要和转录使用 id。订阅预览使用 keyword，强制 push_enabled 为 false。预览后须由管理员在受信环境检查并批准原计划，再执行 `iptv-pilot subscriptions apply --plan PLAN_ID` 或以 plan_id 调用 subscriptions.apply。客户端不批准计划，服务端校验审批、归属与有效期。
+
+`--json` 在 stdout 输出一行，成功含 ok、data、request_id，失败含 ok、error（code、message、retryable）、request_id。退出码 0 成功，2 参数或配置，3 权限，4 能力或版本，5 连接或超时，6 接口错误。每次请求默认超时 10 秒，可用 --timeout 调整，最大 300 秒。
+
+## MCP
+
+客户端 command 指向安装后的可执行文件，args 为 `["mcp","stdio"]`，通过进程环境传入只读令牌。使用按行分隔的 JSON-RPC，支持 initialize、ping、tools/list、tools/call。工具名称为能力 ID，参数为 input 对象。仅开放清单声明 read 风险且本地允许的频道、EPG、录像（read 权限）、摘要和转录（content 权限），调用时重新校验。订阅预览和提交均不暴露。
