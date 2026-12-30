@@ -74,6 +74,7 @@ def service(monkeypatch):
         cli_plans=Store(),
         cli_identity=Store(),
         subscriptions=Store(),
+        channels=MagicMock(),
         epg_programs=MagicMock(),
         recordings=MagicMock(),
         summaries=MagicMock(),
@@ -266,6 +267,7 @@ def test_read_content_and_redaction(service):
     cursor.limit.return_value = [row] * 11
     assert preview(http, token)["truncated"]
     data = request(http, "/epg/search?q=demo&limit=1", token)
+    assert invoke(http, token, "epg.search", {"q": "demo", "limit": 1}) == data
     assert data["next_offset"] == 1 and leak not in str(data)
     assert data["items"][0]["start_time"].endswith("+00:00")
     request(http, "/epg/search?q=demo&limit=0", token, status=422)
@@ -276,6 +278,7 @@ def test_read_content_and_redaction(service):
     recordings = request(http, "/recordings?status=summarized", token)
     assert recordings["items"][0]["summary_id"] == str(sid) and leak not in str(recordings)
     db.recordings.find.assert_called_once_with({"status": "summarized"})
+    assert invoke(http, token, "recordings.list", {"status": "summarized"}) == recordings
     db.summaries.find_one.return_value = {
         **row,
         "recording_id": rid,
@@ -285,6 +288,7 @@ def test_read_content_and_redaction(service):
     }
     summary = request(http, "/summaries/" + str(sid), token)
     assert leak not in str(summary) and token not in str(summary)
+    assert invoke(http, token, "summaries.show", {"id": str(sid)}) == summary
     assert summary["evidence"][0]["media_start"] == 3
     db.summaries.find_one.return_value = None
     request(http, "/summaries/" + str(sid), token, status=404)
@@ -296,8 +300,89 @@ def test_read_content_and_redaction(service):
     }
     data = request(http, path, token)
     assert leak not in str(data) and data["items"][0]["media_start"] == 4
+    assert invoke(http, token, "transcripts.show", {"id": str(rid)}) == data
     assert data == request(http, path, token)
     db.transcripts.find_one.return_value = {"segments": []}
     assert request(http, path, token)["items"] == []
     db.transcripts.find_one.return_value = None
     request(http, path, token, status=404)
+
+
+def invoke(http, token, key, params, status=200):
+    return request(http, "/call", token, {"id": key, "input": params}, status)
+
+
+def test_manifest_channels(service, monkeypatch):
+    http, db = service
+    info = pair(http, "read")
+    token = info["token"]
+    manifest = request(http, "/manifest", token)
+    assert manifest["protocol_version"] == 1
+    entries = manifest["capabilities"]
+    assert [e["id"] for e in entries] == ["channels.list", "epg.search", "recordings.list"]
+    assert all(e["scope"] == e["risk"] == "read" for e in entries)
+    for entry in (
+        request(http, "/manifest", pair(http, "subscribe", "content")["token"])["capabilities"]
+        + entries
+    ):
+        assert set(entry) == {"id", "description", "scope", "risk", "inputSchema", "outputSchema"}
+        assert entry["description"] and entry["inputSchema"]["additionalProperties"] is False
+        assert entry["outputSchema"]["type"] == "object"
+        assert entry["risk"] == ("write" if entry["scope"] == "subscribe" else "read")
+    cursor = db.channels.find.return_value.sort.return_value
+    cursor.skip.return_value.limit.return_value = [
+        {"channel_id": "demo", "name_override": "Demo", "secret": token},
+        {"channel_id": token, "name": "https://example.invalid/private"},
+        {"channel_id": "extra"},
+    ]
+    assert invoke(http, token, "channels.list", {"limit": 2, "offset": 3}) == {
+        "items": [
+            {"channel_id": "demo", "name": "Demo"},
+            {"channel_id": None, "name": "[redacted]"},
+        ],
+        "next_offset": 5,
+    }
+    cursor.skip.assert_called_once_with(3)
+    cursor.skip.return_value.limit.assert_called_once_with(3)
+    cursor.skip.return_value.limit.return_value = []
+    assert invoke(http, token, "channels.list", {}) == {"items": [], "next_offset": None}
+    for params in [{"limit": True}, {"limit": "1"}, {"offset": -1}, {"limit": 101}, {"url": token}]:
+        invoke(http, token, "channels.list", params, 422)
+    for body in [
+        {"id": "channels.list"},
+        {"id": "channels.list", "input": []},
+        {"id": "channels.list", "input": {}, "path": "/tokens"},
+    ]:
+        request(http, "/call", token, body, 422)
+    invoke(http, token, "/tokens", {}, 422)
+    invoke(http, token, "plans.approve", {}, 404)
+    invoke(http, token, "subscriptions.preview", {"keyword": "demo"}, 403)
+    invoke(http, token, "summaries.show", {}, 403)
+    invoke(http, None, "channels.list", {}, 403)
+    request(http, "/manifest", status=403)
+    request(http, "/tokens/" + info["id"], method="DELETE")
+    for status in (401, 404):
+        request(http, "/manifest", token, status=status)
+        invoke(http, token, "channels.list", {}, status)
+        monkeypatch.delenv("CLI_API_ENABLED", raising=False)
+
+
+def test_manifest_plan(service):
+    http, db = service
+    token = pair(http, "subscribe")["token"]
+    entries = request(http, "/manifest", token)["capabilities"]
+    assert [e["id"] for e in entries] == ["subscriptions.preview", "subscriptions.apply"]
+    invoke(http, token, "channels.list", {}, 403)
+    invoke(http, token, "subscriptions.preview", {"keyword": "demo", "push_enabled": 0}, 422)
+    plan = invoke(http, token, "subscriptions.preview", {"keyword": "demo"})
+    assert plan["parameters"]["push_enabled"] is False
+    pid = plan["plan_id"]
+    params = {"plan_id": pid}
+    assert invoke(http, token, "subscriptions.apply", params, 409) == "approval_required"
+    assert not db.subscriptions.rows
+    request(http, "/plans/" + pid + "/approve", body={})
+    invoke(http, pair(http, "subscribe")["token"], "subscriptions.apply", params, 404)
+    invoke(http, token, "subscriptions.apply", {**params, "approved": True}, 422)
+    for _ in range(2):
+        assert invoke(http, token, "subscriptions.apply", params) == {"subscription_id": pid}
+    assert list(db.subscriptions.rows) == [ObjectId(pid)]

@@ -1,0 +1,32 @@
+{
+  "name": "iptv-pilot",
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "iptv-pilot": "dist/main.js"
+  },
+  "files": [
+    "dist/*.js",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc",
+    "prepack": "npm run build",
+    "test": "node test.mjs"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "@types/node": "22.20.8"
+  },
+  "description": "Scoped IPTVPilot CLI and local read-only MCP stdio server",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/karlazx/iptv-pilot.git",
+    "directory": "cli-node"
+  }
+}

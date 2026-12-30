@@ -1,0 +1,2 @@
+# TypeScript sources share the extension used by transport streams.
+src/*.ts -binary text diff merge eol=lf

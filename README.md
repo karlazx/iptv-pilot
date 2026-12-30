@@ -210,7 +210,7 @@ Optional Compose overlays:
 
 ## Local CLI
 
-From the repository root, run `pip install ./cli`. Follow the [pairing guide](docs/cli.md) to issue a restricted token and run `iptv-pilot doctor`. Optional [local skill](skills/iptv-pilot/SKILL.md).
+Choose the [Node.js 22+ tarball and local MCP stdio guide](docs/cli.md) or install the Python client with `pip install ./cli`. Follow the [pairing guide](docs/cli.md) to issue a restricted token and run `iptv-pilot doctor`. Optional [local skill](skills/iptv-pilot/SKILL.md).
 
 ## Local Development
 
