@@ -50,7 +50,14 @@ jobs:
           docker logs mongodb-rs
           exit 1
       - name: Install development dependencies
-        run: python -m pip install --upgrade pip && python -m pip install -e '.[dev]' av==18.1.0 numpy==2.5.4 imageio-ffmpeg==0.6.0
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e '.[dev]' --only-binary=av -r requirements/media.txt
+          python -m pip check
+      - name: Check Linux AI and embedding wheels without installing models
+        run: >-
+          python -m pip install --dry-run --only-binary=:all: '.[ai,embedding]'
+          -r requirements/media.txt -r requirements/ai.txt -r requirements/embedding.txt
       - name: Lint
         run: ruff check .
       - name: Test

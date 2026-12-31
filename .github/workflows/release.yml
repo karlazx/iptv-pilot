@@ -70,16 +70,21 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Select image tags
+        id: image_tags
+        env:
+          VARIANT: ${{ matrix.variant }}
+          SUFFIX: ${{ matrix.suffix }}
+        run: python3 scripts/release_image_tags.py >> "$GITHUB_OUTPUT"
+
       - name: Generate image metadata
         id: meta
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/karlazx/iptv-pilot
-          tags: |
-            type=semver,pattern={{version}},suffix=${{ matrix.suffix }}
-            type=semver,pattern={{major}}.{{minor}},suffix=${{ matrix.suffix }}
-            type=semver,pattern={{major}},suffix=${{ matrix.suffix }},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
-            type=raw,value=cache-preview-${{ matrix.variant }},enable=${{ github.event_name == 'workflow_dispatch' }}
+          # Automatic latest can ignore per-tag suffixes in a shared repository.
+          flavor: latest=false
+          tags: ${{ steps.image_tags.outputs.tags }}
 
       - name: Build and publish image
         uses: docker/build-push-action@v6

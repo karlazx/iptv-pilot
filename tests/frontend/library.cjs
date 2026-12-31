@@ -30,6 +30,19 @@ const wait = async predicate => {
       + ';Object.assign(window,{renderRoute,openSubscriptionForm});', ctx);
     await w.renderRoute();
     assert.equal(w.document.querySelectorAll('#recording-body tr').length,50);
+    for (const [locale, label, status, warning] of [
+      ['en', 'Partial', 'Completed', 'Recording is partial'],
+      ['zh-CN', '不完整', '处理完成', '本次录制不完整'],
+    ]) {
+      w.IPTVI18n.setLocale(locale);
+      await w.renderRoute();
+      const partialRow = [...w.document.querySelectorAll('#recording-body tr')]
+        .find(row => row.querySelector('[data-col="title"]').textContent === 'Story 1');
+      assert.ok(partialRow.textContent.includes(label) && partialRow.textContent.includes(status), partialRow.textContent);
+      await w.openRecordingDetail(partialRow.querySelector('[data-recording-detail]').dataset.recordingDetail);
+      assert.ok(w.document.querySelector('#modal-body .notice.warning').textContent.includes(warning));
+      w.closeModal();
+    }
     await wait(()=>requests.some(r=>r.url==='/api/recordings/status'));
     assert.ok(requests.filter(r=>r.url==='/api/recordings/status').every(r=>JSON.parse(r.options.body).ids.length<=50));
     w.document.querySelector('[data-list-next]').click();

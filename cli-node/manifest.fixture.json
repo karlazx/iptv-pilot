@@ -370,6 +370,17 @@
                   }
                 ],
                 "title": "Media State"
+              },
+              "partial": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Partial"
               }
             },
             "required": [
@@ -381,7 +392,8 @@
               "program_title",
               "status",
               "summary_id",
-              "media_state"
+              "media_state",
+              "partial"
             ],
             "title": "Recording",
             "type": "object"

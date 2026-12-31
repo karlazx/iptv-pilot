@@ -344,7 +344,9 @@ def test_epg_sources_merge_with_first_source_winning(monkeypatch):
             self.channels = FakeRecordings()
             self.epg_programs = FakeRecordings()
 
-    monkeypatch.setattr(epg, "fetch_epg_sources", lambda _database=None: [("first", primary), ("second", secondary)])
+    monkeypatch.setattr("iptv_pilot.settings.catalog.apply_outbound_proxy", lambda db: None)
+    monkeypatch.setattr(epg, "load_epg", lambda db: {"urls": "first,second", "request_timeout": 2})
+    monkeypatch.setattr(epg, "fetch_source", lambda url, timeout: {"first": primary, "second": secondary}[url])
     database = FakeDb()
     epg.ingest_once(database)
 

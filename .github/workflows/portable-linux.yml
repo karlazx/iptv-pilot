@@ -1,0 +1,34 @@
+name: Portable Linux acceptance
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published candidate
+        type: choice
+        options: [v0.2.0-rc.6]
+        required: true
+      revision:
+        description: Full 40-character commit SHA of the published tag
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    if: github.repository == 'karlazx/iptv-pilot' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify public release and exercise Lite on disposable storage
+        env:
+          HOST_TYPE: ${{ runner.environment }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_SHA: ${{ inputs.revision }}
+        run: timeout -k 20s 30m python3 -u -m scripts.smoke.portable_linux
