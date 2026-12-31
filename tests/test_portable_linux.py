@@ -41,7 +41,7 @@ def test_scheduled_capture_crosses_midnight(monkeypatch, missing_stage):
                 "capture_mode": "live",
                 "start_time": start.astimezone(timezone(timedelta(hours=8))).isoformat(),
                 "status": next(statuses),
-            }
+            },
         ]
 
     monkeypatch.setattr(smoke, "api", api)
@@ -91,3 +91,117 @@ def test_failure_messages_exclude_response_and_process_output(monkeypatch):
     with pytest.raises(SystemExit) as process:
         smoke.launch("upgrade", smoke.TARGET)
     assert str(process.value) == "./iptv-pilot.sh upgrade: exit 1"
+
+
+def test_web_ffmpeg_diagnostics_distinguish_lookup_and_http(monkeypatch, capsys):
+    import subprocess
+
+    calls = []
+
+    def execute(args, **kwargs):
+        calls.append(args)
+        if len(calls) == 1:
+            return SimpleNamespace(stdout=b"/private-fixture/imageio_ffmpeg/ffmpeg")
+        assert "ffmpeg_environment" in args[args.index("-c") + 1]
+        url = args[args.index("-i") + 1]
+        if "localhost" in url:
+            raise subprocess.CalledProcessError(139, args, stderr=b"private-fixture")
+        assert url.startswith("http://127.0.0.1:8080/")
+        return SimpleNamespace(stdout=b"\xff\xd8")
+
+    monkeypatch.setattr(smoke.subprocess, "run", execute)
+    smoke.diagnose_web_ffmpeg("/private-fixture")
+    output = capsys.readouterr().out
+    assert "lookup passed" in output and "127.0.0.1 decoded" in output
+    assert "localhost docker exec: exit 139" in output
+    assert "private-fixture" not in output
+
+    def fail_lookup(args, **kwargs):
+        raise subprocess.CalledProcessError(1, args, stderr=b"private-fixture")
+
+    monkeypatch.setattr(smoke.subprocess, "run", fail_lookup)
+    smoke.diagnose_web_ffmpeg("/private-fixture")
+    output = capsys.readouterr().out
+    assert "lookup: docker exec: exit 1" in output
+    assert "HTTP" not in output and "private-fixture" not in output
+
+
+@pytest.mark.parametrize("duration", [8, 3])
+def test_runner_seeks_real_remuxed_video_over_http(tmp_path, duration):
+    import socket
+    import subprocess
+    import threading
+    import time
+
+    import uvicorn
+    from fastapi import FastAPI
+    from starlette.responses import FileResponse
+
+    from iptv_pilot.common.ffmpeg import ffmpeg_environment
+    from iptv_pilot.web.media import prepare_browser_media
+
+    pytest.importorskip("av")
+    ffmpeg = pytest.importorskip("imageio_ffmpeg").get_ffmpeg_exe()
+    source = tmp_path / "synthetic.ts"
+    subprocess.run(
+        [
+            ffmpeg,
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=160x90:rate=10",
+            "-t",
+            str(duration),
+            "-c:v",
+            "libx264",
+            "-g",
+            "20",
+            str(source),
+        ],
+        check=True,
+        env=ffmpeg_environment(ffmpeg),
+        timeout=30,
+        capture_output=True,
+    )
+    asset = prepare_browser_media(
+        "fixture", {"file_path": str(source)}, tmp_path, tmp_path / "cache"
+    )
+    assert asset.generated
+    app = FastAPI()
+    ranges = []
+
+    @app.get("/api/recordings/fixture/play")
+    def play():
+        return FileResponse(asset.path, media_type=asset.media_type)
+
+    @app.middleware("http")
+    async def observe(request, call_next):
+        ranges.append(request.headers.get("range"))
+        return await call_next(request)
+
+    server = uvicorn.Server(
+        uvicorn.Config(app, lifespan="off", ws="none", access_log=False, log_level="error")
+    )
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread.start()
+        try:
+            for _ in range(100):
+                if server.started:
+                    break
+                time.sleep(0.05)
+            assert server.started
+            url = f"http://127.0.0.1:{sock.getsockname()[1]}/api/recordings/fixture/play"
+            if duration < 5:
+                with pytest.raises(SystemExit, match="No decoded video frame"):
+                    smoke.check_playback(url)
+            else:
+                smoke.check_playback(url)
+            assert ranges[0] == "bytes=4096-5119" and len(ranges) >= 2
+        finally:
+            server.should_exit = True
+            thread.join(timeout=10)
