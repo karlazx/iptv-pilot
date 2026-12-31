@@ -10,6 +10,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -20,6 +21,11 @@ REPO = "karlazx/iptv-pilot"
 IMAGE = "ghcr.io/" + REPO
 OLD = "0.1.0"
 OLD_SHA = "c77d3be2b0b36d83b8d37caaa936c6c0601f5a9a"
+# Docker may report the public index or its linux/amd64 manifest.
+OLD_DIGESTS = {
+    IMAGE + "@sha256:4807f88ef25b3b19da9e6c6acf919bd3bafcdfa07962b8efde6f37db68520ded",
+    IMAGE + "@sha256:8fdc1867b8b5edaccdd452599caf5322ca0129beb52b49669dec0a141b9a9d9b",
+}
 TARGET = "0.2.0-rc.6"
 PROJECT = "iptv-pilot-portable"
 ENV = Path(".env.portable.local")
@@ -37,8 +43,12 @@ def run(*args):
     # Keep launcher output, Compose configuration and credentials out of job logs.
     try:
         return subprocess.run(args, check=True, capture_output=True, timeout=420).stdout.strip()
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-        raise SystemExit(f"Command failed or timed out: {args[0]} {args[1]}") from None
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        step = args[len(COMPOSE)] if args[:len(COMPOSE)] == COMPOSE else args[1]
+        if args[0] == "./iptv-pilot.sh":
+            step = args[3]
+        reason = f"exit {exc.returncode}" if hasattr(exc, "returncode") else "timeout"
+        raise SystemExit(f"{args[0]} {step}: {reason}") from None
 
 
 def download(url):
@@ -63,7 +73,9 @@ def release_bundle(root, tag, revision):
 
     def asset(name):
         url = f"https://github.com/{REPO}/releases/download/{tag}/{name}"
-        (entry,) = [a for a in release["assets"] if a["name"] == name]
+        entries = [a for a in release["assets"] if a["name"] == name]
+        require(len(entries) == 1, f"Missing or duplicate asset: {name}")
+        entry = entries[0]
         require(entry["browser_download_url"] == url and entry["state"] == "uploaded", "Wrong asset")
         data = download(url)
         require(entry["digest"] == "sha256:" + hashlib.sha256(data).hexdigest(), "Digest mismatch")
@@ -95,8 +107,14 @@ def release_bundle(root, tag, revision):
 def api(path, body=None):
     data = json.dumps(body).encode() if body is not None else None
     req = Request(BASE + path, data, {"Content-Type": "application/json"})
-    with urlopen(req, timeout=15) as response:
-        return json.load(response)
+    try:
+        with urlopen(req, timeout=15) as response:
+            return json.load(response)
+    except HTTPError as exc:
+        if path == "/api/cli/v1/capabilities":
+            raise
+        route = re.sub(r"/[a-f0-9]{24}$", "/:id", path)
+        raise SystemExit(f"{req.get_method()} {route}: HTTP {exc.code}") from None
 
 
 def check_version(version):
@@ -108,23 +126,63 @@ def check_version(version):
             f"Wrong or stopped service: {service}",
         )
     require(api("/openapi.json")["info"]["version"] == version, "Wrong running version")
+    require(run(*COMPOSE, "port", "web", "8080") == b"127.0.0.1:5190", "Unexpected Web binding")
     if version == TARGET:
         try:
             api("/api/cli/v1/capabilities")
         except HTTPError as exc:
             require(
-                exc.code == 404 and json.load(exc)["error"]["code"] == "not_found", "Unexpected CLI response"
+                exc.code == 404 and json.load(exc).get("error", {}).get("code") == "not_found",
+                f"Unexpected disabled CLI response (HTTP {exc.code})",
             )
         else:
             raise SystemExit("CLI unexpectedly enabled")
 
 
-def record():
+def schedule_recording():
+    # Allow a full scheduler tick before the default 60-second pre-roll.
+    start = datetime.now(UTC).replace(second=0, microsecond=0) + timedelta(minutes=4)
+    rule = dict(time=start.strftime("%H:%M"), weekdays=[start.weekday()], timezone="UTC", duration_sec=60)
+    sub = api("/api/subscriptions", dict(
+        name="Synthetic", channel_id="test", match_type="channel_schedule", time_rule=rule,
+        capture_policy="live_only", post_roll_seconds=60, enabled=True,
+        asr_enabled=False, live_asr_enabled=False, llm_enabled=False, push_enabled=False,
+    ))
+    print("Waiting for scheduled capture at", start.isoformat())
+    seen = []
+    rid = None
+    deadline = time.monotonic() + 480
+    while time.monotonic() < deadline:
+        matches = [
+            r for r in api("/api/recordings")
+            if r.get("subscription_id") == sub["_id"]
+            and datetime.fromisoformat(r["start_time"]) == start
+        ]
+        if matches:
+            require(len(matches) == 1, "Duplicate scheduled recordings")
+            row = matches[0]
+            rid = rid or row["_id"]
+            require(row["_id"] == rid and row["schedule_kind"] == "channel_schedule"
+                    and row["capture_mode"] == "live" and row["channel_id"] == "test",
+                    "Wrong recording or schedule window")
+            status = row["status"]
+            require(status in ("queued", "recording", "completed"), "Scheduled capture failed")
+            if not seen or status != seen[-1]:
+                print("Scheduled capture", status)
+                seen.append(status)
+            if status == "completed":
+                require(seen == ["queued", "recording", "completed"], "Missing or repeated capture stage")
+                return rid
+        time.sleep(3)
+    raise SystemExit("Scheduled capture timed out: " + (seen[-1] if seen else "never queued"))
+
+
+def record(network):
     print("Recording synthetic HLS")
     # Only one local synthetic HLS generator, with no host port.
     stream = "http://demo-streams:8099/demo-tech-live/index.m3u8"
     generator = "import scripts.demo_stream as d; d.DEMO_STREAMS=d.DEMO_STREAMS[:1]; d.main()"
-    container = run("docker", "run", "-d", "--network", PROJECT + "_iptv", "--name", "demo-streams",
+    container = run("docker", "run", "-d", "--network", network, "--name", "demo-streams",
                     IMAGE + ":" + TARGET, "python", "-c", generator)
     try:
         # Probe from the recorder, not from a published port.
@@ -138,28 +196,10 @@ def record():
         else:
             raise SystemExit("Synthetic HLS unavailable")
         api("/api/channels", dict(channel_id="test", name="Synthetic", m3u_url=stream))
-        item = api(
-            "/api/recordings/manual",
-            dict(
-                channel_id="test",
-                duration_sec=35,
-                program_title="Synthetic",
-                asr_enabled=False,
-                live_asr_enabled=False,
-                llm_enabled=False,
-                push_enabled=False,
-            ),
-        )
-        rid = item["_id"]
-        for _ in range(60):
-            row = api("/api/recordings/" + rid)["recording"]
-            if row["status"] == "completed":
-                require(
-                    row["capture_state"] == "completed" and row["duration_sec"] >= 10, "Incomplete recording"
-                )
-                return api("/api/bookmarks", dict(item_type="recording", item_id=rid, note="keep"))
-            time.sleep(2)
-        raise SystemExit("Recording did not complete")
+        rid = schedule_recording()
+        mark = api("/api/bookmarks", dict(item_type="recording", item_id=rid, note="keep"))
+        require(mark["item_id"] == rid, "Bookmark references the wrong recording")
+        return mark
     finally:
         run("docker", "rm", "-f", container)
 
@@ -168,7 +208,15 @@ def playback(mark):
     print("Checking bookmark and playback seek")
     rid = mark["item_id"]
     require(re.fullmatch("[0-9a-f]{24}", rid), "Invalid recording ID")
-    require(mark in api("/api/bookmarks"), "Bookmark changed")
+    require(mark["item_type"] == "recording" and mark["note"] == "keep"
+            and mark in api("/api/bookmarks"), "Bookmark changed")
+    row = api("/api/recordings/" + rid)["recording"]
+    require(row["status"] == "completed" and row["media_state"] == "available", "Recording unavailable")
+    require(row["capture_state"] == "completed" and row["partial"] is False
+            and not row.get("recording_parts"), "Partial recording")
+    require(row["duration_sec"] >= 60 and row["size_bytes"] >= 1048576, "Short or empty capture")
+    require(any(s["_id"] == row["subscription_id"] and s["enabled"] for s in api("/api/subscriptions")),
+            "Missing schedule")
     require(any(c["channel_id"] == "test" for c in api("/api/channels")), "Missing channel")
     path = f"/api/recordings/{rid}/play"
     with urlopen(Request(BASE + path, headers={"Range": "bytes=4096-5119"}), timeout=90) as response:
@@ -208,7 +256,10 @@ def scenario(archive, version):
             .replace(f"IPTV_PILOT_AI_TAG={TARGET}-ai", f"IPTV_PILOT_AI_TAG={OLD}-ai")
             .replace("ASR_CPU_THREADS=2", "ASR_CPU_THREADS=1")
         )
-    services = json.loads(run(*COMPOSE, "config", "--format", "json"))["services"]
+    config = json.loads(run(*COMPOSE, "config", "--format", "json"))
+    services = config["services"]
+    network = config["networks"]["iptv"]["name"]
+    require(network == PROJECT + "_iptv", "Unexpected Compose network")
     ports = [
         (key, p["host_ip"], p["published"])
         for key, service in services.items()
@@ -222,7 +273,7 @@ def scenario(archive, version):
     require(f"APP_TAG={version}" in saved.splitlines(), "Wrong saved image tag")
     if version == OLD:
         require("ASR_CPU_THREADS=1" in saved.splitlines(), "Custom setting absent")
-    mark = record()
+    mark = record(network)
     playback(mark)
     if version == OLD:
         launch("upgrade", TARGET)
@@ -267,19 +318,39 @@ def main():
         "Expected an empty Docker host",
     )
     for version, sha in [(TARGET, revision), (OLD, OLD_SHA)]:
+        print("Verifying image", version)
         image = IMAGE + ":" + version
         run("docker", "pull", "--platform", "linux/amd64", image)
-        labels = json.loads(run("docker", "image", "inspect", image))[0]["Config"]["Labels"]
+        info = json.loads(run("docker", "image", "inspect", image))[0]
+        require((info["Os"], info["Architecture"]) == ("linux", "amd64"), "Wrong image platform")
+        if version == OLD:
+            require(OLD_DIGESTS.intersection(info["RepoDigests"]), "Baseline image digest changed")
+        labels = info["Config"]["Labels"]
         require(
-            labels["org.opencontainers.image.revision"] == sha
+            labels["org.opencontainers.image.version"] == version
+            and labels["org.opencontainers.image.revision"] == sha
             and labels["org.opencontainers.image.source"] == "https://github.com/" + REPO,
-            "Unexpected image provenance",
+            f"Unexpected image provenance for {version}",
         )
     for version in (TARGET, OLD):
         print("Testing", version)
-        scenario(archive, version)
+        try:
+            scenario(archive, version)
+        except (Exception, SystemExit):
+            # Fixed service and state names only. Never dump logs, env, or inspect output.
+            for state in ("running", "exited", "restarting"):
+                result = subprocess.run((*COMPOSE, "ps", "--all", "--services", "--status", state),
+                                        capture_output=True, timeout=10)
+                known = {"web", "recorder", "encoder", "background", "mongodb", "mongo-init"}
+                print(state, sorted(known.intersection(result.stdout.decode().split())))
+            raise
     print("Fresh install, restart, image upgrade and rollback passed")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except HTTPError as exc:
+        raise SystemExit(f"HTTP {exc.code} during acceptance") from None
+    except Exception as exc:
+        raise SystemExit(f"Acceptance failed: {type(exc).__name__}") from None
