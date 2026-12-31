@@ -297,7 +297,8 @@ def test_ffmpeg_stall_watchdog_and_wall_clock_graceful_stop(monkeypatch, tmp_pat
     assert out_wall.stat().st_size > 1
 
 
-def test_process_recording_aggregates_total_duration_and_size_across_parts(tmp_path, monkeypatch):
+@pytest.mark.parametrize("scenario", ["split", "early_eof", "lost_head", "full", "padding"])
+def test_process_recording_capture_coverage(tmp_path, monkeypatch, scenario):
     now = datetime.now(UTC)
     rec = {
         "_id": "rec_multi",
@@ -342,12 +343,21 @@ def test_process_recording_aggregates_total_duration_and_size_across_parts(tmp_p
             return clock[0]
 
     monkeypatch.setattr(recorder_main, "datetime", FakeClock)
-    probed_durations = iter([2400.0, 1190.0])
-    monkeypatch.setattr(recorder_main, "probe_media_duration", lambda path: next(probed_durations))
+    if scenario == "padding":
+        rec["end_time"] -= timedelta(seconds=360)
+    durations = {
+        "split": [2400.0, 1190.0],
+        "early_eof": [3240.0],
+        "lost_head": [1195.0],
+        "full": [3600.0],
+        "padding": [3240.0],
+    }
+    probed_durations = iter(durations[scenario])
+    monkeypatch.setattr(recorder_main, "probe_media_duration", lambda path: next(probed_durations, durations[scenario][-1]))
 
     def fake_capture(url, output_path: Path, scheduled_end, on_partial=None):
-        if url == "http://s1":
-            output_path.write_bytes(b"a" * 2000)
+        if url == "http://s1" and scenario in {"split", "lost_head"}:
+            output_path.write_bytes(b"a" * (2000 if scenario == "split" else 1))
             clock[0] = now + timedelta(seconds=2405)
             raise StreamStalledError("stalled on s1")
         output_path.write_bytes(b"b" * 1000)
@@ -358,7 +368,13 @@ def test_process_recording_aggregates_total_duration_and_size_across_parts(tmp_p
     recorder_main.process_recording(db, rec)
     saved = db.recordings.find_one({"_id": "rec_multi"})
     assert saved["status"] == "completed"
-    assert saved["capture_state"] == "partial"
+    incomplete = scenario in {"split", "early_eof", "lost_head"}
+    assert saved["partial"] is incomplete
+    assert saved["capture_state"] == ("partial" if incomplete else "completed")
+    if scenario != "split":
+        assert saved["missing_head_seconds"] == (2405 if scenario == "lost_head" else 0)
+        assert saved["duration_sec"] == durations[scenario][0]
+        return
     assert saved["parts_count"] == 2
     assert saved["duration_sec"] == 3590
     assert saved["size_bytes"] == 3000
