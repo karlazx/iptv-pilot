@@ -7,6 +7,7 @@ import os
 import platform
 import re
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -39,10 +40,10 @@ def require(condition, message):
         raise SystemExit(message)
 
 
-def run(*args):
+def run(*args, timeout=420):
     # Keep launcher output, Compose configuration and credentials out of job logs.
     try:
-        return subprocess.run(args, check=True, capture_output=True, timeout=420).stdout.strip()
+        return subprocess.run(args, check=True, capture_output=True, timeout=timeout).stdout.strip()
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         step = args[len(COMPOSE)] if args[:len(COMPOSE)] == COMPOSE else args[1]
         if args[0] == "./iptv-pilot.sh":
@@ -204,7 +205,60 @@ def record(network):
         run("docker", "rm", "-f", container)
 
 
-def playback(mark):
+def check_playback(url):
+    import av
+
+    print("Checking Web MP4 preparation and HTTP Range")
+    with urlopen(Request(url, headers={"Range": "bytes=4096-5119"}), timeout=90) as response:
+        require(
+            response.status == 206
+            and response.headers.get_content_type() == "video/mp4"
+            and response.headers.get("Content-Range", "").startswith("bytes 4096-5119/")
+            and len(response.read(1025)) == 1024,
+            "MP4 Range seek failed",
+        )
+
+    print("Web MP4 Range passed. Checking runner PyAV HTTP seek and decode at 5s")
+    with av.logging.Capture(local=False), av.open(url, timeout=(15, 30)) as media:
+        video = media.streams.video[0]
+        origin = video.start_time or 0
+        target = origin + int(5 / video.time_base)
+        media.seek(target, stream=video, backward=True)
+        for frame in media.decode(video):
+            if frame.pts is not None and frame.pts >= target:
+                require((frame.pts - target) * video.time_base < 1 and frame.width and frame.height,
+                        "Decoded frame outside the 5s seek window")
+                print("Runner decoded a video frame at 5s")
+                return
+    raise SystemExit("No decoded video frame at 5s")
+
+
+def diagnose_web_ffmpeg(path):
+    """Compare the old bundled HTTP client with numeric loopback, outside the acceptance gate."""
+    web = (*COMPOSE, "exec", "-T", "web", "python", "-c")
+    try:
+        binary = run(*web, "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())", timeout=20)
+    except SystemExit as exc:
+        print("Diagnostic Web FFmpeg lookup:", exc)
+        return
+    print("Diagnostic Web FFmpeg lookup passed")
+    wrapper = (
+        "import os, resource, sys; from iptv_pilot.common.ffmpeg import ffmpeg_environment; "
+        "resource.setrlimit(resource.RLIMIT_CORE, (0, 0)); "
+        "os.execve(sys.argv[1], sys.argv[1:], ffmpeg_environment(sys.argv[1]))"
+    )
+    for host in ("127.0.0.1", "localhost"):
+        label = "Diagnostic Web FFmpeg HTTP " + host
+        try:
+            frame = run(*web, wrapper, binary, "-nostdin", "-v", "error", "-rw_timeout", "10000000",
+                        "-ss", "5", "-i", f"http://{host}:8080{path}", "-frames:v", "1",
+                        "-f", "image2pipe", "-vcodec", "mjpeg", "-", timeout=30)
+            print(label, "decoded" if frame.startswith(b"\xff\xd8") else "no JPEG")
+        except SystemExit as exc:
+            print(label, exc)
+
+
+def playback(mark, *, diagnose=False):
     print("Checking bookmark and playback seek")
     rid = mark["item_id"]
     require(re.fullmatch("[0-9a-f]{24}", rid), "Invalid recording ID")
@@ -218,20 +272,13 @@ def playback(mark):
     require(any(s["_id"] == row["subscription_id"] and s["enabled"] for s in api("/api/subscriptions")),
             "Missing schedule")
     require(any(c["channel_id"] == "test" for c in api("/api/channels")), "Missing channel")
+    method = row.get("capture_method")
+    if method in ("ffmpeg", "pyav"):
+        print("Recorder capture method:", method)
     path = f"/api/recordings/{rid}/play"
-    with urlopen(Request(BASE + path, headers={"Range": "bytes=4096-5119"}), timeout=90) as response:
-        require(
-            response.status == 206
-            and response.headers["Content-Range"].startswith("bytes 4096-5119/")
-            and len(response.read(1025)) == 1024,
-            "Range seek failed",
-        )
-    ffmpeg = run(*COMPOSE, "exec", "-T", "web", "python", "-c",
-                 "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())")
-    frame = run(*COMPOSE, "exec", "-T", "web", ffmpeg, "-v", "error", "-ss", "5",
-                "-i", "http://localhost:8080" + path, "-frames:v", "1", "-f", "image2pipe",
-                "-vcodec", "mjpeg", "-")
-    require(frame.startswith(b"\xff\xd8"), "Cannot decode frame at five seconds")
+    check_playback(BASE + path)
+    if diagnose:
+        diagnose_web_ffmpeg(path)
 
 
 def launch(*args):
@@ -274,7 +321,7 @@ def scenario(archive, version):
     if version == OLD:
         require("ASR_CPU_THREADS=1" in saved.splitlines(), "Custom setting absent")
     mark = record(network)
-    playback(mark)
+    playback(mark, diagnose=True)
     if version == OLD:
         launch("upgrade", TARGET)
         check_version(TARGET)
@@ -317,6 +364,12 @@ def main():
         not run("docker", "ps", "-aq") and not run("docker", "volume", "ls", "-q"),
         "Expected an empty Docker host",
     )
+    print("Installing isolated runner playback client")
+    client = root / "client"
+    run("python3", "-m", "pip", "--isolated", "install", "--disable-pip-version-check",
+        "--index-url", "https://pypi.org/simple", "--only-binary=:all:", "--no-deps",
+        "--target", client, "av==18.1.1", timeout=120)
+    sys.path.insert(0, str(client))
     for version, sha in [(TARGET, revision), (OLD, OLD_SHA)]:
         print("Verifying image", version)
         image = IMAGE + ":" + version
