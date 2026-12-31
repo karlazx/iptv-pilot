@@ -815,7 +815,6 @@ def process_recording(database, recording: dict) -> None:
             recording["recording_parts"] = latest["recording_parts"]
         final_duration_sec = int(round(actual_duration)) if actual_duration else duration
         final_size_bytes = size
-        extra_part_fields: dict = {}
         if recording.get("recording_parts"):
             part = part_metadata(recording, output_path, attempt_start[0], actual_duration or duration, capture_method)
             database.recordings.update_one({"_id": recording["_id"], "claim_id": claim_id},
@@ -826,7 +825,18 @@ def process_recording(database, recording: dict) -> None:
                 readable = list(recording["recording_parts"])
             final_duration_sec = int(round(sum(float(p.get("duration") or 0) for p in readable)))
             final_size_bytes = sum(int(p.get("size_bytes") or 0) for p in readable)
-            extra_part_fields = coverage_metrics(recording)
+            incomplete = True
+            coverage_fields = coverage_metrics(recording)
+        else:
+            # Only the final attempt survived. Exclude optional padding from coverage.
+            start = recording.get("start_time") or recording.get("scheduled_start") or now
+            end = min(scheduled_end, recording.get("end_time") or scheduled_end)
+            missing_head = max(0, int((attempt_start[0] - start).total_seconds()))
+            missing_tail = actual_duration is not None and (
+                (end - attempt_start[0]).total_seconds() - actual_duration > 5
+            )
+            incomplete = missing_head > 5 or missing_tail
+            coverage_fields = {"missing_head_seconds": missing_head}
         owned = database.recordings.update_one(
             {"_id": recording["_id"], "claim_id": claim_id},
             [{
@@ -837,12 +847,13 @@ def process_recording(database, recording: dict) -> None:
                             {"case": {"$eq": ["$summary_state", "failed"]}, "then": "summary_failed"},
                             {"case": {"$eq": ["$summary_state", "finalizing"]}, "then": "summarizing"}],
                             "default": "asr_done"}}, "completed"]},
-                    "capture_state": "partial" if recording.get("recording_parts") else "completed",
+                    "capture_state": "partial" if incomplete else "completed",
                     "file_path": str(output_path),
                     "asr_source_path": str(output_path),
                     "duration_sec": final_duration_sec,
                     "size_bytes": final_size_bytes,
-                    **extra_part_fields,
+                    "partial": incomplete,
+                    **coverage_fields,
                     "capture_method": capture_method,
                     "capture_started_at": now,
                     "capture_ended_at": datetime.now(UTC),

@@ -277,6 +277,7 @@ def recordings(
                 "status": identifier(row.get("status")),
                 "summary_id": ids.get(row["_id"]),
                 "media_state": identifier(row.get("media_state")),
+                "partial": row.get("partial") if isinstance(row.get("partial"), bool) else None,
             }
             for row in rows
         ],

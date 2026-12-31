@@ -182,6 +182,31 @@ def test_ffmpeg_failure_keeps_first_attempt_before_pyav_fallback(database, video
     assert Path(saved["recording_parts"][0]["path"]).exists()
 
 
+def test_clean_eof_can_finish_processing_without_full_capture(database, video, tmp_path, monkeypatch):
+    monkeypatch.setattr(recorder, "RECORDING_ROOT", tmp_path)
+    monkeypatch.setenv("RECORDING_MIN_BYTES", "1024")
+    monkeypatch.setenv("LIVE_ASR_ENABLED", "0")
+    start = datetime.now(UTC)
+    end = start + timedelta(seconds=20)
+    r = row(database, status="recording", source_url=str(video), start_time=start,
+            scheduled_start=start, scheduled_end=end, end_time=end)
+    database.channels.insert_one({"channel_id": r["channel_id"], "enabled": True})
+    recorder.process_recording(database, r)
+    saved = database.recordings.find_one({"_id": r["_id"]})
+    assert saved["capture_method"] == "ffmpeg"
+    assert saved["duration_sec"] == pytest.approx(8, abs=1)
+    assert saved["status"] == "summarized"
+    assert saved["partial"] is True and saved["capture_state"] == "partial"
+
+
+def test_terminal_capture_failure_without_media_stays_failed(database):
+    r = row(database, status="recording", scheduled_end=datetime.now(UTC)-timedelta(seconds=1))
+    recorder.handle_failure(database, r, RuntimeError("upstream interrupted"))
+    saved = database.recordings.find_one({"_id": r["_id"]})
+    assert saved["status"] == "failed"
+    assert not saved.get("file_path")
+
+
 def test_terminal_capture_failure_preserves_playable_partial_for_ai(database, video, tmp_path):
     r = row(database, status="recording", scheduled_end=datetime.now(UTC)-timedelta(seconds=1))
     path = tmp_path/"capture.part.ts"

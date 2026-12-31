@@ -32,6 +32,7 @@ def api(monkeypatch, tmp_path):
             server.calls.append((self.command, path, parse_qs(url.query), body))
             data = {
                 "/capabilities": server.caps,
+                "/recordings": {"items": server.recordings, "next_offset": None},
                 "/subscriptions/preview": {"plan_id": "demo", "push_enabled": False},
                 "/subscriptions/apply": {"subscription_id": "s1"},
                 "/summaries/x": {"summary": "example"},
@@ -56,6 +57,7 @@ def api(monkeypatch, tmp_path):
         server.url = f"http://127.0.0.1:{server.server_port}"
         server.override = server.delay = None
         server.calls = []
+        server.recordings = []
         # Simulate losing a response after the server has processed the request.
         original = cli.http.client.HTTPConnection.getresponse
 
@@ -120,6 +122,13 @@ def run(capsys):
 def test_reads(api, run, args, path, query):
     assert run("--json " + args)["request_id"] == "trace1"
     assert api.calls[-1] == ("GET", path, query, None)
+
+
+@pytest.mark.parametrize("lang", ["zh", "en"])
+def test_summarized_partial_recording(api, run, lang):
+    row = {"status": "summarized", "partial": True}
+    api.recordings = [row]
+    assert run(f"--json --lang {lang} recordings list")["data"]["items"] == [row]
 
 
 def test_plan(api, run):

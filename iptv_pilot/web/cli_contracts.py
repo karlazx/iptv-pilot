@@ -61,6 +61,7 @@ class Recording(Program):
     status: str | None
     summary_id: str | None
     media_state: str | None
+    partial: bool | None
 
 
 class Position(StrictBody):

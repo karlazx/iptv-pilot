@@ -273,9 +273,12 @@ def test_read_content_and_redaction(service):
     request(http, "/epg/search?q=demo&limit=0", token, status=422)
     cursor.skip.return_value.limit.return_value = []
     assert request(http, "/epg/search?q=none", token) == {"items": [], "next_offset": None}
+    row.update(status="summarized", partial=True, capture_error=leak)
     db.recordings.find.return_value.sort.return_value.skip.return_value.limit.return_value = [row]
     db.summaries.find.return_value.sort.return_value = [{"_id": sid, "recording_id": rid}]
     recordings = request(http, "/recordings?status=summarized", token)
+    assert recordings["items"][0]["partial"] is True
+    assert recordings["items"][0]["status"] == "summarized"
     assert recordings["items"][0]["summary_id"] == str(sid) and leak not in str(recordings)
     db.recordings.find.assert_called_once_with({"status": "summarized"})
     assert invoke(http, token, "recordings.list", {"status": "summarized"}) == recordings

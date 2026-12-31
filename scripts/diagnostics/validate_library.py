@@ -21,6 +21,9 @@ def seed(database):
     ids = database.recordings.insert_many([{"channel_id": f"c{i%61:03}",
         "program_title": "[needle]" if i == 204 else f"Story {i}", "start_time": now-timedelta(seconds=i),
         "status": "recording" if i == 0 else "summarized"} for i in range(205)]).inserted_ids
+    database.recordings.update_one({"_id": ids[1]}, {"$set": {
+        "partial": True, "capture_state": "partial", "missing_head_seconds": 0,
+    }})
     database.summaries.insert_many([{"recording_id": ids[i], "program_title": f"Summary {i}",
         "channel_id": "c000", "summary_text": "Synthetic test summary", "ready_for_push": True,
         "created_at": now-timedelta(seconds=i)} for i in range(130)])
