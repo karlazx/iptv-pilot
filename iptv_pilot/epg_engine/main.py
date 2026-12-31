@@ -6,6 +6,7 @@ import logging
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import get_ident
 from xml.etree import ElementTree
 
 import httpx
@@ -17,14 +18,21 @@ from iptv_pilot.settings import load_epg
 logger = logging.getLogger(__name__)
 
 
+class InvalidGuide(ValueError):
+    """Only fixed, public failure categories may be used here."""
+
+
 def parse_xmltv_time(value: str) -> datetime:
     cleaned = value.strip()
     match = re.match(r"^(\d{14})(?:\s*([+-]\d{4}))?", cleaned)
     if not match:
-        raise ValueError(f"invalid XMLTV datetime: {value!r}")
+        raise InvalidGuide("timestamp")
     compact, offset = match.groups()
-    parsed = datetime.strptime(compact + (offset or "+0000"), "%Y%m%d%H%M%S%z")
-    return parsed.astimezone(UTC)
+    try:
+        parsed = datetime.strptime(compact + (offset or "+0000"), "%Y%m%d%H%M%S%z")
+        return parsed.astimezone(UTC)
+    except (ValueError, OverflowError):
+        raise InvalidGuide("timestamp") from None
 
 
 def decode_payload(payload: bytes, url: str) -> bytes:
@@ -33,23 +41,44 @@ def decode_payload(payload: bytes, url: str) -> bytes:
     return payload
 
 
+def _required(element, name):
+    value = element.get(name)
+    if not value or not value.strip():
+        raise InvalidGuide("missing_field")
+    return value
+
+
 def iter_xmltv(payload: bytes):
-    for _, element in ElementTree.iterparse(io.BytesIO(payload), events=("end",)):
-        if element.tag == "channel":
-            display_name = element.findtext("display-name") or element.attrib.get("id", "")
-            yield "channel", {
-                "channel_id": element.attrib["id"],
-                "name": display_name.strip(),
-                "epg_source": "xmltv",
-                "updated_at": datetime.now(UTC),
-            }
-            element.clear()
-        elif element.tag == "programme":
-            try:
-                document = {
-                    "channel_id": element.attrib["channel"],
-                    "start_time": parse_xmltv_time(element.attrib["start"]),
-                    "end_time": parse_xmltv_time(element.attrib["stop"]),
+    try:
+        events = ElementTree.iterparse(io.BytesIO(payload), events=("start", "end"))
+        _, root = next(events)
+        if root.tag != "tv":
+            raise InvalidGuide("root")
+        depth = 0
+        for event, element in events:
+            if event == "start":
+                depth += 1
+                continue
+            depth -= 1
+            if depth != 0:
+                continue
+            # Detach each complete child; clear() alone leaves a growing root.
+            root.remove(element)
+            if element.tag == "channel":
+                channel_id = _required(element, "id")
+                yield "channel", {
+                    "channel_id": channel_id,
+                    "name": (element.findtext("display-name") or channel_id).strip(),
+                    "epg_source": "xmltv",
+                    "updated_at": datetime.now(UTC),
+                }
+            elif element.tag == "programme":
+                start = parse_xmltv_time(_required(element, "start"))
+                end = parse_xmltv_time(_required(element, "stop"))
+                yield "programme", {
+                    "channel_id": _required(element, "channel"),
+                    "start_time": start,
+                    "end_time": end,
                     "title": (element.findtext("title") or "未命名节目").strip(),
                     "description": (element.findtext("desc") or "").strip(),
                     "raw": {
@@ -57,28 +86,37 @@ def iter_xmltv(payload: bytes):
                         "source_attrs": dict(element.attrib),
                     },
                 }
-                yield "programme", document
-            finally:
-                element.clear()
+    except InvalidGuide:
+        raise
+    except (ElementTree.ParseError, LookupError, ValueError, StopIteration):
+        raise InvalidGuide("xml") from None
 
 
 def fetch_source(url: str, timeout: float) -> bytes:
-    """Fetch one XMLTV source, or raise."""
-    if url.startswith("file://") or url.startswith("/"):
-        path = Path(url[7:] if url.startswith("file://") else url)
-        return decode_payload(path.read_bytes(), url)
-    with httpx.Client(timeout=timeout, follow_redirects=True) as client:
-        response = client.get(url)
-        response.raise_for_status()
-        return decode_payload(response.content, url)
+    """Fetch one source and keep signed URLs out of HTTPX request logs."""
+    try:
+        if url.startswith(("file://", "/")):
+            return decode_payload(Path(url.removeprefix("file://")).read_bytes(), url)
+        http_logger = logging.getLogger("httpx")
+        thread = get_ident()
+
+        def other_thread(record):
+            return record.thread != thread
+
+        http_logger.addFilter(other_thread)
+        try:
+            with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+                response = client.get(url)
+                response.raise_for_status()
+                return decode_payload(response.content, url)
+        finally:
+            http_logger.removeFilter(other_thread)
+    except Exception:
+        raise InvalidGuide("fetch") from None
 
 
-def fetch_epg_sources(database=None) -> list[tuple[str, bytes]]:
-    """Fetch every configured source, skipping the ones that fail.
-
-    Sources are merged later, so a broken or stale endpoint only costs its own
-    channels instead of hiding every other source behind a first-match rule.
-    """
+def _indexed_sources(database):
+    """Keep the configured position even when an earlier download failed."""
     from iptv_pilot.settings.catalog import apply_outbound_proxy
 
     apply_outbound_proxy(database)
@@ -87,16 +125,19 @@ def fetch_epg_sources(database=None) -> list[tuple[str, bytes]]:
     timeout = float(epg["request_timeout"])
     if not urls:
         raise RuntimeError("EPG_URLS is empty")
-    payloads: list[tuple[str, bytes]] = []
-    errors: list[str] = []
-    for url in urls:
+    for index, url in enumerate(urls, 1):
         try:
-            payloads.append((url, fetch_source(url, timeout)))
-        except Exception as exc:
-            errors.append(f"{url}: {exc}")
-            logger.warning("EPG source failed url=%s error=%s", url, exc)
+            payload = fetch_source(url, timeout)
+        except Exception:
+            logger.warning("EPG source %d failed category=fetch", index)
+            continue
+        yield index, url, payload
+
+
+def fetch_epg_sources(database=None) -> list[tuple[str, bytes]]:
+    payloads = [(url, payload) for _, url, payload in _indexed_sources(database)]
     if not payloads:
-        raise RuntimeError("all EPG sources failed: " + "; ".join(errors))
+        raise RuntimeError("all EPG sources failed")
     return payloads
 
 
@@ -107,7 +148,7 @@ def fetch_epg(database=None) -> tuple[str, bytes]:
 
 
 def ingest_once(database) -> None:
-    payloads = fetch_epg_sources(database)
+    valid = 0
     channel_ops: list[UpdateOne] = []
     programme_ops: list[UpdateOne] = []
     channels = programmes = 0
@@ -115,7 +156,16 @@ def ingest_once(database) -> None:
     # priority order and let the first writer own each programme.
     seen_programmes: set[tuple[str, datetime]] = set()
     seen_channels: set[str] = set()
-    for source, payload in payloads:
+    for index, _, payload in _indexed_sources(database):
+        # Reach EOF before claiming keys or flushing any batch for this source.
+        try:
+            if not sum(1 for _ in iter_xmltv(payload)):
+                raise InvalidGuide("empty")
+        except InvalidGuide as exc:
+            logger.warning("EPG source %d failed category=%s", index, exc)
+            continue
+
+        valid += 1
         source_channels = source_programmes = 0
         for kind, document in iter_xmltv(payload):
             if kind == "channel":
@@ -151,16 +201,18 @@ def ingest_once(database) -> None:
                 source_programmes += 1
             if len(channel_ops) >= 500:
                 database.channels.bulk_write(channel_ops, ordered=False)
-                channel_ops.clear()
+                channel_ops = []
             if len(programme_ops) >= 1000:
                 database.epg_programs.bulk_write(programme_ops, ordered=False)
-                programme_ops.clear()
+                programme_ops = []
         logger.info(
             "EPG source ingested source=%s channels=%s programmes=%s",
-            source,
+            index,
             source_channels,
             source_programmes,
         )
+    if not valid:
+        raise RuntimeError("all EPG sources failed")
     if channel_ops:
         database.channels.bulk_write(channel_ops, ordered=False)
     if programme_ops:
@@ -173,18 +225,14 @@ def ingest_once(database) -> None:
     logger.info(
         "EPG ingest complete sources=%s channels=%s programmes=%s epg_only_disabled=%s "
         "upcoming_24h=%s",
-        len(payloads),
+        valid,
         channels,
         programmes,
         disabled.modified_count,
         coverage,
     )
     if coverage == 0:
-        logger.error(
-            "EPG ingest produced no programmes in the next 24 hours; "
-            "every configured source may be stale: %s",
-            ", ".join(source for source, _ in payloads),
-        )
+        logger.error("EPG ingest produced no programmes in the next 24 hours")
 
 
 def upcoming_coverage(database, hours: int = 24) -> int:
