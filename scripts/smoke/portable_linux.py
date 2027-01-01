@@ -1,4 +1,4 @@
-"""Manual acceptance on a clean GitHub-hosted VM. No user data or service credentials."""
+"""Portable acceptance on a clean GitHub-hosted VM. No user data or service credentials."""
 
 import gzip
 import hashlib
@@ -48,6 +48,13 @@ def run(*args, timeout=420):
         step = args[len(COMPOSE)] if args[:len(COMPOSE)] == COMPOSE else args[1]
         if args[0] == "./iptv-pilot.sh":
             step = args[3]
+            error = exc.stderr or b""
+            if b"protect active recordings" in error or b"Active or imminent recordings" in error or (
+                b"active recording status" in error
+            ):
+                step += " (recording guard)"
+            elif b"Database backup failed" in error:
+                step += " (database backup)"
         reason = f"exit {exc.returncode}" if hasattr(exc, "returncode") else "timeout"
         raise SystemExit(f"{args[0]} {step}: {reason}") from None
 
@@ -281,6 +288,44 @@ def playback(mark, *, diagnose=False):
         diagnose_web_ffmpeg(path)
 
 
+def check_backup_access():
+    directory = Path("data/portable/backup").stat()
+    require(directory.st_uid == os.getuid() != 0 and directory.st_mode & 0o777 == 0o700,
+            "Expected private launcher-owned backup directory")
+    probe = """
+test -w /data/backup && test -x /data/backup && echo writable
+test -r /scripts/backup.sh && echo readable
+mongodump --version >/dev/null && echo mongodump
+exit 0
+"""
+    for label, options in (("default", ()), ("host", ("--user", f"{os.getuid()}:{os.getgid()}"))):
+        checks = run(*COMPOSE, "--profile", "maintenance", "run", "--rm", "--no-deps", "-T",
+                     *options, "--entrypoint", "sh", "backup", "-c", probe).splitlines()
+        print(label, "backup writable", b"writable" in checks, "mongodump available", b"mongodump" in checks)
+        if options:
+            require({b"writable", b"readable", b"mongodump"}.issubset(checks), "Backup prerequisites failed")
+
+
+def verify_backup(recording_id):
+    history = Path(".portable-history")
+    snapshot = (history / "latest").read_text().strip()
+    require(re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]*", snapshot), "Invalid snapshot ID")
+    meta = dict(line.split("=", 1) for line in (history / snapshot / "backup.meta").read_text().splitlines())
+    name = meta["BACKUP_ARCHIVE"]
+    require(meta["BACKUP_STATUS"] == "attached" and re.fullmatch(r"iptv_\d{8}_\d{6}\.archive\.gz", name),
+            "Backup not attached")
+    path = Path("data/portable/backup") / name
+    require(not path.is_symlink() and path.is_file() and path.stat().st_size > 0, "Missing archive")
+    with path.open("rb") as archive:
+        require(hashlib.file_digest(archive, "sha256").hexdigest() == meta["BACKUP_SHA256"],
+                "Backup digest mismatch")
+    with gzip.open(path) as archive:
+        data = archive.read()
+    require(recording_id.encode() in data or bytes.fromhex(recording_id) in data,
+            "Synthetic recording missing from backup")
+    print("Snapshot archive, SHA-256 and recording ID verified")
+
+
 def launch(*args):
     print("Lite:", *args)
     run("./iptv-pilot.sh", "--mode", "lite", *args)
@@ -323,7 +368,9 @@ def scenario(archive, version):
     mark = record(network)
     playback(mark, diagnose=True)
     if version == OLD:
+        check_backup_access()
         launch("upgrade", TARGET)
+        verify_backup(mark["item_id"])
         check_version(TARGET)
         require(
             ENV.read_text()
@@ -345,21 +392,26 @@ def scenario(archive, version):
 
 def main():
     env = os.environ
+    pr = env.get("GITHUB_EVENT_NAME") == "pull_request" and env.get("GITHUB_BASE_REF") == "main"
     require(
         env.get("HOST_TYPE") == "github-hosted"
         and env.get("GITHUB_REPOSITORY") == REPO
-        and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
-        and env.get("GITHUB_REF") == "refs/heads/main"
+        and (pr or (env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+                     and env.get("GITHUB_REF") == "refs/heads/main"))
         and platform.system() == "Linux"
         and platform.machine() == "x86_64",
-        "Requires disposable hosted Linux x86-64 runner on main",
+        "Requires disposable hosted Linux x86-64 runner on main or a PR targeting main",
     )
     os.umask(0o077)
     require(not env.get("DOCKER_HOST") and not env.get("DOCKER_CONTEXT"), "Local Docker only")
     root = Path(tempfile.mkdtemp(dir=env["RUNNER_TEMP"]))
-    revision = env["RELEASE_SHA"]
-    print("Verifying release assets against tagged sources")
-    archive = release_bundle(root, env["RELEASE_TAG"], revision)
+    if pr:
+        revision = "d2ecc1324ef165b3144b2e03fe0310f725e1cb17"  # Published rc.6 image
+        archive = build_bundle(version=TARGET, output_dir=root)["tar_gz"]
+    else:
+        revision = env["RELEASE_SHA"]
+        print("Verifying release assets against tagged sources")
+        archive = release_bundle(root, env["RELEASE_TAG"], revision)
     require(
         not run("docker", "ps", "-aq") and not run("docker", "volume", "ls", "-q"),
         "Expected an empty Docker host",
@@ -385,7 +437,7 @@ def main():
             and labels["org.opencontainers.image.source"] == "https://github.com/" + REPO,
             f"Unexpected image provenance for {version}",
         )
-    for version in (TARGET, OLD):
+    for version in ((OLD,) if pr else (TARGET, OLD)):
         print("Testing", version)
         try:
             scenario(archive, version)
@@ -397,7 +449,7 @@ def main():
                 known = {"web", "recorder", "encoder", "background", "mongodb", "mongo-init"}
                 print(state, sorted(known.intersection(result.stdout.decode().split())))
             raise
-    print("Fresh install, restart, image upgrade and rollback passed")
+    print("Portable Linux acceptance passed")
 
 
 if __name__ == "__main__":

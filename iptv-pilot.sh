@@ -1042,7 +1042,12 @@ EOF
 
 run_backup_for_snapshot() {
   local snap_dir="$1" output archive_path archive_name backup_dir host_archive digest
-  output="$(compose --profile maintenance run --rm backup 2>&1)" || {
+  # The Linux backup bind mount is private to the launcher (umask 077).
+  local -a backup_args=(--profile maintenance run --rm)
+  if [ "$(detect_os)" = linux ] && [ "$EUID" -ne 0 ]; then
+    backup_args+=(--user "$EUID:$(id -g)")
+  fi
+  output="$(compose "${backup_args[@]}" backup 2>&1)" || {
     printf '%s\n' "$output" >&2
     fail "$(t_msg "数据库备份失败，已中止操作。" "Database backup failed; aborting.")"
   }

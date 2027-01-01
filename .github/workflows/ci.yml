@@ -75,9 +75,22 @@ jobs:
         run: docker rm -f mongodb-rs || true
 
   compose:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Exercise portable Linux upgrade and rollback with published images
+        if: github.event_name == 'pull_request' && github.repository == 'karlazx/iptv-pilot'
+        env:
+          HOST_TYPE: ${{ runner.environment }}
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- iptv-pilot.sh docker-compose{,.portable}.yml \
+            scripts/db/backup.sh scripts/package_portable.py scripts/smoke/portable_linux.py .github/workflows/ci.yml; then
+            exit 0
+          fi
+          timeout -k 20s 30m python3 -u -m scripts.smoke.portable_linux
       - name: Validate Compose configuration
         run: cp .env.example .env && docker compose config --quiet
       - name: Build lightweight web image

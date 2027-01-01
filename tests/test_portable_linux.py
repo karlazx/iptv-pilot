@@ -205,3 +205,27 @@ def test_runner_seeks_real_remuxed_video_over_http(tmp_path, duration):
         finally:
             server.should_exit = True
             thread.join(timeout=10)
+
+
+def test_snapshot_checks_digest_and_recording(tmp_path, monkeypatch):
+    import gzip
+    import hashlib
+
+    monkeypatch.chdir(tmp_path)
+    snapshot = tmp_path / ".portable-history" / "pre-upgrade"
+    snapshot.mkdir(parents=True)
+    (snapshot.parent / "latest").write_text(snapshot.name)
+    path = tmp_path / "data/portable/backup/iptv_20260101_000000.archive.gz"
+    path.parent.mkdir(parents=True)
+    rid = "ab" * 12
+    path.write_bytes(gzip.compress(bytes.fromhex(rid)))
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    (snapshot / "backup.meta").write_text(
+        f"BACKUP_STATUS=attached\nBACKUP_ARCHIVE={path.name}\nBACKUP_SHA256={digest}\n"
+    )
+    smoke.verify_backup(rid)
+    with pytest.raises(SystemExit, match="missing from backup"):
+        smoke.verify_backup("cd" * 12)
+    path.write_bytes(gzip.compress(b"changed"))
+    with pytest.raises(SystemExit, match="digest mismatch"):
+        smoke.verify_backup(rid)
