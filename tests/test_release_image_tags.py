@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
     [
         ("push", "refs/tags/v0.2.0", ["0.2.0", "0.2"]),
         ("push", "refs/tags/v2.3.4", ["2.3.4", "2.3", "2"]),
-        ("push", "refs/tags/v0.2.0-rc.6", ["0.2.0-rc.6"]),
+        ("push", "refs/tags/v0.2.0-rc.7", ["0.2.0-rc.7"]),
         ("push", "refs/tags/v2.3.4-rc.12", ["2.3.4-rc.12"]),
         ("workflow_dispatch", "refs/tags/v2.3.4", []),
         ("workflow_dispatch", "refs/heads/main", []),

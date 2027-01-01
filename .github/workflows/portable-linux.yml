@@ -6,7 +6,7 @@ on:
       tag:
         description: Published candidate
         type: choice
-        options: [v0.2.0-rc.6]
+        options: [v0.2.0-rc.7]
         required: true
       revision:
         description: Full 40-character commit SHA of the published tag
