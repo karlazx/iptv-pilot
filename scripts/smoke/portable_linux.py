@@ -27,7 +27,7 @@ OLD_DIGESTS = {
     IMAGE + "@sha256:4807f88ef25b3b19da9e6c6acf919bd3bafcdfa07962b8efde6f37db68520ded",
     IMAGE + "@sha256:8fdc1867b8b5edaccdd452599caf5322ca0129beb52b49669dec0a141b9a9d9b",
 }
-TARGET = "0.2.0-rc.6"
+TARGET = "0.2.0-rc.6" if os.getenv("GITHUB_EVENT_NAME") == "pull_request" else "0.2.0-rc.7"
 PROJECT = "iptv-pilot-portable"
 ENV = Path(".env.portable.local")
 BASE = "http://127.0.0.1:5190"
