@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -334,6 +335,12 @@ def _ffmpeg_executable() -> str:
     configured = os.getenv("FFMPEG_BIN", "auto").strip()
     if configured not in {"", "auto"}:
         return configured
+    override = os.getenv("IMAGEIO_FFMPEG_EXE")
+    if override:
+        return override
+    system = shutil.which("ffmpeg")
+    if system:
+        return system
     import imageio_ffmpeg
 
     return imageio_ffmpeg.get_ffmpeg_exe()
