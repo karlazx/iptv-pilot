@@ -130,6 +130,7 @@ if [ "$1" = "compose" ]; then
         exit "${{STUB_MODEL_FETCH_EXIT:-0}}"
       fi
       if echo "$*" | grep -q "backup"; then
+        [ "${{STUB_BACKUP_FAIL:-}}" != 1 ] || exit 1
         name="${{STUB_BACKUP_NAME:-iptv_20260101_000000.archive.gz}}"
         mkdir -p "${{IPTV_DATA_DIR:-./data/portable}}/backup"
         echo "fake-$name" > "${{IPTV_DATA_DIR:-./data/portable}}/backup/$name"
@@ -458,6 +459,19 @@ def test_transactional_enable_smart_upgrade_and_strict_asr_stop(tmp_path: Path):
     # mac.command delegates cleanly inside unpacked bundle.
     mac_res = _run_bundle_cmd(bash, bundle, bin_dir, env, "mac.command", ["status"])
     assert "Mode: lite" in mac_res.stdout and "APP_TAG" not in mac_res.stdout
+
+
+def test_linux_upgrade_backup_identity_and_failure(tmp_path: Path):
+    bash, bundle, tools, log, _, _, env = _setup_fixture(tmp_path)
+    _run_bundle_cmd(bash, bundle, tools, env, "iptv-pilot.sh", ["start"])
+    config = bundle / ".env.portable.local"
+    before = config.read_bytes()
+    result = _run_bundle_cmd(bash, bundle, tools, env, "iptv-pilot.sh", ["upgrade", "0.2.0"],
+                             {"STUB_BACKUP_FAIL": "1"}, check=False)
+    assert result.returncode != 0 and config.read_bytes() == before
+    identity = subprocess.check_output([bash, "-c", 'echo "$EUID:$(id -g)"'], text=True).strip()
+    user = "" if identity.startswith("0:") else f" --user {identity}"
+    assert f"--profile maintenance run --rm{user} backup" in log.read_text(encoding="utf-8")
 
 
 def test_upgrade_rollback_guards_bound_archives_and_arm64_enforcement(tmp_path: Path):
