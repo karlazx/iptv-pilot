@@ -133,6 +133,7 @@ def test_ensure_manifest_retries_with_aac_when_copy_fails(tmp_path, monkeypatch)
     src.write_bytes(b"t" * 4096)
 
     attempts = []
+    allow_finish = threading.Event()
     monkeypatch.setattr(hls_vod, "_ffmpeg_executable", lambda: "/usr/bin/ffmpeg")
     monkeypatch.setattr(hls_vod, "probe_audio_codec", lambda _exe, _src: "aac")
 
@@ -146,13 +147,33 @@ def test_ensure_manifest_retries_with_aac_when_copy_fails(tmp_path, monkeypatch)
             "#EXTM3U\n#EXTINF:4.0,\nseg_00000.ts\n#EXT-X-ENDLIST\n",
             encoding="utf-8",
         )
+        if not allow_finish.wait(timeout=30):
+            return False, "Timed out waiting for the first manifest check"
         return True, ""
 
     monkeypatch.setattr(hls_vod.HlsVodManager, "_run_ffmpeg_once", fake_run_once)
 
     manager = hls_vod.HlsVodManager()
-    manifest, complete = manager.ensure_manifest(None, "rec-fb", {"file_path": str(src)}, rec_root, cache_dir)
-    assert manifest.is_file()
+    recording = {"file_path": str(src)}
+    try:
+        manifest, complete = manager.ensure_manifest(None, "rec-fb", recording, rec_root, cache_dir)
+        assert manifest.is_file()
+        assert complete is False
+        assert "seg_00000.ts" in manifest.read_text(encoding="utf-8").splitlines()
+        segment = manager.resolve_segment("rec-fb", recording, rec_root, cache_dir, "seg_00000.ts")
+        assert segment.read_bytes() == b"s" * 4096
+        assert attempts == ["copy", "aac"]
+    finally:
+        allow_finish.set()
+
+    deadline = time.monotonic() + 5.0
+    while manager.active_keys() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not manager.active_keys()
+
+    cached, complete = manager.ensure_manifest(None, "rec-fb", recording, rec_root, cache_dir)
+    assert cached == manifest
+    assert cached.is_file()
     assert complete is True
     assert attempts == ["copy", "aac"]
 
